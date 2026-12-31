@@ -31,6 +31,10 @@ class Face {
   // Good: has its own outline. Blank: exists but draws nothing. Missing: .notdef
   // or a stand-in. Broken: an accented letter whose parts were stripped.
   GlyphState glyphState(int gid) const;
+  // True if two glyphs draw the same shape, wherever they place it.
+  bool sameShape(int a, int b) const;
+  // The usual stand-in for a missing letter: nothing but upright rectangles.
+  bool isBox(int gid) const;
   double advance(int gid) const;  // thousandths of an em
   int gidForUnicode(char32_t c) const;
   const std::vector<char32_t> &unicodesForGid(int gid) const;
@@ -42,6 +46,7 @@ class Face {
   Face() = default;
   void loadUnicodeMap() const;
   std::vector<int64_t> outlineKey(int gid) const;
+  bool partsComplete(int gid, int depth) const;
   std::string bytes_;
   int index_ = 0;
   FT_Face face_ = nullptr;

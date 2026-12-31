@@ -25,6 +25,7 @@ class CharIndex {
   }
   std::vector<int> near(Point p, double tolerance) const {
     std::vector<int> r;
+    tolerance = std::min(tolerance, 20.0);
     for (int64_t x = cell(p.x - tolerance); x <= cell(p.x + tolerance); x++)
       for (int64_t y = cell(p.y - tolerance); y <= cell(p.y + tolerance); y++) {
         auto it = cells_.find(key(x, y));
@@ -37,7 +38,7 @@ class CharIndex {
   }
 
  private:
-  static int64_t cell(double v) { return int64_t(std::floor(v / 2)); }
+  static int64_t cell(double v) { return int64_t(std::floor(std::clamp(std::isfinite(v) ? v : 0.0, -1e7, 1e7) / 2)); }
   static int64_t key(int64_t x, int64_t y) { return x * 1000003 + y; }
   const std::vector<ViewChar> &chars_;
   std::unordered_map<int64_t, std::vector<int>> cells_;
@@ -308,6 +309,9 @@ struct Builder {
     }
     if (letters && unknown * 2 > letters)
       refuse(l, QC_REASON_UNKNOWN_LETTERS, "The file doesn't say which letters these shapes stand for.");
+    if ((unseen * 10 > letters || differ * 10 > letters) &&
+        std::any_of(l.items.begin(), l.items.end(), [&](const Item &i) { return !i.isGap() && ops[glyphs[i.glyph].op].alt != -1; }))
+      refuse(l, QC_REASON_ALTERNATE_TEXT, "Readers see a hidden replacement text here instead of these letters.");
     if (unseen * 10 > letters || differ * 10 > letters)
       refuse(l, QC_REASON_READERS_DISAGREE, "Two independent readers don't agree on what this line says.");
   }

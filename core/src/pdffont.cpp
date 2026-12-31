@@ -3,7 +3,9 @@
 #include FT_TRUETYPE_TABLES_H
 #include FT_CID_H
 #include FT_OUTLINE_H
+#include FT_BBOX_H
 
+#include <cmath>
 #include <cstring>
 #include <set>
 
@@ -50,33 +52,94 @@ std::vector<int64_t> Face::outlineKey(int gid) const {
   return k;
 }
 
+bool Face::partsComplete(int gid, int depth) const {
+  if (depth > 6) return false;
+  if (FT_Load_Glyph(face_, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_RECURSE)) return false;
+  if (face_->glyph->format != FT_GLYPH_FORMAT_COMPOSITE) return depth == 0 || !outlineKey(gid).empty();
+  std::vector<int> parts;
+  for (FT_UInt i = 0; i < face_->glyph->num_subglyphs; i++) {
+    FT_Int index, a1, a2;
+    FT_UInt flags;
+    FT_Matrix m;
+    if (FT_Get_SubGlyph_Info(face_->glyph, i, &index, &flags, &a1, &a2, &m)) return false;
+    parts.push_back(index);
+  }
+  for (int p : parts)
+    if (p <= 0 || !partsComplete(p, depth + 1)) return false;
+  return !parts.empty();
+}
+
+static std::vector<uint8_t> picture(FT_Face f, int gid) {
+  constexpr int kSize = 72;
+  std::vector<uint8_t> px;
+  if (FT_Load_Glyph(f, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING) || f->glyph->format != FT_GLYPH_FORMAT_OUTLINE ||
+      f->glyph->outline.n_points == 0)
+    return px;
+  FT_Outline &o = f->glyph->outline;
+  FT_BBox b;
+  FT_Outline_Get_BBox(&o, &b);
+  const double k = 48.0 * 64 / f->units_per_EM;
+  for (int i = 0; i < o.n_points; i++) {
+    o.points[i].x = FT_Pos(std::lround((o.points[i].x - b.xMin) * k)) + 64;
+    o.points[i].y = FT_Pos(std::lround((o.points[i].y - b.yMin) * k)) + 64;
+  }
+  px.assign(kSize * kSize, 0);
+  FT_Bitmap m{};
+  m.rows = m.width = m.pitch = kSize;
+  m.buffer = px.data();
+  m.num_grays = 256;
+  m.pixel_mode = FT_PIXEL_MODE_GRAY;
+  FT_Outline_Get_Bitmap(freetype(), &o, &m);
+  return px;
+}
+
+bool Face::sameShape(int a, int b) const {
+  auto x = picture(face_, a), y = picture(face_, b);
+  if (x.empty() || y.empty()) return false;
+  long d = 0, t = 0;
+  for (size_t i = 0; i < x.size(); i++) d += std::abs(int(x[i]) - int(y[i])), t += x[i] + y[i];
+  return t > 0 && d * 200 < t;
+}
+
+bool Face::isBox(int gid) const {
+  if (FT_Load_Glyph(face_, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING) ||
+      face_->glyph->format != FT_GLYPH_FORMAT_OUTLINE)
+    return false;
+  const FT_Outline &o = face_->glyph->outline;
+  if (o.n_contours < 1) return false;
+  for (int c = 0, first = 0; c < o.n_contours; first = o.contours[c++] + 1) {
+    std::vector<FT_Vector> corners;
+    for (int i = first; i <= o.contours[c]; i++) {
+      if (FT_CURVE_TAG(o.tags[i]) != FT_CURVE_TAG_ON) return false;
+      const FT_Vector p = o.points[i];
+      const size_t n = corners.size();
+      if (n && corners[n - 1].x == p.x && corners[n - 1].y == p.y) continue;
+      if (n > 1 && ((corners[n - 1].x == p.x && corners[n - 2].x == p.x) || (corners[n - 1].y == p.y && corners[n - 2].y == p.y)))
+        corners.pop_back();
+      corners.push_back(p);
+    }
+    if (corners.size() == 5 && corners[0].x == corners[4].x && corners[0].y == corners[4].y) corners.pop_back();
+    if (corners.size() != 4) return false;
+    for (int i = 0; i < 4; i++)
+      if (corners[i].x != corners[(i + 1) % 4].x && corners[i].y != corners[(i + 1) % 4].y) return false;
+  }
+  return true;
+}
+
 Face::GlyphState Face::glyphState(int gid) const {
   if (gid <= 0 || (!indexedByCid() && gid >= face_->num_glyphs)) return Missing;
   if (indexedByCid() && FT_Load_Glyph(face_, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING)) return Missing;
   auto it = state_.find(gid);
   if (it != state_.end()) return it->second;
-  GlyphState s = [&] {
+  GlyphState s = [&]() -> GlyphState {
     auto key = outlineKey(gid);
     if (key.empty()) return Blank;
     FT_BBox box;
     FT_Outline_Get_CBox(&face_->glyph->outline, &box);
     if (box.xMax <= box.xMin && box.yMax <= box.yMin) return Blank;
-    if (key == outlineKey(0)) return Missing;
-    // Subsetters keep composite letters but may strip the parts they point to.
-    if (FT_IS_SFNT(face_) &&
-        !FT_Load_Glyph(face_, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_RECURSE) &&
-        face_->glyph->format == FT_GLYPH_FORMAT_COMPOSITE) {
-      std::vector<int> parts;
-      for (FT_UInt i = 0; i < face_->glyph->num_subglyphs; i++) {
-        FT_Int index, a1, a2;
-        FT_UInt flags;
-        FT_Matrix m;
-        if (FT_Get_SubGlyph_Info(face_->glyph, i, &index, &flags, &a1, &a2, &m)) return Broken;
-        parts.push_back(index);
-      }
-      for (int p : parts)
-        if (outlineKey(p).empty()) return Broken;
-    }
+    if (sameShape(gid, 0)) return Missing;
+    // Subsetters keep accented letters but may strip the parts they point to.
+    if (!partsComplete(gid, 0)) return Broken;
     return Good;
   }();
   return state_[gid] = s;
@@ -219,6 +282,8 @@ static std::string nameOr(QPDFObjectHandle o, const std::string &alt) {
 std::shared_ptr<PdfFont> PdfFont::load(QPDFObjectHandle d) {
   auto f = std::make_shared<PdfFont>();
   f->dict = d;
+  f->names_.assign(256, "");
+  f->fromDifferences_.assign(256, false);
   try {
     std::string base = nameOr(d.getKey("/BaseFont"), "/");
     f->name = stripSubsetPrefix(base.substr(1));
@@ -300,8 +365,6 @@ void PdfFont::loadSimple() {
     for (auto &x : widths_) x *= sx * 1000;
   }
 
-  names_.assign(256, "");
-  fromDifferences_.assign(256, false);
   auto enc = dict.getKey("/Encoding");
   std::string baseEnc;
   if (enc.isName()) baseEnc = enc.getName();

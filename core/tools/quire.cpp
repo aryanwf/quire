@@ -47,7 +47,7 @@ static const char *const kReasons[] = {
     "font_unreadable", "unknown_letters", "unsupported_encoding", "readers_disagree", "drawn_twice",
     "clipping_text", "alternate_text", "unsupported_content", "no_permission", "hidden_layer"};
 static const char *const kFlags[] = {"collision", "off_page", "past_column", "signed", "not_embedded",
-                                     "font_restricted", "decoration", "font_changed", "tagged"};
+                                     "font_restricted", "decoration", "font_changed", "tagged", "unconfirmed"};
 
 int main(int argc, char **argv) {
   std::vector<std::string> a, fonts;
@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
     printf("{\"can_apply\":%s,\"plan_message\":%s,\"width_change\":%.3f,\"anchor\":%d,\"needs_consent\":%d,\"flags\":[",
            pi.can_apply ? "true" : "false", js(pi.message).c_str(), pi.width_change, pi.anchor, pi.needs_consent);
     bool first = true;
-    for (int i = 0; i < 9; i++)
+    for (int i = 0; i < 10; i++)
       if (pi.flags >> i & 1) printf("%s\"%s\"", first ? "" : ",", kFlags[i]), first = false;
     printf("],\"letters\":[");
     first = true;

@@ -73,13 +73,13 @@ struct qc_doc {
 struct qc_page {
   qc_doc *doc;
   int index, revision;
-  PageText text;
+  std::shared_ptr<const PageText> text;
 };
 
 struct qc_plan {
   qc_doc *doc;
   int revision;
-  const qc_page *page;
+  std::shared_ptr<const PageText> page;
   EditRequest request;
   Plan plan;
   uint32_t flags = 0, consent = 0;
@@ -251,12 +251,13 @@ qc_status qc_page_open(qc_doc *d, int page, qc_page **out) {
     p->doc = d;
     p->index = page;
     p->revision = d->revision;
-    p->text = readLines(*d->pdf, page, d->fonts, *d->view);
+    auto text = std::make_shared<PageText>(readLines(*d->pdf, page, d->fonts, *d->view));
     if (!d->canEdit)
-      for (auto &l : p->text.lines) {
+      for (auto &l : text->lines) {
         l.reason = QC_REASON_NO_PERMISSION;
         l.detail = "The author of this file doesn't allow changes.";
       }
+    p->text = std::move(text);
     *out = p.release();
     return QC_OK;
   });
@@ -267,12 +268,12 @@ void qc_page_free(qc_page *p) {
   delete p;
 }
 
-qc_page_kind qc_page_get_kind(const qc_page *p) { return p ? p->text.kind : QC_PAGE_EMPTY; }
-int qc_page_line_count(const qc_page *p) { return p ? int(p->text.lines.size()) : 0; }
+qc_page_kind qc_page_get_kind(const qc_page *p) { return p ? p->text->kind : QC_PAGE_EMPTY; }
+int qc_page_line_count(const qc_page *p) { return p ? int(p->text->lines.size()) : 0; }
 
 qc_status qc_page_get_line(const qc_page *p, int i, qc_line_info *out) {
-  if (!p || !out || i < 0 || i >= int(p->text.lines.size())) return QC_ERR_ARGUMENT;
-  const Line &l = p->text.lines[i];
+  if (!p || !out || i < 0 || i >= int(p->text->lines.size())) return QC_ERR_ARGUMENT;
+  const Line &l = p->text->lines[i];
   *out = {};
   out->text = l.text.c_str();
   out->bounds = {l.bounds.x0, l.bounds.y0, l.bounds.x1, l.bounds.y1};
@@ -294,8 +295,8 @@ int qc_page_line_at(const qc_page *p, double x, double y) {
   if (!p) return -1;
   int best = -1;
   double least = 1e30;
-  for (size_t i = 0; i < p->text.lines.size(); i++) {
-    const Line &l = p->text.lines[i];
+  for (size_t i = 0; i < p->text->lines.size(); i++) {
+    const Line &l = p->text->lines[i];
     const double *q = l.quad;
     double wx = q[2] - q[0], wy = q[3] - q[1], hx = q[6] - q[0], hy = q[7] - q[1];
     double w2 = wx * wx + wy * wy, h2 = hx * hx + hy * hy;
@@ -323,7 +324,7 @@ int qc_doc_add_font(qc_doc *d, const uint8_t *data, size_t size, int face) {
 }
 
 qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc_edit_options *options, qc_plan **out) {
-  if (!page || !text || !out || line < 0 || line >= int(page->text.lines.size())) return QC_ERR_ARGUMENT;
+  if (!page || !text || !out || line < 0 || line >= int(page->text->lines.size())) return QC_ERR_ARGUMENT;
   *out = nullptr;
   qc_doc *d = page->doc;
   return guarded(d, [&] {
@@ -331,7 +332,7 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     auto p = std::make_unique<qc_plan>();
     p->doc = d;
     p->revision = d->revision;
-    p->page = page;
+    p->page = page->text;
     p->request.page = page->index;
     p->request.line = line;
     if (options) {
@@ -342,7 +343,7 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     if (!normalizeInput(text, p->request.text, why)) {
       p->plan.message = why;
     } else {
-      p->plan = planEdit(page->text, p->request, d->supplied, *d->view);
+      p->plan = planEdit(*page->text, p->request, d->supplied, *d->view);
     }
     p->flags = p->plan.flags;
     if (d->isSigned) p->flags |= QC_FLAG_SIGNED;
@@ -368,7 +369,7 @@ qc_status qc_plan_get_info(const qc_plan *p, qc_plan_info *out) {
   out->can_apply = p->plan.possible;
   out->flags = p->flags;
   out->anchor = p->plan.anchor;
-  const Rect &o = p->page->text.lines[p->request.line].bounds;
+  const Rect &o = p->page->lines[p->request.line].bounds;
   out->old_bounds = {o.x0, o.y0, o.x1, o.y1};
   const Rect &n = p->plan.possible ? p->plan.newBounds : o;
   out->new_bounds = {n.x0, n.y0, n.x1, n.y1};
@@ -441,7 +442,7 @@ qc_status qc_plan_apply(qc_plan *p, uint32_t consent, qc_edit_result *out) {
     in.before = d->bytes;
     in.after = edited;
     in.password = d->password;
-    in.page = &p->page->text;
+    in.page = p->page.get();
     in.request = &p->request;
     in.plan = &p->plan;
     in.beforeView = d->view.get();

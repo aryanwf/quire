@@ -148,6 +148,52 @@ class Checker {
     return line_.at(s.pos, line_.above(page_.content.glyphs[ref].origin));
   }
 
+  // Everything on the page that isn't part of the edit, seen or unseen.
+  bool othersUntouched() {
+    std::map<int, double> moved;
+    std::set<int> gone;
+    std::multiset<std::u32string> fresh;
+    for (size_t i = 0; i < line_.items.size(); i++)
+      if (plan_.deleted[i] && !line_.items[i].isGap()) gone.insert(line_.items[i].glyph);
+    for (auto &s : plan_.slots) {
+      if (s.kept < 0 && s.fresh.source != NewLetter::Gap) fresh.insert(s.fresh.text);
+      if (s.kept >= 0 && !line_.items[s.kept].isGap()) moved[line_.items[s.kept].glyph] = s.pos - line_.items[s.kept].pos;
+    }
+    const auto &a = page_.content, &b = after_.content;
+    size_t j = 0;
+    for (size_t i = 0; i < a.glyphs.size(); i++) {
+      if (gone.count(int(i))) continue;
+      const Glyph &g = a.glyphs[i];
+      Point p = g.origin;
+      if (auto it = moved.find(int(i)); it != moved.end()) p.x += line_.ux * it->second, p.y += line_.uy * it->second;
+      const double tolerance = 0.01 + 0.004 * std::hypot(g.trm.c, g.trm.d);
+      for (;; j++) {
+        if (j >= b.glyphs.size()) return fail("A letter that wasn't edited is missing from the saved page.");
+        const Glyph &h = b.glyphs[j];
+        const ShowOp &x = a.ops[g.op], &y = b.ops[h.op];
+        const bool scaled = std::fabs(g.trm.a - h.trm.a) + std::fabs(g.trm.b - h.trm.b) + std::fabs(g.trm.c - h.trm.c) +
+                                std::fabs(g.trm.d - h.trm.d) > tolerance;
+        if (h.code.value == g.code.value && h.text == g.text && h.font->name == g.font->name && !scaled &&
+            x.renderMode == y.renderMode && x.hidden == y.hidden &&
+            !(std::hypot(h.origin.x - p.x, h.origin.y - p.y) > tolerance))
+          break;
+        auto it = fresh.find(h.text);
+        if (it == fresh.end()) return fail("A letter that wasn't edited changed in the saved page.");
+        fresh.erase(it);
+      }
+      j++;
+    }
+    std::set<int> followed;
+    for (size_t i = 0; i < line_.items.size(); i++)
+      if (plan_.deleted[i] && !line_.items[i].isGap()) followed.insert(a.ops[a.glyphs[line_.items[i].glyph].op].alt);
+    for (auto &s : plan_.slots)
+      if (s.kept < 0) followed.insert(a.ops[a.glyphs[s.fresh.style].op].alt);
+    if (a.alts.size() != b.alts.size()) return fail("Hidden replacement text changed.");
+    for (size_t i = 0; i < a.alts.size(); i++)
+      if (!followed.count(int(i)) && a.alts[i].text != b.alts[i].text) return fail("Hidden replacement text changed.");
+    return true;
+  }
+
   bool readBack() {
     size_t removed = 0, added = 0;
     for (size_t i = 0; i < plan_.deleted.size(); i++) removed += plan_.deleted[i] && !line_.items[i].isGap();
@@ -155,6 +201,7 @@ class Checker {
     if (after_.content.glyphs.size() != page_.content.glyphs.size() - removed + added)
       return fail("The page doesn't have the expected number of letters after saving.");
 
+    if (!othersUntouched()) return false;
     auto stale = [](const PageContent &c) {
       int n = 0;
       for (size_t i = 0; i < c.alts.size(); i++) n += c.alts[i].fixable && !altMatches(c, int(i));
@@ -239,7 +286,7 @@ class Checker {
     }
     if (fresh.empty()) return true;
     area = area.grown(0.5 * line_.size);
-    double scale = std::min({48 / line_.size, 4000 / (area.x1 - area.x0), 4000 / (area.y1 - area.y0)});
+    double scale = std::min({64 / line_.size, 4000 / (area.x1 - area.x0), 4000 / (area.y1 - area.y0)});
     int w = int(std::ceil((area.x1 - area.x0) * scale)), h = int(std::ceil((area.y1 - area.y0) * scale));
     View without(in_.withoutNew, in_.password);
     if (!without.ok()) return fail("The comparison file couldn't be opened.");
@@ -277,11 +324,37 @@ class Checker {
       uint8_t top = 0;
       for (uint8_t v : g.px) top = std::max(top, v);
       const int solid = std::min(170, int(top * 0.8));
-      int total = 0, hit = 0;
+      int total = 0, hit = 0, covered = 0;
+      double ink[3] = {};
+      std::vector<size_t> missed;
+      const int area = int(std::count_if(g.px.begin(), g.px.end(), [&](uint8_t v) { return v >= solid; }));
+      const int reach = area < 100 ? 2 : 1;
       for (size_t i = 0; i < g.px.size(); i++) {
         expected[i] = std::max(expected[i], g.px[i]);
-        if (top && g.px[i] >= solid) total++, hit += drawn[i] > 6;
+        if (!top || g.px[i] < solid) continue;
+        // PDFium places glyphs on whole pixels, so allow for one, or two for a full stop.
+        total++;
+        const int px = int(i % w), py = int(i / w);
+        bool found = false;
+        for (int dy = -reach; dy <= reach && !found; dy++)
+          for (int dx = -reach; dx <= reach && !found; dx++)
+            found = px + dx >= 0 && px + dx < w && py + dy >= 0 && py + dy < h && drawn[size_t(py + dy) * w + px + dx] > 6;
+        hit += found;
+        if (found) {
+          for (int c = 0; c < 3; c++) ink[c] += x.px[i * 4 + c];
+        } else {
+          missed.push_back(i);
+        }
       }
+      // Where the letter crosses something of its own colour nothing changes,
+      // but the ink is there.
+      if (hit * 3 > total)
+        for (size_t i : missed) {
+          bool same = true;
+          for (int c = 0; c < 3; c++) same &= std::abs(x.px[i * 4 + c] - ink[c] / hit) < 60;
+          covered += same;
+        }
+      hit += covered;
       if (total < 3 || hit < 0.9 * total)
         return fail(quoted(s->fresh.text) + (hit == 0 ? " isn't visible on the saved page. It may be covered or cut off."
                                                       : " isn't drawn completely on the saved page."));

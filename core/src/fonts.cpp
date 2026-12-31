@@ -141,6 +141,7 @@ Comparison compareFonts(const PdfFont &embedded, const Face &other) {
     Shape a = shapeOf(*embedded.face, i.gid), b = shapeOf(other, gid);
     double d = difference(a, b), w = std::fabs(i.width - other.advance(gid)) / 1000;
     c.letters++;
+    c.agreeing += d < 0.03 && w < 0.004;
     shape += d;
     width += w;
     c.worstShape = std::max(c.worstShape, d);
@@ -220,6 +221,42 @@ bool looksLikeAnotherLetter(const Face &face, int gid, char32_t letter,
     }
   }
   return own < 1e9 && own > 0.35 && best < 0.6 * own;
+}
+
+double glyphDifference(const Face &a, int ga, const Face &b, int gb) { return difference(shapeOf(a, ga), shapeOf(b, gb)); }
+
+Likeness likeness(const Face &face, int gid, char32_t letter, const std::vector<std::shared_ptr<Face>> &refs) {
+  Likeness l = Likeness::Unknown;
+  for (auto &r : refs) {
+    int g = r->gidForUnicode(letter);
+    if (g <= 0 || r->glyphState(g) != Face::Good) continue;
+    if (formDifference(face, gid, *r, g) < 0.35) return Likeness::Fits;
+    l = Likeness::Differs;
+  }
+  return l;
+}
+
+bool isStandIn(const Face &face, int gid, char32_t letter) {
+  const bool latin = letter < 0x250 && (letter >= 0xC0 || isalnum(int(letter)));
+  if (!latin || letter == 0xD7 || letter == 0xF7) return false;
+  if (std::u32string(U"lIi1|\u0131").find(letter) == std::u32string::npos && face.isBox(gid)) return true;
+  static const std::u32string pairs[] = {U"lI1|", U"O0", U"\u00D0\u0110", U"\u00DF"};
+  auto twins = [&](char32_t c) {
+    for (auto &p : pairs)
+      if (p.find(c) != std::u32string::npos && p.find(letter) != std::u32string::npos) return true;
+    return false;
+  };
+  for (char32_t c : std::u32string(U"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789&@")) {
+    if (c == letter || twins(c)) continue;
+    int g = face.gidForUnicode(c);
+    if (g <= 0) continue;
+    if (g == gid) return true;
+    // Position counts here: "6" and "9" or small capitals may share a form.
+    Rect a = glyphBox(face, gid), b = glyphBox(face, g);
+    if (b.empty() || std::fabs(a.y0 - b.y0) > 0.01 || std::fabs(a.y1 - b.y1) > 0.01) continue;
+    if (face.sameShape(gid, g)) return true;
+  }
+  return false;
 }
 
 bool mayEmbed(int fsType, std::string &why) {

@@ -2,8 +2,8 @@
  * Quire core: same-font line editing for PDF files.
  *
  * Plain C, callable from Swift. All strings are UTF-8 and NUL-terminated.
- * Pointers returned from a handle stay valid until that handle is freed, or,
- * for a page, until the page is freed. Coordinates are PDF user space
+ * Strings returned from a handle stay valid until that handle is freed. Free
+ * pages and plans in any order, but before their document. Coordinates are PDF user space
  * (origin bottom left, before page rotation) unless stated otherwise.
  *
  * Calls are serialised internally by one lock, because PDFium is not
@@ -88,7 +88,9 @@ enum {
   QC_FLAG_FONT_RESTRICTED = 1 << 5, /* the embedded font's licence bits restrict editing */
   QC_FLAG_DECORATION = 1 << 6,    /* an underline or strike-through won't resize */
   QC_FLAG_FONT_CHANGED = 1 << 7,  /* at least one letter is COMPLETED or MATCHED */
-  QC_FLAG_TAGGED = 1 << 8         /* accessibility tags may describe the old text */
+  QC_FLAG_TAGGED = 1 << 8,        /* accessibility tags may describe the old text */
+  QC_FLAG_UNCONFIRMED = 1 << 9    /* only the file's own table says which letter a new shape
+                                     is; nothing else confirms or contradicts it */
 };
 
 /* Consent bits for qc_plan_apply. Without them the edit isn't made. */
@@ -230,7 +232,7 @@ QC_API qc_status qc_plan_apply(qc_plan *plan, uint32_t consent, qc_edit_result *
 QC_API qc_status qc_doc_undo(qc_doc *doc);
 QC_API qc_status qc_doc_redo(qc_doc *doc);
 
-/* The current, already checked file. data belongs to the document. */
+/* The current, already checked file. data stays valid until the next edit, undo, redo or free. */
 QC_API qc_status qc_doc_get_bytes(qc_doc *doc, const uint8_t **data, size_t *size);
 QC_API qc_status qc_doc_save_file(qc_doc *doc, const char *path);
 

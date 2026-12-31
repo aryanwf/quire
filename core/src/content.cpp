@@ -48,11 +48,16 @@ class Reader {
   bool layerOff(QPDFObjectHandle oc) {
     if (off_.empty() || !oc.isDictionary()) return false;
     auto groups = oc.getKey("/OCGs");
-    if (groups.isDictionary()) return off_.count(groups.getObjGen()) > 0;
-    if (groups.isArray() && groups.getArrayNItems() > 0) {
-      for (auto &g : groups.getArrayAsVector())
-        if (!off_.count(g.getObjGen())) return false;
-      return true;
+    if (groups.isDictionary() || (groups.isArray() && groups.getArrayNItems() > 0)) {
+      std::vector<QPDFObjectHandle> list;
+      if (groups.isArray()) list = groups.getArrayAsVector(); else list.push_back(groups);
+      size_t off = 0;
+      for (auto &g : list) off += off_.count(g.getObjGen());
+      const std::string rule = oc.getKey("/P").isName() ? oc.getKey("/P").getName() : "/AnyOn";
+      if (rule == "/AllOn") return off > 0;
+      if (rule == "/AnyOff") return off == 0;
+      if (rule == "/AllOff") return off < list.size();
+      return off == list.size();
     }
     return off_.count(oc.getObjGen()) > 0;
   }
@@ -62,13 +67,57 @@ class Reader {
     std::map<int, int> ids;
     auto key = owner.isStream() ? owner.getDict().getKey("/StructParents") : owner.getKey("/StructParents");
     auto root = pdf_.getRoot().getKey("/StructTreeRoot");
-    if (!key.isInteger() || !root.isDictionary() || !root.getKey("/ParentTree").isDictionary()) return ids;
+    if (!root.isDictionary()) return ids;
+    if (!key.isInteger() || !root.getKey("/ParentTree").isDictionary()) {
+      searchTree(root, owner, ids);
+      return ids;
+    }
     try {
       QPDFNumberTreeObjectHelper tree(root.getKey("/ParentTree"), pdf_);
       QPDFObjectHandle list;
       if (!tree.findObject(key.getIntValue(), list) || !list.isArray()) return ids;
       int i = 0;
       for (auto e : list.getArrayAsVector()) {
+        if (int alt = altOfElement(e); alt != -1) ids[i] = alt;
+        i++;
+      }
+    } catch (std::exception &) {
+    }
+    return ids;
+  }
+
+  // For files without a usable parent tree: looks through the structure itself.
+  void searchTree(QPDFObjectHandle root, QPDFObjectHandle owner, std::map<int, int> &ids) {
+    std::vector<std::pair<QPDFObjectHandle, QPDFObjectHandle>> todo{{root, QPDFObjectHandle::newNull()}};
+    std::set<QPDFObjGen> seen;
+    while (!todo.empty() && seen.size() < 200000) {
+      auto [e, page] = todo.back();
+      todo.pop_back();
+      if (!e.isDictionary() || (e.isIndirect() && !seen.insert(e.getObjGen()).second)) continue;
+      if (e.getKey("/Pg").isDictionary()) page = e.getKey("/Pg");
+      auto kids = e.getKey("/K");
+      std::vector<QPDFObjectHandle> list;
+      if (kids.isArray()) list = kids.getArrayAsVector(); else list.push_back(kids);
+      for (auto &k : list) {
+        auto at = page;
+        auto id = k;
+        if (k.isDictionary() && k.hasKey("/MCID")) {
+          id = k.getKey("/MCID");
+          if (k.getKey("/Pg").isDictionary()) at = k.getKey("/Pg");
+          if (k.getKey("/Stm").isStream()) at = k.getKey("/Stm");
+        }
+        if (id.isInteger()) {
+          if (at.getObjGen() != owner.getObjGen()) continue;
+          if (int alt = altOfElement(e); alt != -1) ids[int(id.getIntValue())] = alt;
+        } else {
+          todo.push_back({k, page});
+        }
+      }
+    }
+  }
+
+  // Index of the replacement text that covers a structure element, -1 for none.
+  int altOfElement(QPDFObjectHandle e) {
         Mark found;
         for (int up = 0; up < 32 && e.isDictionary(); up++, e = e.getKey("/P")) {
           if (!e.hasKey("/ActualText") && !e.hasKey("/E")) continue;
@@ -84,12 +133,7 @@ class Reader {
           out_.alts.push_back(a);
           found.add(m);
         }
-        if (found.alt != -1) ids[i] = found.alt;
-        i++;
-      }
-    } catch (std::exception &) {
-    }
-    return ids;
+    return found.alt;
   }
 
   QPDF &pdf_;
@@ -147,7 +191,7 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     tm = tlm;
   };
   auto show = [&](const std::string &op, size_t begin, size_t end) {
-    if (!gs.font) return;
+    if (!gs.font || !gs.font->decodable) return;
     ShowOp so;
     so.context = ci;
     so.begin = begin;

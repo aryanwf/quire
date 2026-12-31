@@ -20,6 +20,7 @@ Rect glyphBox(const Face &face, int gid);
 
 struct Comparison {
   int letters = 0;       // letters present in both fonts
+  int agreeing = 0;      // of those, letters that are practically identical
   double shape = 1;      // mean ink difference, 0 when identical
   double worstShape = 0;
   double width = 1, worstWidth = 0;  // share of an em
@@ -42,6 +43,13 @@ bool isSibling(const PdfFont &a, const PdfFont &b);
 // in the reference fonts.
 bool looksLikeAnotherLetter(const Face &face, int gid, char32_t letter,
                             const std::vector<std::shared_ptr<Face>> &references, char32_t &other);
+
+// True if this shape can't be the letter: a box, or the shape of other letters.
+bool isStandIn(const Face &face, int gid, char32_t letter);
+// Ink difference of two glyphs at the same size and place; 0 when identical.
+double glyphDifference(const Face &a, int ga, const Face &b, int gb);
+enum class Likeness { Unknown, Fits, Differs };
+Likeness likeness(const Face &face, int gid, char32_t letter, const std::vector<std::shared_ptr<Face>> &references);
 
 // Licence bits. `why` is filled when embedding for editing isn't allowed.
 bool mayEmbed(int fsType, std::string &why);

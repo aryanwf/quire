@@ -61,9 +61,10 @@ class Planner {
  private:
   const Glyph &glyph(int item) const { return page_.content.glyphs[line_.items[item].glyph]; }
   const ShowOp &opOf(int glyphIndex) const { return page_.content.ops[page_.content.glyphs[glyphIndex].op]; }
-  double unit(int glyphIndex) const {  // user space length of one text space unit
-    const Matrix &b = opOf(glyphIndex).base;
-    return std::hypot(b.a, b.b);
+  // User space length of one text space unit, negative when text runs backwards in it.
+  double unit(int glyphIndex) const {
+    const ShowOp &op = opOf(glyphIndex);
+    return std::hypot(op.base.a, op.base.b) * (op.size * op.scale < 0 ? -1 : 1);
   }
   double em(int glyphIndex) const {
     const Matrix &m = page_.content.glyphs[glyphIndex].trm;
@@ -81,7 +82,8 @@ class Planner {
   qc_anchor pickAnchor() const;
   void findConsequences();
   void rankCandidates(const std::set<std::u32string> &missing);
-  bool isStandIn(const Face &f, int gid, char32_t letter) const;
+  bool contradictsReference(const PdfFont &f, int gid, char32_t letter);
+  const Comparison &comparison(const PdfFont &f, size_t id);
   const std::pair<bool, std::string> &sameFont(const PdfFont &f, size_t id);
 
   const PageText &page_;
@@ -96,6 +98,7 @@ class Planner {
   std::map<const PdfFont *, int> kernedPairs_;
   std::map<std::pair<const PdfFont *, uint32_t>, int> usedOnPage_, usedOnLine_;
   std::map<std::pair<const PdfFont *, size_t>, std::pair<bool, std::string>> same_;
+  std::map<std::pair<const PdfFont *, size_t>, Comparison> compared_;
   double tracking_ = 0;     // usual gap between letters of this line, in em
   double spaceWidth_ = -1;  // usual word gap, in em; -1 when unknown
 };
@@ -272,22 +275,23 @@ void Planner::learnSpacing() {
   }
 }
 
-// Some subsetters point every removed letter at one placeholder shape.
-bool Planner::isStandIn(const Face &f, int gid, char32_t letter) const {
-  Rect box = glyphBox(f, gid);
-  Gray mine = drawGlyph(f, gid, {40, 0, 0, -40, 20, 50}, 80, 80);
-  int same = 0;
-  for (char32_t c : std::u32string(U"QXZWGqxkvw@&89")) {
-    if (c == letter) continue;
-    int g = f.gidForUnicode(c);
-    if (g <= 0) continue;
-    if (g == gid) return true;
-    Rect o = glyphBox(f, g);
-    if (std::fabs(o.x0 - box.x0) + std::fabs(o.x1 - box.x1) + std::fabs(o.y0 - box.y0) + std::fabs(o.y1 - box.y1) > 1e-6)
-      continue;
-    same += drawGlyph(f, g, {40, 0, 0, -40, 20, 50}, 80, 80).px == mine.px;
+// A shape can be checked against a supplied font once most other letters show
+// that both are the same typeface.
+bool Planner::contradictsReference(const PdfFont &f, int gid, char32_t letter) {
+  for (size_t id = 0; id < fonts_.size(); id++) {
+    const Comparison &c = comparison(f, id);
+    if (c.agreeing < 5 || c.agreeing * 10 < c.letters * 6) continue;
+    int g = fonts_[id]->gidForUnicode(letter);
+    if (g <= 0 || fonts_[id]->glyphState(g) != Face::Good) continue;
+    if (glyphDifference(*f.face, gid, *fonts_[id], g) > 0.06) return true;
   }
-  return same > 0;
+  return false;
+}
+
+const Comparison &Planner::comparison(const PdfFont &f, size_t id) {
+  auto it = compared_.find({&f, id});
+  if (it == compared_.end()) it = compared_.emplace(std::make_pair(&f, id), compareFonts(f, *fonts_[id])).first;
+  return it->second;
 }
 
 bool Planner::resolveInFont(NewLetter &n, const PdfFont &f, std::string &why) {
@@ -300,11 +304,22 @@ bool Planner::resolveInFont(NewLetter &n, const PdfFont &f, std::string &why) {
   }
   auto suspicious = [&](int gid) {
     char32_t other = 0;
+    if (n.text.size() == 1 && isStandIn(*f.face, gid, n.text[0])) {
+      why = shown + " is only a placeholder in this font";
+      return true;
+    }
+    if (n.text.size() == 1 && contradictsReference(f, gid, n.text[0])) {
+      why = "The shape the file calls " + shown + " differs from that letter in the full font";
+      return true;
+    }
     if (n.text.size() != 1 || !looksLikeAnotherLetter(*f.face, gid, n.text[0], fonts_, other)) return false;
     why = "The file calls a shape " + shown + ", but it looks like \u201C" + toUtf8(other) + "\u201D";
     return true;
   };
 
+  // With small capitals or alternates, one letter has several shapes. Which one
+  // belongs here can't be told from the file.
+  std::vector<int> shapes;
   const Code *best = nullptr;
   long bestRank = -1;
   int aliasGid = -1;
@@ -328,6 +343,9 @@ bool Planner::resolveInFont(NewLetter &n, const PdfFont &f, std::string &why) {
         if (own > 0) aliasGid = i.gid, aliasWidth = own;
         continue;
       }
+      bool known = false;
+      for (int g : shapes) known |= g == i.gid || glyphDifference(*f.face, g, *f.face, i.gid) < 0.02;
+      if (!known) shapes.push_back(i.gid);
     } else {
       // The viewer supplies the shapes; only letters every viewer must have count.
       if (i.name.empty() || !(i.explicitWidth && i.width > 0) || !(onPage || f.standard14)) continue;
@@ -335,9 +353,15 @@ bool Planner::resolveInFont(NewLetter &n, const PdfFont &f, std::string &why) {
     long rank = onLine * 1000000L + onPage * 100L + (i.corroborated ? 1 : 0);
     if (rank > bestRank) bestRank = rank, best = &c;
   }
+  if (shapes.size() > 1) {
+    why = "This font has more than one shape for " + shown + ", and it isn't clear which belongs here";
+    return false;
+  }
   if (best) {
     const CodeInfo &i = f.info(best->value);
-    if (f.embedded() && !i.corroborated && suspicious(i.gid)) return false;
+    if (f.embedded() && suspicious(i.gid)) return false;
+    if (f.embedded() && !i.corroborated && n.text.size() == 1 && likeness(*f.face, i.gid, n.text[0], fonts_) != Likeness::Fits)
+      plan_.flags |= QC_FLAG_UNCONFIRMED;
     n.source = NewLetter::Encoded;
     n.code = *best;
     n.gid = i.gid;
@@ -348,7 +372,7 @@ bool Planner::resolveInFont(NewLetter &n, const PdfFont &f, std::string &why) {
   if (!f.face || f.program == PdfFont::OpenType) return false;
   if (aliasGid < 0 && n.text.size() == 1) {
     int g = f.programGid(n.text[0]);
-    if (g > 0 && f.face->glyphState(g) == Face::Good && !isStandIn(*f.face, g, n.text[0])) aliasGid = g;
+    if (g > 0 && f.face->glyphState(g) == Face::Good) aliasGid = g;
     if (g > 0 && f.face->glyphState(g) == Face::Broken)
       why = "Only parts of " + shown + " are left in this font";
     for (auto &d : f.drawableLetters())
@@ -371,7 +395,7 @@ const std::pair<bool, std::string> &Planner::sameFont(const PdfFont &f, size_t i
   auto it = same_.find({&f, id});
   if (it == same_.end()) {
     std::string why;
-    bool ok = isSameFont(f, *fonts_[id], compareFonts(f, *fonts_[id]), why);
+    bool ok = isSameFont(f, *fonts_[id], comparison(f, id), why);
     it = same_.emplace(std::make_pair(&f, id), std::make_pair(ok, why)).first;
   }
   return it->second;
@@ -427,7 +451,20 @@ bool Planner::resolve(NewLetter &n, PlanLetter &report) {
   }
   auto fits = [&](size_t id) {
     int g = fonts_[id]->gidForUnicode(c);
-    return g > 0 && fonts_[id]->glyphState(g) == Face::Good && fonts_[id]->advance(g) > 0;
+    return g > 0 && fonts_[id]->glyphState(g) == Face::Good && fonts_[id]->advance(g) > 0 && !isStandIn(*fonts_[id], g, c);
+  };
+  // The supplied fonts have to agree among themselves on this letter.
+  auto disputed = [&](size_t id) {
+    int g = fonts_[id]->gidForUnicode(c);
+    SuppliedFonts others;
+    for (size_t k = 0; k < fonts_.size(); k++) {
+      if (k == id) continue;
+      others.push_back(fonts_[k]);
+      if (fits(k) && sameFont(f, k).first && glyphDifference(*fonts_[id], g, *fonts_[k], fonts_[k]->gidForUnicode(c)) > 0.06)
+        return true;
+    }
+    char32_t other = 0;
+    return looksLikeAnotherLetter(*fonts_[id], g, c, others, other);
   };
   auto use = [&](size_t id) {
     n.source = NewLetter::Supplied;
@@ -443,6 +480,10 @@ bool Planner::resolve(NewLetter &n, PlanLetter &report) {
       std::string licence;
       if (!mayEmbed(fonts_[id]->fsType(), licence)) {
         why += "; the full font can't be used because " + licence;
+        continue;
+      }
+      if (disputed(id)) {
+        why += "; the supplied fonts disagree about its shape";
         continue;
       }
       use(id);
@@ -950,7 +991,8 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
   for (int oi : touched) {
     const ShowOp &op = pc.ops[oi];
     ContextEdit &ce = edits[op.context];
-    const double unit = std::hypot(op.base.a, op.base.b), quantum = op.size * op.scale / 1000;
+    const double quantum = op.size * op.scale / 1000;
+    const double unit = std::hypot(op.base.a, op.base.b) * (quantum < 0 ? -1 : 1);
     if (unit == 0 || quantum == 0) throw std::runtime_error("text without size");
     const Glyph *ref = nullptr;
     double total = 0;
