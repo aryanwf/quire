@@ -7,14 +7,17 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 UpdateSettingsSection()
+                    .listRowBackground(AppColor.surface)
 
                 Section {
                     NavigationLink("Font licences") { FontLicencesView() }
                 } header: {
-                    Text("About")
+                    Text("About").foregroundStyle(AppColor.inkSoft)
                 } footer: {
                     Text("Inside LiveContainer, other apps can read \(AppInfo.name)'s files. For sensitive documents, install \(AppInfo.name) separately with SideStore.")
+                        .foregroundStyle(AppColor.inkSoft)
                 }
+                .listRowBackground(AppColor.surface)
             }
             .font(AppFont.body)
             .scrollContentBackground(.hidden)
@@ -28,6 +31,22 @@ struct SettingsView: View {
             }
         }
         .tint(AppColor.accent)
+    }
+}
+
+struct ValueRow: View {
+    let title: String
+    let value: String
+
+    init(_ title: String, _ value: String) {
+        self.title = title
+        self.value = value
+    }
+
+    var body: some View {
+        LabeledContent(title) {
+            Text(value).foregroundStyle(AppColor.inkSoft)
+        }
     }
 }
 

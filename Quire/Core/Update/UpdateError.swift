@@ -121,7 +121,7 @@ enum UpdateError: Error, Equatable, LocalizedError {
         case .versionMismatch(let expected, let found):
             return "The IPA contains version \(found), but the release says \(expected). Nothing was changed. Try again in a minute."
         case .notInLiveContainer:
-            return "In-app updates work only when \(AppInfo.name) runs inside LiveContainer (LC_HOME_PATH isn't set). Install the new IPA with the options below instead."
+            return "In-app updates work only when \(AppInfo.name) runs inside LiveContainer. Install the new IPA with the options below instead."
         case .multitaskMode:
             return "\(AppInfo.name) is running in LiveContainer's multitask window, which can't replace its own app folder and keeps stale app info in memory. Close the window, launch \(AppInfo.name) full screen from LiveContainer and update again, or use the options below."
         case .unexpectedLocation(let path):

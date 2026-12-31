@@ -16,8 +16,8 @@ struct UpdateSettingsSection: View {
         let updater = UpdateManager.shared
 
         Section {
-            LabeledContent("Current version", value: LocalVersion.display)
-            LabeledContent("Last checked", value: updater.lastCheckText)
+            ValueRow("Current version", LocalVersion.display)
+            ValueRow("Last successful check", updater.lastCheckText)
             statusRow(updater)
 
             if let running = updater.runningNotes, running.hasNotes {
@@ -78,11 +78,12 @@ struct UpdateSettingsSection: View {
                 set: { updater.setAutoCheck($0) }
             ))
         } header: {
-            Text("Updates")
+            Text("Updates").foregroundStyle(AppColor.inkSoft)
         } footer: {
             Text(UpdateConfig.feed.isPublic
                 ? "\(AppInfo.name) checks \(UpdateConfig.feed.slug) at launch, at most every \(Int(UpdateConfig.autoCheckInterval / 3600)) hours. No account needed."
                 : "\(AppInfo.name) checks \(UpdateConfig.feed.slug) at launch, at most every \(Int(UpdateConfig.autoCheckInterval / 3600)) hours. That repository is still private, so checks only work with a GitHub token that can read it.")
+            .foregroundStyle(AppColor.inkSoft)
         }
         .sheet(isPresented: $isUpdateSheetPresented, onDismiss: { updater.sheetDidDismiss() }) {
             UpdateSheet()
@@ -91,17 +92,18 @@ struct UpdateSettingsSection: View {
         Section {
             tokenRows(updater)
         } header: {
-            Text("GitHub token")
+            Text("GitHub token").foregroundStyle(AppColor.inkSoft)
         } footer: {
             Text(UpdateConfig.feed.isPublic
                 ? "Not needed. A token only sends checks through the GitHub API, which has a higher rate limit. It's kept in the Keychain and only sent to api.github.com."
                 : "Create a fine-grained token for \(UpdateConfig.feed.slug) only, with read-only access to Contents. It's kept in the Keychain and only sent to api.github.com. Inside LiveContainer, other apps may be able to read it.")
+            .foregroundStyle(AppColor.inkSoft)
         }
 
         Section {
-            LabeledContent("LiveContainer", value: updater.environment.status.title)
+            ValueRow("LiveContainer", updater.environment.status.title)
             if updater.environment.status != .notDetected {
-                LabeledContent("App folder", value: updater.environment.location == .sharedApps ? "Shared" : (updater.environment.location == .privateApps ? "Private" : "Unknown"))
+                ValueRow("App folder", updater.environment.location == .sharedApps ? "Shared" : (updater.environment.location == .privateApps ? "Private" : "Unknown"))
             }
             NavigationLink {
                 UpdateLogView()
@@ -110,6 +112,7 @@ struct UpdateSettingsSection: View {
             }
         } footer: {
             Text(environmentFooter(updater.environment.status))
+            .foregroundStyle(AppColor.inkSoft)
         }
     }
 
@@ -134,7 +137,7 @@ struct UpdateSettingsSection: View {
     @ViewBuilder
     private func tokenRows(_ updater: UpdateManager) -> some View {
         if updater.hasToken && !isEditingToken {
-            LabeledContent("Token", value: updater.maskedToken ?? "Saved")
+            ValueRow("Token", updater.maskedToken ?? "Saved")
             Button {
                 Task { await runTest(updater) }
             } label: {
@@ -157,7 +160,7 @@ struct UpdateSettingsSection: View {
                 Haptics.warning()
             }
         } else if !isEditingToken {
-            LabeledContent("Token", value: UpdateConfig.feed.isPublic ? "None (not needed)" : "None")
+            ValueRow("Token", UpdateConfig.feed.isPublic ? "None (not needed)" : "None")
             Button("Add a token") {
                 tokenDraft = ""
                 tokenMessage = nil
