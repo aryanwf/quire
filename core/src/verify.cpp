@@ -159,6 +159,7 @@ class Checker {
       if (s.kept < 0 && s.fresh.source != NewLetter::Gap) fresh.insert(s.fresh.text);
       if (s.kept >= 0 && !line_.items[s.kept].isGap()) moved[line_.items[s.kept].glyph] = s.pos - line_.items[s.kept].pos;
     }
+    for (int g : line_.tail) moved[g] = plan_.tailShift(line_);
     const auto &a = page_.content, &b = after_.content;
     size_t j = 0;
     for (size_t i = 0; i < a.glyphs.size(); i++) {
@@ -269,25 +270,78 @@ class Checker {
     return true;
   }
 
-  // Draws the page with and without the new letters. The difference must have
-  // exactly the shape of the outlines that were chosen for them.
+  // One letter that is new or stands in a new place.
+  struct Placed {
+    std::u32string text;
+    const Face *face = nullptr;
+    int gid = 0;
+    Matrix shape;  // 1 em to page user space
+    double pos = 0, end = 0;
+    bool fresh = false;
+    int mode = 0;
+  };
+
+  std::vector<Placed> placedLetters() const {
+    std::vector<Placed> out;
+    for (auto &s : plan_.slots) {
+      Placed l;
+      int ref;
+      if (s.kept < 0) {
+        if (s.fresh.isSpace()) continue;
+        ref = s.fresh.style;
+        l.text = s.fresh.text;
+        l.face = s.fresh.face;
+        l.gid = s.fresh.gid;
+        l.fresh = true;
+      } else {
+        const Item &i = line_.items[s.kept];
+        if (i.isSpace() || s.pos == i.pos) continue;
+        ref = i.glyph;
+        const Glyph &g = page_.content.glyphs[ref];
+        l.text = i.text;
+        l.gid = g.font->info(g.code.value).gid;
+        l.face = g.font->face.get();
+        // Letters that never had a shape of their own can't be looked for.
+        if (l.face && l.face->glyphState(l.gid) == Face::Blank) continue;
+      }
+      const Glyph &g = page_.content.glyphs[ref];
+      l.mode = page_.content.ops[g.op].renderMode;
+      l.pos = s.pos;
+      l.end = s.end;
+      Point p = slotPoint(s);
+      // PDFium rounds letter widths, so take the place where it draws this one.
+      double least = 0.02 + 0.03 * line_.size;
+      Point at = p;
+      for (auto &c : after_.chars) {
+        const double d = std::hypot(c.origin.x - p.x, c.origin.y - p.y);
+        if (!c.generated && d < least) least = d, at = c.origin;
+      }
+      l.shape = g.trm;
+      l.shape.e = at.x;
+      l.shape.f = at.y;
+      out.push_back(std::move(l));
+    }
+    return out;
+  }
+
+  // Draws the page with and without the new and moved letters. The difference
+  // must have exactly the shape of their outlines, so a letter that is missing,
+  // covered, cut off by a clip or simply another one is noticed.
   bool ink() {
-    std::vector<const Slot *> fresh;
+    const std::vector<Placed> letters = placedLetters();
+    if (letters.empty()) return true;
     Rect area;
     Matrix toView = viewMatrix(page_.content.crop, page_.content.rotate);
-    for (auto &s : plan_.slots) {
-      if (s.kept >= 0 || s.fresh.isSpace()) continue;
-      fresh.push_back(&s);
-      for (double a : {s.pos, s.end})
+    for (auto &l : letters)
+      for (double a : {l.pos, l.end})
         for (double v : {-0.5 * line_.size, 1.2 * line_.size}) {
           Point p = line_.at(a, v);
           area.add(toView.apply(p.x, p.y));
         }
-    }
-    if (fresh.empty()) return true;
     area = area.grown(0.5 * line_.size);
-    double scale = std::min({64 / line_.size, 4000 / (area.x1 - area.x0), 4000 / (area.y1 - area.y0)});
-    int w = int(std::ceil((area.x1 - area.x0) * scale)), h = int(std::ceil((area.y1 - area.y0) * scale));
+    const double ax = area.x1 - area.x0, ay = area.y1 - area.y0;
+    const double scale = std::min({64 / line_.size, 6000 / ax, 6000 / ay, std::sqrt(12e6 / (ax * ay))});
+    const int w = int(std::ceil(ax * scale)), h = int(std::ceil(ay * scale));
     View without(in_.withoutNew, in_.password);
     if (!without.ok()) return fail("The comparison file couldn't be opened.");
     Image x = view_.render(in_.request->page, scale, area.x0, area.y0, w, h, false);
@@ -295,57 +349,68 @@ class Checker {
     if (x.px.empty() || y.px.empty()) return fail("The saved page couldn't be drawn.");
     std::vector<uint8_t> drawn(size_t(w) * h), expected(size_t(w) * h);
     for (size_t i = 0; i < drawn.size(); i++) drawn[i] = uint8_t(channelDifference(&x.px[i * 4], &y.px[i * 4]));
+    auto drawnAt = [&](int px, int py) { return px >= 0 && py >= 0 && px < w && py < h ? drawn[size_t(py) * w + px] : 0; };
 
     Matrix pixels = toView * Matrix{scale, 0, 0, scale, -area.x0 * scale, -area.y0 * scale};
-    bool allKnown = true;
-    for (auto *s : fresh) {
-      const Glyph &style = page_.content.glyphs[s->fresh.style];
-      Point p = slotPoint(*s);
-      Matrix m = style.trm;
-      m.e = p.x;
-      m.f = p.y;
-      m = m * pixels;
-      if (!s->fresh.face) {
-        allKnown = false;
-        int inkPixels = 0;
-        Rect cell;
-        for (double a : {s->pos, s->end})
+    bool exact = true;  // every outline is known and simply filled
+    for (auto &l : letters) {
+      auto hidden = [&](bool all) {
+        if (l.fresh)
+          return fail(quoted(l.text) + (all ? " isn't visible on the saved page. It may be covered or cut off."
+                                            : " isn't drawn completely on the saved page."));
+        return fail("The edit moves " + quoted(l.text) + " to a place where it is covered or cut off.");
+      };
+      const Matrix m = l.shape * pixels;
+      Rect box;
+      if (l.face) {
+        Rect b = glyphBox(*l.face, l.gid);
+        for (double u : {b.x0, b.x1})
+          for (double v : {b.y0, b.y1}) box.add(m.apply(u, v));
+      } else {
+        for (double u : {l.pos, l.end})
           for (double v : {-0.3 * line_.size, line_.size}) {
-            Point q = line_.at(a, v);
-            cell.add(pixels.apply(q.x, q.y));
+            Point q = line_.at(u, v);
+            box.add(pixels.apply(q.x, q.y));
           }
-        for (int yy = std::max(0, int(cell.y0)); yy < std::min(h, int(cell.y1)); yy++)
-          for (int xx = std::max(0, int(cell.x0)); xx < std::min(w, int(cell.x1)); xx++)
-            inkPixels += drawn[size_t(yy) * w + xx] > 6;
-        if (inkPixels < 4) return fail(quoted(s->fresh.text) + " isn't visible on the saved page. It may be covered or cut off.");
+      }
+      const int left = std::max(0, int(box.x0) - 2), top = std::max(0, int(box.y0) - 2);
+      const int cw = std::min(w, int(box.x1) + 3) - left, ch = std::min(h, int(box.y1) + 3) - top;
+      if (cw <= 0 || ch <= 0) return hidden(true);
+      if (!l.face) {
+        exact = false;
+        int inkPixels = 0;
+        for (int v = 0; v < ch; v++)
+          for (int u = 0; u < cw; u++) inkPixels += drawnAt(left + u, top + v) > 6;
+        if (inkPixels < 4) return hidden(true);
         continue;
       }
-      Gray g = drawGlyph(*s->fresh.face, s->fresh.gid, m, w, h);
-      uint8_t top = 0;
-      for (uint8_t v : g.px) top = std::max(top, v);
-      const int solid = std::min(170, int(top * 0.8));
+      exact &= l.mode == 0;
+      Gray g = drawGlyph(*l.face, l.gid, m * Matrix{1, 0, 0, 1, double(-left), double(-top)}, cw, ch);
+      const uint8_t darkest = *std::max_element(g.px.begin(), g.px.end());
+      const int solid = std::min(170, int(darkest * 0.8));
+      const auto size = std::count_if(g.px.begin(), g.px.end(), [&](uint8_t v) { return v >= solid; });
+      // PDFium places glyphs on whole pixels, so allow for one, or two for a full stop.
+      const int reach = size < 100 ? 2 : 1;
       int total = 0, hit = 0, covered = 0;
       double ink[3] = {};
       std::vector<size_t> missed;
-      const int area = int(std::count_if(g.px.begin(), g.px.end(), [&](uint8_t v) { return v >= solid; }));
-      const int reach = area < 100 ? 2 : 1;
-      for (size_t i = 0; i < g.px.size(); i++) {
-        expected[i] = std::max(expected[i], g.px[i]);
-        if (!top || g.px[i] < solid) continue;
-        // PDFium places glyphs on whole pixels, so allow for one, or two for a full stop.
-        total++;
-        const int px = int(i % w), py = int(i / w);
-        bool found = false;
-        for (int dy = -reach; dy <= reach && !found; dy++)
-          for (int dx = -reach; dx <= reach && !found; dx++)
-            found = px + dx >= 0 && px + dx < w && py + dy >= 0 && py + dy < h && drawn[size_t(py + dy) * w + px + dx] > 6;
-        hit += found;
-        if (found) {
-          for (int c = 0; c < 3; c++) ink[c] += x.px[i * 4 + c];
-        } else {
-          missed.push_back(i);
+      for (int v = 0; v < ch; v++)
+        for (int u = 0; u < cw; u++) {
+          const uint8_t want = g.px[size_t(v) * cw + u];
+          const size_t i = size_t(top + v) * w + left + u;
+          expected[i] = std::max(expected[i], want);
+          if (!darkest || want < solid) continue;
+          total++;
+          bool found = false;
+          for (int dy = -reach; dy <= reach && !found; dy++)
+            for (int dx = -reach; dx <= reach && !found; dx++) found = drawnAt(left + u + dx, top + v + dy) > 6;
+          if (found) {
+            hit++;
+            for (int c = 0; c < 3; c++) ink[c] += x.px[i * 4 + c];
+          } else {
+            missed.push_back(i);
+          }
         }
-      }
       // Where the letter crosses something of its own colour nothing changes,
       // but the ink is there.
       if (hit * 3 > total)
@@ -354,45 +419,34 @@ class Checker {
           for (int c = 0; c < 3; c++) same &= std::abs(x.px[i * 4 + c] - ink[c] / hit) < 60;
           covered += same;
         }
-      hit += covered;
-      if (total < 3 || hit < 0.9 * total)
-        return fail(quoted(s->fresh.text) + (hit == 0 ? " isn't visible on the saved page. It may be covered or cut off."
-                                                      : " isn't drawn completely on the saved page."));
+      if (total < 3 || hit + covered < 0.9 * total) return hidden(hit == 0);
     }
-    const int mode = page_.content.ops[page_.content.glyphs[fresh[0]->fresh.style].op].renderMode;
-    if (allKnown && mode == 0) {
-      // Nothing may appear beyond two pixels of the expected outlines. Letters
-      // that only moved are left out: PDFium rounds widths, so they can sit a
-      // fraction of a pixel apart in the two drawings.
-      std::vector<uint8_t> moved(size_t(w) * h);
-      for (auto &s : plan_.slots) {
-        if (s.kept < 0 || line_.items[s.kept].isSpace()) continue;
-        const Glyph &g = page_.content.glyphs[line_.items[s.kept].glyph];
-        if (!g.font->face) continue;
-        Point p = slotPoint(s);
-        Matrix m = g.trm;
-        m.e = p.x;
-        m.f = p.y;
-        Point at = pixels.apply(p.x, p.y);
-        if (at.x < -200 || at.x > w + 200 || at.y < -200 || at.y > h + 200) continue;
-        Gray k = drawGlyph(*g.font->face, g.font->info(g.code.value).gid, m * pixels, w, h);
-        for (size_t i = 0; i < moved.size(); i++) moved[i] = std::max(moved[i], k.px[i]);
+    if (!exact) return true;
+    // Nothing may appear beyond two pixels of the expected outlines. Letters
+    // that kept their place are left out: rounding can shift them by a pixel.
+    for (auto &s : plan_.slots) {
+      if (s.kept < 0 || line_.items[s.kept].isSpace() || s.pos != line_.items[s.kept].pos) continue;
+      const Glyph &g = page_.content.glyphs[line_.items[s.kept].glyph];
+      if (!g.font->face) continue;
+      const Point at = pixels.apply(g.origin.x, g.origin.y);
+      if (at.x < -200 || at.x > w + 200 || at.y < -200 || at.y > h + 200) continue;
+      Gray k = drawGlyph(*g.font->face, g.font->info(g.code.value).gid, g.trm * pixels, w, h);
+      for (size_t i = 0; i < expected.size(); i++) expected[i] = std::max(expected[i], k.px[i]);
+    }
+    int stray = 0, solid = 0;
+    for (int v = 0; v < h; v++)
+      for (int u = 0; u < w; u++) {
+        solid += expected[size_t(v) * w + u] > 127;
+        if (drawnAt(u, v) <= 40) continue;
+        bool near = false;
+        for (int dy = -2; dy <= 2 && !near; dy++)
+          for (int dx = -2; dx <= 2 && !near; dx++) {
+            const int p = u + dx, q = v + dy;
+            near = p >= 0 && q >= 0 && p < w && q < h && expected[size_t(q) * w + p] > 0;
+          }
+        stray += !near;
       }
-      int stray = 0, solid = 0;
-      for (int yy = 0; yy < h; yy++)
-        for (int xx = 0; xx < w; xx++) {
-          solid += expected[size_t(yy) * w + xx] > 127;
-          if (drawn[size_t(yy) * w + xx] <= 40) continue;
-          bool near = false;
-          for (int dy = -2; dy <= 2 && !near; dy++)
-            for (int dx = -2; dx <= 2 && !near; dx++) {
-              int u = xx + dx, v = yy + dy;
-              near = u >= 0 && v >= 0 && u < w && v < h && (expected[size_t(v) * w + u] > 0 || moved[size_t(v) * w + u] > 0);
-            }
-          stray += !near;
-        }
-      if (stray > std::max(4, solid / 100)) return fail("The new letters are drawn with a different shape than expected.");
-    }
+    if (stray > std::max(4, solid / 100)) return fail("The letters are drawn with a different shape than expected.");
     return true;
   }
 

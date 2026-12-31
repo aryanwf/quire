@@ -81,7 +81,7 @@ typedef enum qc_step {
 /* Consequences found while planning (qc_plan_flags). */
 enum {
   QC_FLAG_COLLISION = 1 << 0,     /* new text runs over other content */
-  QC_FLAG_OFF_PAGE = 1 << 1,      /* new text leaves the visible page */
+  QC_FLAG_OFF_PAGE = 1 << 1,      /* new text would leave the page or its frame; refused */
   QC_FLAG_PAST_COLUMN = 1 << 2,   /* new text is wider than the lines around it */
   QC_FLAG_SIGNED = 1 << 3,        /* the edit invalidates a digital signature */
   QC_FLAG_NOT_EMBEDDED = 1 << 4,  /* the viewer, not the file, supplies this font */
@@ -96,8 +96,7 @@ enum {
 /* Consent bits for qc_plan_apply. Without them the edit isn't made. */
 enum {
   QC_ALLOW_COLLISION = 1 << 0,
-  QC_ALLOW_OFF_PAGE = 1 << 1,
-  QC_ALLOW_BREAK_SIGNATURE = 1 << 2
+  QC_ALLOW_BREAK_SIGNATURE = 1 << 1
 };
 
 typedef enum qc_anchor {

@@ -23,6 +23,7 @@ struct Item {
 
 struct Line {
   std::vector<Item> items;
+  std::vector<int> tail;  // space characters after the last letter; they move with it
   Point origin;           // baseline start
   double ux = 1, uy = 0;  // direction of the text
   double size = 0;        // height of 1 em

@@ -565,17 +565,24 @@ TEST(covered_right) {
   o.consent = QC_ALLOW_COLLISION;
   fixture("covered_right", "Invoice", OLD, NotDone, 0, o);
 }
+// Letters that only move must not disappear either.
+TEST(moved_under_cover) {
+  Options o;
+  o.consent = QC_ALLOW_COLLISION;
+  CHECK(fixture("covered_right", "Invoice", "tota Invoice", NotDone, 0, o).status == QC_ERR_VERIFY);
+}
+TEST(moved_under_clip) { CHECK(fixture("clipped", "Invoice", "tota Invoice", NotDone).status == QC_ERR_REFUSED); }
 TEST(neighbour) {
   Options o;
   Outcome r = fixture("neighbour", OLD, OLD + " and more", NotDone, 0, o);
   CHECK(r.status == QC_ERR_NEEDS_CONSENT && r.needs == QC_ALLOW_COLLISION);
-  o.consent = QC_ALLOW_OFF_PAGE | QC_ALLOW_BREAK_SIGNATURE;
+  o.consent = QC_ALLOW_BREAK_SIGNATURE;
   CHECK(fixture("neighbour", OLD, OLD + " and more", NotDone, 0, o).status == QC_ERR_NEEDS_CONSENT);
 }
 TEST(narrow_page) {
   Options o;
   Outcome r = fixture("narrow_page", "Invoice", "Invoice number 12345", NotDone, 0, o);
-  CHECK(r.status == QC_ERR_NEEDS_CONSENT && r.needs == QC_ALLOW_OFF_PAGE);
+  CHECK(r.status == QC_ERR_REFUSED && !r.canApply && r.flags & QC_FLAG_OFF_PAGE);
 }
 TEST(anchor_right_and_center) {
   for (qc_anchor a : {QC_ANCHOR_RIGHT, QC_ANCHOR_CENTER}) {
@@ -801,9 +808,7 @@ TEST(type_5000_letters) {
   t.back() = 'x';
   Doc d(read(dir + "/plain.pdf"));
   Options o;
-  CHECK(edit(d, OLD, t, o).status == QC_ERR_NEEDS_CONSENT);
-  o.consent = 7;
-  edit(d, OLD, t, o);
+  CHECK(edit(d, OLD, t, o).status == QC_ERR_REFUSED);
 }
 
 // ---- API contract -----------------------------------------------------------------------------

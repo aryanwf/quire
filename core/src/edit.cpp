@@ -268,9 +268,10 @@ void Planner::learnSpacing() {
   if (std::fabs(tracking_) < 0.004) tracking_ = 0;
   for (auto &p : pairs_)
     if (std::fabs(medianOf(p.second) - tracking_) > 0.004) kernedPairs_[std::get<0>(p.first)]++;
-  if (!spaces.empty()) {
+  // One or two wide gaps are more likely a table or a form than the usual space.
+  if (!spaces.empty() && (spaces.size() >= 3 || medianOf(spaces) < 0.45)) {
     spaceWidth_ = medianOf(spaces);
-  } else if (!pageSpaces.empty()) {
+  } else if (!pageSpaces.empty() && medianOf(pageSpaces) < 0.6) {
     spaceWidth_ = medianOf(pageSpaces);
   }
 }
@@ -803,6 +804,19 @@ Plan Planner::run() {
   if (plan_.slots.front().kept < 0 && plan_.slots.front().fresh.isSpace()) return plan_;
   place();
   findConsequences();
+  for (auto &s : plan_.slots) {
+    if (s.kept >= 0 ? line_.items[s.kept].isSpace() || s.pos == line_.items[s.kept].pos : s.fresh.isSpace()) continue;
+    const Rect &clip = opOf(s.kept >= 0 ? line_.items[s.kept].glyph : s.fresh.style).clip;
+    const double inset = 0.1 * (s.end - s.pos), up = 0.2 * line_.size;
+    if (clip.contains(line_.at(s.pos + inset, up)) && clip.contains(line_.at(s.end - inset, up))) continue;
+    plan_.flags |= QC_FLAG_OFF_PAGE;
+    plan_.message = "The new text would be cut off by the frame around it.";
+    return plan_;
+  }
+  if (plan_.flags & QC_FLAG_OFF_PAGE) {
+    plan_.message = "The new text would run off the page.";
+    return plan_;
+  }
   plan_.possible = true;
   plan_.message = plan_.changes ? "Ready." : "Nothing changed.";
   return plan_;
@@ -987,6 +1001,12 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
     }
   }
 
+  if (const double d = plan.tailShift(line); d != 0)
+    for (int g : line.tail) {
+      shift[g] = d;
+      touched.insert(pc.glyphs[g].op);
+    }
+
   std::vector<ContextEdit> edits(pc.contexts.size());
   for (int oi : touched) {
     const ShowOp &op = pc.ops[oi];
@@ -1061,6 +1081,7 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
         for (auto *s : it->second) insert(*s);
       if (!removed.count(e.glyph)) {
         auto it = shift.find(e.glyph);
+        if (omitNew && it != shift.end()) continue;
         moveTo(g.x + (it == shift.end() ? 0 : it->second / unit));
         bytes += g.font->encode(g.code);
         pen += g.advance;

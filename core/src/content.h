@@ -63,6 +63,7 @@ struct ShowOp {
   double size = 0, charSpace = 0, wordSpace = 0, scale = 1, rise = 0;
   double setWordSpace = 0, setCharSpace = 0;  // operands of the " operator
   int renderMode = 0;
+  Rect clip;                  // box around the clipping path, user space
   bool hidden = false;        // inside a switched-off layer
   int alt = -1;               // index into PageContent::alts, -2 when nested
   bool tagged = false;

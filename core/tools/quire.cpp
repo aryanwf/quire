@@ -35,7 +35,7 @@ static int usage() {
           "       quire plan FILE PAGE LINE TEXT\n"
           "       quire edit FILE PAGE LINE TEXT OUT.pdf\n"
           "options: --password P  --font FILE[:INDEX] (repeatable)  --match FONT_ID\n"
-          "         --anchor auto|left|center|right  --allow collision|off-page|signature (repeatable)\n"
+          "         --anchor auto|left|center|right  --allow collision|signature (repeatable)\n"
           "PAGE and LINE start at 0.\n");
   return 2;
 }
@@ -66,7 +66,6 @@ int main(int argc, char **argv) {
     } else if (s == "--allow") {
       std::string v = value();
       if (v == "collision") consent |= QC_ALLOW_COLLISION;
-      else if (v == "off-page") consent |= QC_ALLOW_OFF_PAGE;
       else if (v == "signature") consent |= QC_ALLOW_BREAK_SIGNATURE;
       else return usage();
     } else a.push_back(s);

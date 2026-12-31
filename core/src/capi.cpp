@@ -350,7 +350,6 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     if (d->isSigned) p->flags |= QC_FLAG_SIGNED;
     if (p->plan.possible && p->plan.changes) {
       if (p->flags & QC_FLAG_COLLISION) p->consent |= QC_ALLOW_COLLISION;
-      if (p->flags & QC_FLAG_OFF_PAGE) p->consent |= QC_ALLOW_OFF_PAGE;
       if (p->flags & QC_FLAG_SIGNED) p->consent |= QC_ALLOW_BREAK_SIGNATURE;
     }
     for (auto &l : p->plan.letters) p->letterText.push_back(toUtf8(l.text));
@@ -415,7 +414,6 @@ qc_status qc_plan_apply(qc_plan *p, uint32_t consent, qc_edit_result *out) {
     if (p->consent & ~consent) {
       std::string m;
       if (p->consent & ~consent & QC_ALLOW_COLLISION) m += "The new text runs over other content. ";
-      if (p->consent & ~consent & QC_ALLOW_OFF_PAGE) m += "The new text runs off the page. ";
       if (p->consent & ~consent & QC_ALLOW_BREAK_SIGNATURE) m += "This edit invalidates the digital signature. ";
       m.pop_back();
       return finish(QC_ERR_NEEDS_CONSENT, m);

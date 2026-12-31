@@ -37,6 +37,10 @@ struct Rect {
   bool intersects(const Rect &r) const {
     return x0 < r.x1 && r.x0 < x1 && y0 < r.y1 && r.y0 < y1;
   }
+  bool contains(Point p) const { return p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1; }
+  Rect cut(const Rect &r) const {
+    return {std::max(x0, r.x0), std::max(y0, r.y0), std::min(x1, r.x1), std::min(y1, r.y1)};
+  }
   Rect grown(double m) const { return {x0 - m, y0 - m, x1 + m, y1 + m}; }
 };
 

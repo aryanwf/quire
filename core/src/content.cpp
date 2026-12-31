@@ -14,6 +14,7 @@ struct Graphics {
   std::string fontResource;
   double size = 0, tc = 0, tw = 0, th = 1, tl = 0, rise = 0;
   int mode = 0;
+  Rect clip{-1e30, -1e30, 1e30, 1e30};
 };
 
 struct Mark {
@@ -164,6 +165,13 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
   Matrix tm, tlm;
   std::vector<Token> args;
   Lexer lx(data);
+  Rect path;
+  bool clipping = false;
+  auto endPath = [&] {
+    if (clipping) gs.clip = gs.clip.cut(path);
+    clipping = false;
+    path = Rect();
+  };
 
   auto num = [&](size_t i) { return i < args.size() ? args[i].num : 0.0; };
   auto numbers = [&](size_t n) {
@@ -206,6 +214,7 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     so.scale = gs.th;
     so.rise = gs.rise;
     so.renderMode = gs.mode;
+    so.clip = gs.clip;
     if (op == "\"") so.setWordSpace = gs.tw, so.setCharSpace = gs.tc;
     Mark all;
     for (auto &m : marks) all.add(m);
@@ -397,6 +406,13 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
             if (m.isArray() && m.getArrayNItems() == 6)
               inner.ctm = Matrix{numberAt(m, 0), numberAt(m, 1), numberAt(m, 2),
                                  numberAt(m, 3), numberAt(m, 4), numberAt(m, 5)} * gs.ctm;
+            auto bb = d.getKey("/BBox");
+            if (bb.isArray() && bb.getArrayNItems() == 4) {
+              Rect frame;
+              for (int i : {0, 2})
+                for (int j : {1, 3}) frame.add(inner.ctm.apply(numberAt(bb, i), numberAt(bb, j)));
+              inner.clip = gs.clip.cut(frame);
+            }
             Mark mk;
             for (auto &k : marks) mk.add(k);
             mk.hidden |= layerOff(d.getKey("/OC"));
@@ -410,6 +426,18 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     } else if (o == "f" || o == "F" || o == "f*" || o == "S" || o == "s" || o == "B" || o == "B*" ||
                o == "b" || o == "b*" || o == "sh") {
       out_.pathCount++;
+      if (o != "sh") endPath();
+    } else if (o == "n") {
+      endPath();
+    } else if (o == "W" || o == "W*") {
+      clipping = true;
+    } else if (o == "re") {
+      if (numbers(4))
+        for (double x : {num(0), num(0) + num(2)})
+          for (double y : {num(1), num(1) + num(3)}) path.add(gs.ctm.apply(x, y));
+    } else if (o == "m" || o == "l" || o == "c" || o == "v" || o == "y") {
+      for (size_t i = 0; i + 1 < args.size(); i += 2)
+        if (args[i].type == Token::Number && args[i + 1].type == Token::Number) path.add(gs.ctm.apply(num(i), num(i + 1)));
     }
     args.clear();
   }

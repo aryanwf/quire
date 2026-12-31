@@ -61,13 +61,22 @@ struct Builder {
       double wide = std::hypot(g.trm.a, g.trm.b), size = std::hypot(g.trm.c, g.trm.d);
       if (!(wide > 1e-6) || !(size > 1e-6) || !std::isfinite(wide + size + g.origin.x + g.origin.y)) continue;
       double ux = g.trm.a / wide, uy = g.trm.b / wide;
+      const Point mid{(g.origin.x + g.end.x) / 2 - uy * 0.2 * size, (g.origin.y + g.end.y) / 2 + ux * 0.2 * size};
+      const Rect &clip = page.content.ops[g.op].clip;
       Line *home = nullptr;
       for (size_t k = lines.size(); k-- > 0 && !home;) {
         Line &l = lines[k];
         if (std::fabs(l.ux - ux) < 2e-3 && std::fabs(l.uy - uy) < 2e-3 &&
             std::fabs(l.above(g.origin)) < 0.08 * std::min(size, l.size) &&
-            size < l.size * 1.6 && l.size < size * 1.6)
+            size < l.size * 1.6 && l.size < size * 1.6) {
+          // Table cells are often clipped one by one: different frame, different line.
+          const Glyph &last = glyphs[l.items.back().glyph];
+          const Point there{(last.origin.x + last.end.x) / 2 - uy * 0.2 * size, (last.origin.y + last.end.y) / 2 + ux * 0.2 * size};
+          if (page.content.ops[last.op].clip.contains(mid) != clip.contains(mid) ||
+              page.content.ops[last.op].clip.contains(there) != clip.contains(there))
+            continue;
           home = &l;
+        }
       }
       if (!home) {
         lines.emplace_back();
@@ -121,9 +130,13 @@ struct Builder {
     Line cur = l;
     cur.items.clear();
     auto flush = [&] {
-      while (!cur.items.empty() && cur.items.back().isSpace()) cur.items.pop_back();
+      while (!cur.items.empty() && cur.items.back().isSpace()) {
+        cur.tail.push_back(cur.items.back().glyph);
+        cur.items.pop_back();
+      }
       if (!cur.items.empty()) out.push_back(cur);
       cur.items.clear();
+      cur.tail.clear();
     };
     prev = NAN;
     for (auto &i : l.items) {

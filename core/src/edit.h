@@ -64,6 +64,7 @@ struct Plan {
   std::vector<bool> deleted;  // per item of the line
   Rect newBounds;
   double widthChange = 0;
+  double tailShift(const Line &line) const { return slots.back().end - line.end(); }
 };
 
 // Puts text into the form used for comparison: composed letters, plain spaces.
@@ -72,8 +73,8 @@ bool normalizeInput(const std::string &utf8, std::u32string &out, std::string &w
 
 Plan planEdit(const PageText &page, const EditRequest &request, const SuppliedFonts &fonts, View &view);
 
-// Changes the page inside `pdf`. With `omitNew`, new letters leave their space
-// but aren't drawn; the check uses that to isolate their ink.
+// Changes the page inside `pdf`. With `omitNew`, new and moved letters leave
+// their space but aren't drawn; the check uses that to isolate their ink.
 void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &request, const Plan &plan, bool omitNew);
 
 std::string writePdf(QPDF &pdf);
