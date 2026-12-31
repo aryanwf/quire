@@ -47,7 +47,7 @@ final class ManifestTests: TemporaryFolderTestCase {
         XCTAssertEqual(small.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
 
         // The FIPS 180 test vector of a million "a"s, twice over the chunk boundary.
-        try write(Data(repeating: 0x61, count: 1_000_000), to: "million")
+        try writeData(Data(repeating: 0x61, count: 1_000_000), to: "million")
         XCTAssertEqual(
             try FileHasher.sizeAndSHA256(of: folder.appendingPathComponent("million")).sha256,
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"

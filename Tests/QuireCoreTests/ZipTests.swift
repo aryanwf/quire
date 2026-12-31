@@ -10,7 +10,7 @@ final class ZipTests: TemporaryFolderTestCase {
     }
 
     private func extract(_ data: Data) throws -> URL {
-        try write(data, to: "app.ipa")
+        try writeData(data, to: "app.ipa")
         return try IPAExtractor.extractApp(from: folder.appendingPathComponent("app.ipa"), to: folder.appendingPathComponent("out"), log: log)
     }
 

@@ -24,17 +24,17 @@ class TemporaryFolderTestCase: XCTestCase {
     }
 
     func write(_ text: String, to path: String) throws {
-        try write(Data(text.utf8), to: path)
+        try writeData(Data(text.utf8), to: path)
     }
 
-    func write(_ data: Data, to path: String) throws {
+    func writeData(_ data: Data, to path: String) throws {
         let url = folder.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url)
     }
 
     func writePlist(_ plist: [String: Any], to path: String) throws {
-        try write(PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0), to: path)
+        try writeData(PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0), to: path)
     }
 
     func exists(_ path: String) -> Bool {
