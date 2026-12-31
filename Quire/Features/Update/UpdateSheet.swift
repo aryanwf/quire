@@ -99,7 +99,7 @@ struct UpdateDetailsView: View {
             }
             .padding(.horizontal, Spacing.screen)
             .padding(.vertical, Spacing.sm)
-            .background(.ultraThinMaterial)
+            .background(AppColor.paper)
         }
     }
 
@@ -175,7 +175,7 @@ struct EnvironmentNotice: View {
             notice(
                 icon: "exclamationmark.triangle",
                 title: "Not running in LiveContainer",
-                text: "In-app install needs LiveContainer. You can still download the IPA from the failure screen's options."
+                text: "Updates can only install themselves inside LiveContainer. Here, use the release link instead."
             )
         case .multitask:
             notice(

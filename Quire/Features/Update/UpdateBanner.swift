@@ -71,6 +71,7 @@ struct UpdateBanner: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Opens the update details")
+        .accessibilityAction { onOpen() }
         .accessibilityAction(named: "Dismiss", onDismiss)
     }
 }
@@ -105,13 +106,10 @@ struct UpdateToast: View {
     }
 }
 
-/// Hosts the update banner, the "Updated" toast and the update sheet over the whole app, and starts the
-/// launch check. Attached once, in `ReaderView`.
-struct UpdateOverlay: View {
-    @Environment(\.scenePhase) private var scenePhase
-
+/// The update banner and the "Updated" toast.
+struct UpdateNotices: View {
     var body: some View {
-        @Bindable var updater = UpdateManager.shared
+        let updater = UpdateManager.shared
 
         VStack(spacing: Spacing.xs) {
             if let message = updater.toastMessage {
@@ -122,34 +120,43 @@ struct UpdateOverlay: View {
                 UpdateBanner(
                     manifest: manifest,
                     onOpen: { updater.presentSheet() },
-                    onDismiss: { withAppAnimation(Motion.settle) { updater.dismissBanner() } }
+                    onDismiss: { withAppAnimation { updater.dismissBanner() } }
                 )
                 .appTransition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .padding(.horizontal, Spacing.screen)
         .frame(maxWidth: .infinity)
-        .appAnimation(Motion.settle, value: updater.shouldShowBanner)
-        .appAnimation(Motion.settle, value: updater.toastMessage)
-        .sheet(isPresented: $updater.isSheetPresented, onDismiss: { updater.sheetDidDismiss() }) {
-            UpdateSheet()
-        }
-        .background {
-            Color.clear
-                .sheet(isPresented: $updater.isWhatsNewPresented) {
-                    WhatsNewSheet(
-                        title: "\(AppInfo.name) \(updater.runningNotes?.display ?? LocalVersion.display)",
-                        markdown: updater.runningNotes?.notes
-                    )
-                }
-        }
-        .task {
-            await updater.onLaunch()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                Task { await updater.autoCheckIfDue() }
+        .appAnimation(value: updater.shouldShowBanner)
+        .appAnimation(value: updater.toastMessage)
+    }
+}
+
+/// Runs the launch check and presents the update sheets. Attached to the root view, because a host that is
+/// rebuilt while its sheet is open counts as a dismissal.
+struct UpdateHost: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        @Bindable var updater = UpdateManager.shared
+
+        content
+            .sheet(isPresented: $updater.isSheetPresented, onDismiss: { updater.sheetDidDismiss() }) {
+                UpdateSheet()
             }
-        }
+            .sheet(isPresented: $updater.isWhatsNewPresented) {
+                WhatsNewSheet(
+                    title: "\(AppInfo.name) \(updater.runningNotes?.display ?? LocalVersion.display)",
+                    markdown: updater.runningNotes?.notes
+                )
+            }
+            .task {
+                await updater.onLaunch()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    Task { await updater.autoCheckIfDue() }
+                }
+            }
     }
 }

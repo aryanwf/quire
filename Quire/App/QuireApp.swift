@@ -19,8 +19,10 @@ struct RootView: View {
         ReaderView(model: reader, isSettingsPresented: $isSettingsPresented)
             .tint(AppColor.accent)
             .sheet(isPresented: $isSettingsPresented) { SettingsView() }
+            .modifier(UpdateHost())
             .onOpenURL { url in
                 guard url.isFileURL else { return }
+                isSettingsPresented = false
                 Task { await reader.open(url) }
             }
             .task {
