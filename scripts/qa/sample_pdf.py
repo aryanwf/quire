@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write a small PDF for screenshots: a plain page, a rotated page and a cropped page."""
+"""Write a small PDF for screenshots: a cropped page, a rotated page and a plain page."""
 
 import sys
 
@@ -12,7 +12,7 @@ def content(title):
     return ("\n".join(text) + " ET\n0.43 0.12 0.16 RG 3 w 40 40 532 712 re S").encode()
 
 
-pages = [("Page one", ""), ("Page two, rotated", "/Rotate 90"), ("Page three, cropped", "/CropBox [36 396 576 756]")]
+pages = [("Page one, cropped", "/CropBox [36 396 576 756]"), ("Page two, rotated", "/Rotate 90"), ("Page three", "")]
 objects = [b"<< /Type /Catalog /Pages 2 0 R >>", None, b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"]
 kids = []
 for title, extra in pages:
