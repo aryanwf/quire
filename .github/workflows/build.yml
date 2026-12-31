@@ -1,8 +1,8 @@
 name: App
 
 # macOS minutes are scarce, so: only changes to the app run this, a branch with a pull request builds once,
-# the Mac starts only after the Linux checks pass, and screenshots are taken only on request (the pull request
-# label "screenshots", or a manual run).
+# the Mac starts only after the Linux checks pass, and screenshots are taken only on request (a manual run, or
+# a push to a pull request labelled "screenshots").
 on:
   push:
     branches: [main]
@@ -190,6 +190,12 @@ jobs:
           TAG: ${{ needs.checks.outputs.tag }}
         run: |
           git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || { git tag "$TAG" "$GITHUB_SHA" && git push origin "refs/tags/$TAG"; }
+          # Re-running an old run must not put old code back into the feed.
+          newest="$(git for-each-ref --sort=-v:refname --count=1 --format='%(refname:short)' 'refs/tags/v*')"
+          if [ "$newest" != "$TAG" ] || [ "$(git rev-parse "$TAG^{commit}")" != "$GITHUB_SHA" ]; then
+            echo "::error::$newest is already published from another commit"
+            exit 1
+          fi
 
       - name: Publish the releases
         env:
