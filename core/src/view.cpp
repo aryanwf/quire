@@ -25,6 +25,8 @@ View::~View() {
   if (doc_) FPDF_CloseDocument(doc_);
 }
 
+bool View::needsPassword() const { return !doc_ && error_ == FPDF_ERR_PASSWORD; }
+
 int View::pageCount() const { return doc_ ? FPDF_GetPageCount(doc_) : 0; }
 
 fpdf_page_t__ *View::load(int page) {

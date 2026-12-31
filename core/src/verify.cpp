@@ -48,8 +48,9 @@ class StructureCheck {
     if (a.getTypeCode() != b.getTypeCode()) {
       why = "an object changed its type";
     } else if (a.isStream()) {
-      dictionary(a.getDict(), b.getDict(), false, 0, true);
       auto x = a.getRawStreamData(), y = b.getRawStreamData();
+      // qpdf drops the filter of a stream that has no data; nothing is lost.
+      dictionary(a.getDict(), b.getDict(), false, 0, true, false, x->getSize() == 0 && y->getSize() == 0);
       if (x->getSize() != y->getSize() || memcmp(x->getBuffer(), y->getBuffer(), x->getSize()) != 0)
         why = "a data stream outside the edit changed";
     } else if (a.isDictionary()) {
@@ -67,12 +68,14 @@ class StructureCheck {
       why = "a value outside the edit changed";
     }
   }
-  void dictionary(QPDFObjectHandle a, QPDFObjectHandle b, bool grow, int depth, bool stream, bool page = false) {
+  void dictionary(QPDFObjectHandle a, QPDFObjectHandle b, bool grow, int depth, bool stream, bool page = false,
+                  bool empty = false) {
     std::set<std::string> keys = a.getKeys();
     if (!grow)
       for (auto &k : b.getKeys()) keys.insert(k);
     for (auto &k : keys) {
       if (stream && k == "/Length") continue;
+      if (empty && (k == "/Filter" || k == "/DecodeParms")) continue;
       if (k == "/ActualText" && a.isIndirect() && retold_.count(a.getObjGen())) continue;
       if (page && (k == "/Contents" || k == "/Resources")) continue;
       push(a.getKey(k), b.getKey(k), grow && depth == 0 && (k == "/Font" || k == "/XObject"), depth + 1);

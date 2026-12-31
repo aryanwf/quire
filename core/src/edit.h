@@ -1,6 +1,7 @@
 #pragma once
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -95,6 +96,10 @@ struct CheckInput {
 };
 CheckReport checkEdit(const CheckInput &in);
 
+struct WrongPassword : std::runtime_error {
+  WrongPassword() : std::runtime_error("The password is missing or wrong.") {}
+};
+// Throws WrongPassword, or another std::exception when the file is unreadable.
 void openPdf(QPDF &pdf, const std::string &bytes, const std::string &password);
 
 }  // namespace qc

@@ -699,6 +699,28 @@ TEST(view_coordinates_round_trip) {
   }
 }
 
+// ---- Files that are written differently from what qpdf prefers ------------------------------
+
+CASE(metadata_flate, OLD, NEW, Done)
+CASE(metadata_hex, OLD, NEW, Done)
+CASE(empty_stream, OLD, NEW, Done)
+TEST(metadata_encrypted) {
+  Options o;
+  o.password = "user";
+  o.want = dir + "/metadata_flate.want.pdf";
+  for (const char *n : {"enc_metadata", "enc_metadata_clear"}) fixture(n, OLD, NEW, Done, 0, o);
+}
+TEST(password_with_trailing_data) {
+  for (const char *n : {"enc_rc4_tail", "enc_aes128_tail", "enc_aes256_tail"}) {
+    const std::string path = dir + "/" + n + ".pdf";
+    if (!available(path)) return;
+    const std::string b = read(path);
+    for (const char *wrong : {(const char *)nullptr, "", "nonsense"})
+      CHECK_MSG(Doc(b, wrong).status == QC_ERR_PASSWORD, n);
+    for (const char *right : {"user", "owner"}) CHECK_MSG(Doc(b, right).status == QC_OK, n);
+  }
+}
+
 // ---- Replacement text -----------------------------------------------------------------------
 
 TEST(alt_inline) {

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <qpdf/Buffer.hh>
+#include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFWriter.hh>
 #include <set>
@@ -1141,10 +1142,19 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
 
 void openPdf(QPDF &pdf, const std::string &bytes, const std::string &password) {
   pdf.setSuppressWarnings(true);
-  pdf.processMemoryFile("document", bytes.data(), bytes.size(), password.empty() ? nullptr : password.c_str());
+  try {
+    pdf.processMemoryFile("document", bytes.data(), bytes.size(), password.empty() ? nullptr : password.c_str());
+  } catch (QPDFExc &e) {
+    if (e.getErrorCode() == qpdf_e_password) throw WrongPassword();
+    throw;
+  }
+  // After repairing a damaged file qpdf carries on with a password that failed.
+  if (pdf.isEncrypted() && !pdf.userPasswordMatched() && !pdf.ownerPasswordMatched()) throw WrongPassword();
 }
 
 std::string writePdf(QPDF &pdf) {
+  // qpdf unpacks the catalogue's metadata unless told not to.
+  if (auto m = pdf.getRoot().getKey("/Metadata"); m.isStream()) m.setFilterOnWrite(false);
   QPDFWriter w(pdf);
   w.setOutputMemory();
   w.setDecodeLevel(qpdf_dl_none);

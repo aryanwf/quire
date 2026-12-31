@@ -9,6 +9,7 @@ import random
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 from fontTools import subset, t1Lib
@@ -779,6 +780,18 @@ def files():
         write(n, document(pdf, [FIRST + at(72, 600, lit(signed))], {"F1": f},
                           catalog="/AcroForm << /SigFlags 3 /Fields [%d 0 R] >>" % field))
 
+    xmp = b"<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x='adobe:ns:meta/'/>" + b" " * 2000
+    for name, make in (
+            ("metadata_flate", lambda p: "/Metadata %d 0 R" % p.stream(
+                zlib.compress(xmp), "/Type /Metadata /Subtype /XML /Filter /FlateDecode")),
+            ("metadata_hex", lambda p: "/Metadata %d 0 R" % p.stream(
+                xmp.hex() + ">", "/Type /Metadata /Subtype /XML /Filter [/ASCIIHexDecode]")),
+            ("empty_stream", lambda p: "/Extra %d 0 R" % p.stream(b"", "/Filter /FlateDecode"))):
+        for t, suffix in ((OLD, ".pdf"), (NEW, ".want.pdf")):
+            pdf = Pdf()
+            f = body(pdf)
+            write(name + suffix, document(pdf, [FIRST + at(72, 600, lit(t)) + LAST], {"F1": f}, catalog=make(pdf)))
+
     qpdf = shutil.which("qpdf")
     if not qpdf:
         return
@@ -787,6 +800,12 @@ def files():
     run("--object-streams=generate", src, str(OUT / "object_streams.pdf"))
     for n, bits, extra in (("rc4", "128", ["--use-aes=n"]), ("aes128", "128", ["--use-aes=y"]), ("aes256", "256", [])):
         run("--allow-weak-crypto", "--encrypt", "user", "owner", bits, *extra, "--", src, str(OUT / ("enc_%s.pdf" % n)))
+    for n in ("rc4", "aes128", "aes256"):
+        write("enc_%s_tail.pdf" % n, (OUT / ("enc_%s.pdf" % n)).read_bytes() + b"\n" + b"x" * 5000 + b"\n")
+    meta = str(OUT / "metadata_flate.pdf")
+    for n, extra in (("", []), ("_clear", ["--cleartext-metadata"])):
+        run("--compress-streams=n", "--decode-level=none", "--encrypt", "user", "owner", "256", *extra, "--", meta,
+            str(OUT / ("enc_metadata%s.pdf" % n)))
     run("--encrypt", "", "owner", "256", "--modify=none", "--", src, str(OUT / "enc_locked.pdf"))
 
 

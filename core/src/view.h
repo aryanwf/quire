@@ -36,7 +36,7 @@ class View {
   View(std::shared_ptr<const std::string> bytes, const std::string &password);
   ~View();
   bool ok() const { return doc_ != nullptr; }
-  unsigned long error() const { return error_; }
+  bool needsPassword() const;
   int pageCount() const;
   bool pageSize(int page, double &w, double &h);
   // The part of the page starting at (left, top), in displayed points.

@@ -6,6 +6,7 @@
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <set>
+#include <type_traits>
 
 #include "edit.h"
 #include "quire_core.h"
@@ -20,31 +21,30 @@ constexpr size_t kMaxHistoryBytes = 256u << 20;
 
 }  // namespace
 
-struct qc_doc {
-  std::string password, error;
+namespace {
+
+// Everything that belongs to one version of the file. It is built completely
+// before it replaces the previous one, so a failure can't leave a mixture.
+struct State {
   std::shared_ptr<const std::string> bytes;
-  std::vector<std::shared_ptr<const std::string>> undo, redo;
   std::unique_ptr<QPDF> pdf;
   std::unique_ptr<View> view;
   FontCache fonts;
-  SuppliedFonts supplied;
-  int revision = 1, pages = 0;
+  int pages = 0;
   bool encrypted = false, canEdit = true, isSigned = false;
 
-  void load(std::shared_ptr<const std::string> b) {
-    auto p = std::make_unique<QPDF>();
-    openPdf(*p, *b, password);
-    int count = int(QPDFPageDocumentHelper(*p).getAllPages().size());
-    auto v = std::make_unique<View>(b, password);
-    if (!v->ok()) throw std::runtime_error("PDFium can't open this file.");
-    fonts.clear();
-    pdf = std::move(p);
-    view = std::move(v);
-    bytes = std::move(b);
-    pages = count;
-    encrypted = pdf->isEncrypted();
-    canEdit = !encrypted || pdf->ownerPasswordMatched() || pdf->allowModifyOther();
-    isSigned = findSignature();
+  static State open(std::shared_ptr<const std::string> b, const std::string &password) {
+    State s;
+    s.pdf = std::make_unique<QPDF>();
+    openPdf(*s.pdf, *b, password);
+    s.pages = int(QPDFPageDocumentHelper(*s.pdf).getAllPages().size());
+    s.view = std::make_unique<View>(b, password);
+    if (!s.view->ok()) throw std::runtime_error("PDFium can't open this file.");
+    s.bytes = std::move(b);
+    s.encrypted = s.pdf->isEncrypted();
+    s.canEdit = !s.encrypted || s.pdf->ownerPasswordMatched() || s.pdf->allowModifyOther();
+    s.isSigned = s.findSignature();
+    return s;
   }
 
   bool findSignature() {
@@ -69,6 +69,28 @@ struct qc_doc {
     return false;
   }
 };
+static_assert(std::is_nothrow_move_assignable_v<State>);
+
+}  // namespace
+
+struct qc_doc : State {
+  std::string password, error;
+  std::vector<std::shared_ptr<const std::string>> undo, redo;
+  SuppliedFonts supplied;
+  int revision = 1;
+
+  void adopt(State &&next) noexcept {
+    static_cast<State &>(*this) = std::move(next);
+    revision++;
+  }
+  void note(const char *why) noexcept {
+    try {
+      error = why;
+    } catch (...) {
+      error.clear();
+    }
+  }
+};
 
 struct qc_page {
   qc_doc *doc;
@@ -89,17 +111,26 @@ struct qc_plan {
 
 namespace {
 
-template <class F>
-qc_status guarded(qc_doc *d, F &&f) {
-  Guard g(gLock);
+// Runs one call. No exception may leave the C interface; PDFium's allocator can
+// even throw types that aren't derived from the std::exception known here.
+template <class R, class F>
+R guarded(qc_doc *d, R failed, F &&f) noexcept {
   try {
-    return f();
-  } catch (std::exception &e) {
-    if (d) d->error = e.what();
+    Guard g(gLock);
+    try {
+      return f();
+    } catch (std::exception &e) {
+      if (d) d->note(e.what());
+    } catch (...) {
+      if (d) d->note("Out of memory or an unknown error.");
+    }
   } catch (...) {
-    if (d) d->error = "unknown error";
   }
-  return QC_ERR_INTERNAL;
+  return failed;
+}
+template <class F>
+qc_status guarded(qc_doc *d, F &&f) noexcept {
+  return guarded(d, QC_ERR_INTERNAL, std::forward<F>(f));
 }
 
 bool pageGeometry(qc_doc *d, int page, Matrix &m) {
@@ -127,12 +158,6 @@ bool pageGeometry(qc_doc *d, int page, Matrix &m) {
   return true;
 }
 
-std::string readFile(const char *path) {
-  std::ifstream f(path, std::ios::binary);
-  if (!f) throw std::runtime_error("can't open file");
-  return std::string(std::istreambuf_iterator<char>(f), {});
-}
-
 }  // namespace
 
 extern "C" {
@@ -158,43 +183,59 @@ const char *qc_status_text(qc_status s) {
 qc_status qc_doc_open_bytes(const uint8_t *data, size_t size, const char *password, qc_doc **out) {
   if (!data || !size || !out) return QC_ERR_ARGUMENT;
   *out = nullptr;
-  Guard g(gLock);
-  auto d = std::make_unique<qc_doc>();
-  d->password = password ? password : "";
-  try {
-    d->load(std::make_shared<const std::string>(reinterpret_cast<const char *>(data), size));
-  } catch (QPDFExc &e) {
-    return e.getErrorCode() == qpdf_e_password ? QC_ERR_PASSWORD : QC_ERR_FILE;
-  } catch (...) {
-    return QC_ERR_FILE;
-  }
-  if (d->pages == 0 || d->view->pageCount() != d->pages) return QC_ERR_FILE;
-  *out = d.release();
-  return QC_OK;
+  return guarded(nullptr, [&] {
+    auto bytes = std::make_shared<const std::string>(reinterpret_cast<const char *>(data), size);
+    auto d = std::make_unique<qc_doc>();
+    d->password = password ? password : "";
+    try {
+      static_cast<State &>(*d) = State::open(bytes, d->password);
+    } catch (WrongPassword &) {
+      return QC_ERR_PASSWORD;
+    } catch (std::bad_alloc &) {
+      throw;
+    } catch (std::exception &) {
+      // In a damaged file qpdf may trip over encrypted data before it gets to
+      // the password.
+      return View(bytes, d->password).needsPassword() ? QC_ERR_PASSWORD : QC_ERR_FILE;
+    }
+    if (d->pages == 0 || d->view->pageCount() != d->pages) return QC_ERR_FILE;
+    *out = d.release();
+    return QC_OK;
+  });
 }
 
 qc_status qc_doc_open_file(const char *path, const char *password, qc_doc **out) {
   if (!path || !out) return QC_ERR_ARGUMENT;
-  try {
-    std::string s = readFile(path);
+  *out = nullptr;
+  return guarded(nullptr, [&] {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return QC_ERR_FILE;
+    std::string s;
+    try {
+      s.assign(std::istreambuf_iterator<char>(f), {});
+    } catch (std::ios_base::failure &) {  // a folder, for example
+      return QC_ERR_FILE;
+    }
+    if (s.empty()) return QC_ERR_FILE;
     return qc_doc_open_bytes(reinterpret_cast<const uint8_t *>(s.data()), s.size(), password, out);
-  } catch (...) {
-    return QC_ERR_FILE;
-  }
+  });
 }
 
 void qc_doc_free(qc_doc *doc) {
-  Guard g(gLock);
-  delete doc;
+  guarded(nullptr, [&] {
+    delete doc;
+    return QC_OK;
+  });
 }
 
 const char *qc_doc_last_error(qc_doc *doc) { return doc ? doc->error.c_str() : ""; }
 
 qc_status qc_doc_get_info(qc_doc *d, qc_doc_info *out) {
   if (!d || !out) return QC_ERR_ARGUMENT;
-  Guard g(gLock);
-  *out = {d->pages, d->encrypted, d->canEdit, d->isSigned, d->revision, !d->undo.empty(), !d->redo.empty()};
-  return QC_OK;
+  return guarded(d, [&] {
+    *out = {d->pages, d->encrypted, d->canEdit, d->isSigned, d->revision, !d->undo.empty(), !d->redo.empty()};
+    return QC_OK;
+  });
 }
 
 qc_status qc_page_size(qc_doc *d, int page, double *w, double *h, int *rotation) {
@@ -265,8 +306,10 @@ qc_status qc_page_open(qc_doc *d, int page, qc_page **out) {
 }
 
 void qc_page_free(qc_page *p) {
-  Guard g(gLock);
-  delete p;
+  guarded(nullptr, [&] {
+    delete p;
+    return QC_OK;
+  });
 }
 
 qc_page_kind qc_page_get_kind(const qc_page *p) { return p ? p->text->kind : QC_PAGE_EMPTY; }
@@ -313,15 +356,12 @@ int qc_page_line_at(const qc_page *p, double x, double y) {
 
 int qc_doc_add_font(qc_doc *d, const uint8_t *data, size_t size, int face) {
   if (!d || !data || !size) return -1;
-  Guard g(gLock);
-  try {
+  return guarded(d, -1, [&] {
     auto f = Face::open(std::string(reinterpret_cast<const char *>(data), size), face);
     if (!f || !FT_IS_SFNT(f->ft())) return -1;
     d->supplied.push_back(f);
     return int(d->supplied.size()) - 1;
-  } catch (...) {
-    return -1;
-  }
+  });
 }
 
 qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc_edit_options *options, qc_plan **out) {
@@ -359,8 +399,10 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
 }
 
 void qc_plan_free(qc_plan *p) {
-  Guard g(gLock);
-  delete p;
+  guarded(nullptr, [&] {
+    delete p;
+    return QC_OK;
+  });
 }
 
 qc_status qc_plan_get_info(const qc_plan *p, qc_plan_info *out) {
@@ -451,20 +493,26 @@ qc_status qc_plan_apply(qc_plan *p, uint32_t consent, qc_edit_result *out) {
     out->pixels_changed = r.inside;
     out->pixels_outside = r.outside;
     if (!r.ok) return finish(QC_ERR_VERIFY, r.message);
-    auto previous = d->bytes;
-    d->load(edited);
-    d->undo.push_back(previous);
+    // Prepare everything that can fail, then switch.
+    State next = State::open(edited, d->password);
+    auto history = d->undo;
+    history.push_back(d->bytes);
     size_t held = 0, keep = 0;
-    for (size_t i = d->undo.size(); i-- > 0 && keep < kMaxHistory; keep++) {
-      held += d->undo[i]->size();
+    for (size_t i = history.size(); i-- > 0 && keep < kMaxHistory; keep++) {
+      held += history[i]->size();
       if (held > kMaxHistoryBytes && keep > 0) break;
     }
-    d->undo.erase(d->undo.begin(), d->undo.end() - long(keep));
+    history.erase(history.begin(), history.end() - long(keep));
+    finish(QC_OK, "Saved and checked.");
+    d->undo.swap(history);
     d->redo.clear();
-    d->revision++;
-    return finish(QC_OK, "Saved and checked.");
+    d->adopt(std::move(next));
+    return QC_OK;
   });
-  if (s == QC_ERR_INTERNAL && !out->message) finish(s, "The edit was undone: " + d->error);
+  if (s != out->status || !out->message) {
+    out->status = s;
+    out->message = "Out of memory or an internal error. Nothing was changed.";
+  }
   return s;
 }
 
@@ -472,11 +520,10 @@ static qc_status step(qc_doc *d, std::vector<std::shared_ptr<const std::string>>
                       std::vector<std::shared_ptr<const std::string>> &to) {
   return guarded(d, [&] {
     if (from.empty()) return QC_ERR_ARGUMENT;
-    auto now = d->bytes;
-    d->load(from.back());
+    State next = State::open(from.back(), d->password);
+    to.push_back(d->bytes);
     from.pop_back();
-    to.push_back(now);
-    d->revision++;
+    d->adopt(std::move(next));
     return QC_OK;
   });
 }
@@ -486,9 +533,11 @@ qc_status qc_doc_redo(qc_doc *d) { return d ? step(d, d->redo, d->undo) : QC_ERR
 
 qc_status qc_doc_get_bytes(qc_doc *d, const uint8_t **data, size_t *size) {
   if (!d || !data || !size) return QC_ERR_ARGUMENT;
-  *data = reinterpret_cast<const uint8_t *>(d->bytes->data());
-  *size = d->bytes->size();
-  return QC_OK;
+  return guarded(d, [&] {
+    *data = reinterpret_cast<const uint8_t *>(d->bytes->data());
+    *size = d->bytes->size();
+    return QC_OK;
+  });
 }
 
 qc_status qc_doc_save_file(qc_doc *d, const char *path) {

@@ -55,5 +55,13 @@ foreach(entry ${entries})
   set_tests_properties(engine.${name} PROPERTIES FIXTURES_REQUIRED pdfs SKIP_RETURN_CODE 77 TIMEOUT 600)
 endforeach()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(test_memory test_memory.cpp)
+  target_link_libraries(test_memory PRIVATE quire_core ${CMAKE_DL_LIBS})
+  target_compile_options(test_memory PRIVATE -Wall -Wextra)
+  add_test(NAME memory COMMAND test_memory "${FIXTURES}/plain.pdf")
+  set_tests_properties(memory PROPERTIES FIXTURES_REQUIRED pdfs TIMEOUT 600)
+endif()
+
 add_test(NAME engine.fuzz COMMAND test_engine "${FIXTURES}" --fuzz 300)
 set_tests_properties(engine.fuzz PROPERTIES FIXTURES_REQUIRED pdfs TIMEOUT 300)
