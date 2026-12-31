@@ -4,10 +4,11 @@
 # Usage: screenshots.sh <Quire.app> <output folder>
 set -euo pipefail
 
-app="$1" out="$2"
+app="$1"
+mkdir -p "$2"
+out="$(cd "$2" && pwd)"
 here="$(cd "$(dirname "$0")" && pwd)"
 bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
-mkdir -p "$out"
 
 device="$(xcrun simctl list devices available --json | python3 -c '
 import json, sys
@@ -19,7 +20,8 @@ print(pick["udid"]); print(pick["name"], ios[-1], file=sys.stderr)')"
 xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device" -b >/dev/null
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100
-xcrun simctl install "$device" "$app"
+# A new simulator greets with a notification. Let it pass before the first photo.
+sleep 20
 
 python3 "$here/sample_pdf.py" "$out/Sample.pdf"
 before="$(shasum -a 256 "$out/Sample.pdf")"
