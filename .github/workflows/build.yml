@@ -1,0 +1,205 @@
+name: App
+
+# macOS minutes are scarce, so: only changes to the app run this, a branch with a pull request builds once,
+# the Mac starts only after the Linux checks pass, and screenshots are taken only on request (a manual run, or
+# a push to a pull request labelled "screenshots").
+on:
+  push:
+    branches: [main]
+    paths: &app
+      - "Quire/**"
+      - "Config/**"
+      - "Tests/**"
+      - "scripts/next-version.py"
+      - "scripts/release/**"
+      - "scripts/qa/**"
+      - "project.yml"
+      - "Package.swift"
+      - "VERSION"
+      - ".github/workflows/build.yml"
+  pull_request:
+    branches: [main]
+    paths: *app
+  workflow_dispatch:
+    inputs:
+      screenshots:
+        description: Take simulator screenshots
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Publishing runs queue, so two of them can't compute the same version. Everything else is replaced by a newer run.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'publish' || format('app-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+jobs:
+  checks:
+    name: Linux checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute the version
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(python3 scripts/next-version.py --notes changelog.md --github-output)"
+          { echo "## $version (${{ github.run_number }})"; echo; cat changelog.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: changelog
+          path: changelog.md
+          retention-days: 7
+
+      - name: Test the release scripts
+        run: python3 -m unittest discover -s scripts/release
+
+      - uses: actions/cache@v6
+        with:
+          path: .build
+          key: swift-6.3-${{ runner.arch }}-${{ hashFiles('Package.swift') }}
+
+      - name: Test the updater
+        run: docker run --rm --user "$(id -u)" -e HOME=/tmp -v "$PWD:/src" -w /src swift:6.3-noble swift test
+
+  build:
+    name: Unsigned IPA
+    needs: checks
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+      BUILD: ${{ github.run_number }}
+      XCODEGEN_VERSION: 2.49.1
+      XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Generate the Xcode project
+        run: |
+          set -euo pipefail
+          python3 scripts/release/config.py >> "$GITHUB_ENV"
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen"
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build -project Quire.xcodeproj -scheme Quire -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build.log | xcbeautify --renderer github-actions
+
+      - name: Package the IPA
+        run: |
+          set -euo pipefail
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Quire.app Payload/
+          expect() {
+            local value
+            value="$(/usr/libexec/PlistBuddy -c "Print :$1" Payload/Quire.app/Info.plist)"
+            echo "$1 = $value"
+            [ "$value" = "$2" ] || { echo "::error::$1 is '$value', expected '$2'"; exit 1; }
+          }
+          expect CFBundleShortVersionString "$VERSION"
+          expect CFBundleVersion "$BUILD"
+          expect CFBundleIdentifier "$APP_BUNDLE_ID"
+          expect AppBundleIdentifier "$APP_BUNDLE_ID"
+          expect CFBundleDisplayName "$APP_DISPLAY_NAME"
+          expect UpdateFeedOwner "$UPDATE_FEED_OWNER"
+          expect UpdateFeedRepo "$UPDATE_FEED_REPO"
+          expect UpdateFeedTag "$UPDATE_FEED_TAG"
+          expect UpdateFeedIPA "$UPDATE_FEED_IPA"
+          expect UpdateFeedAccess "$UPDATE_FEED_ACCESS"
+          for file in InstrumentSerif-Regular.ttf InstrumentSans-Regular.ttf OFL-InstrumentSerif.txt OFL-InstrumentSans.txt; do
+            test -f "Payload/Quire.app/$file"
+          done
+          zip -qry app.ipa Payload
+          ls -l app.ipa
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ipa
+          path: app.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Take screenshots
+        id: screenshots
+        if: inputs.screenshots || contains(github.event.pull_request.labels.*.name, 'screenshots')
+        run: |
+          set -o pipefail
+          xcodebuild build -project Quire.xcodeproj -scheme Quire -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | xcbeautify --quiet --renderer github-actions
+          scripts/qa/screenshots.sh build/Build/Products/Debug-iphonesimulator/Quire.app screenshots
+
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.screenshots.outcome != 'skipped'
+        with:
+          name: screenshots
+          path: screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Test the updater on macOS
+        if: always() && steps.screenshots.outcome != 'skipped'
+        run: swift test
+
+  publish:
+    name: Publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [checks, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      # The version tags stay in this repo, even when the releases are published to another one.
+      - name: Tag the version
+        env:
+          TAG: ${{ needs.checks.outputs.tag }}
+        run: |
+          git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || { git tag "$TAG" "$GITHUB_SHA" && git push origin "refs/tags/$TAG"; }
+          # Re-running an old run must not put old code back into the feed.
+          newest="$(git for-each-ref --sort=-v:refname --count=1 --format='%(refname:short)' 'refs/tags/v*')"
+          if [ "$newest" != "$TAG" ] || [ "$(git rev-parse "$TAG^{commit}")" != "$GITHUB_SHA" ]; then
+            echo "::error::$newest is already published from another commit"
+            exit 1
+          fi
+
+      - name: Publish the releases
+        env:
+          # FEED_TOKEN is only needed when the feed is another repo.
+          GH_TOKEN: ${{ secrets.FEED_TOKEN || github.token }}
+          VERSION: ${{ needs.checks.outputs.version }}
+        run: scripts/release/publish.sh artifacts/ipa/app.ipa "$VERSION" "${{ github.run_number }}" artifacts/changelog/changelog.md "$GITHUB_SHA"

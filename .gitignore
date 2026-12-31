@@ -34,3 +34,6 @@ desktop.ini
 # Test documents are fetched, never committed
 /corpus/files/
 /corpus/out/
+
+# Python
+__pycache__/
