@@ -239,4 +239,6 @@ QC_API qc_status qc_doc_save_file(qc_doc *doc, const char *path);
 #ifdef __cplusplus
 }
 #endif
+
+#include "quire_unlock.h"
 #endif

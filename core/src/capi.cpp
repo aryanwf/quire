@@ -9,6 +9,7 @@
 #include <type_traits>
 
 #include "edit.h"
+#include "lock.h"
 #include "quire_core.h"
 
 using namespace qc;
@@ -20,6 +21,8 @@ constexpr size_t kMaxHistory = 50;
 constexpr size_t kMaxHistoryBytes = 256u << 20;
 
 }  // namespace
+
+std::recursive_mutex &qc::engineLock() { return gLock; }
 
 namespace {
 

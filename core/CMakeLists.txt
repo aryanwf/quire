@@ -14,7 +14,7 @@ option(QUIRE_BUILD_TESTS "Build the tests" ON)
 
 add_library(quire_core STATIC
   src/capi.cpp src/content.cpp src/edit.cpp src/fonts.cpp src/lexer.cpp src/lines.cpp
-  src/pdffont.cpp src/util.cpp src/verify.cpp src/view.cpp)
+  src/password.cpp src/pdffont.cpp src/unlock.cpp src/util.cpp src/verify.cpp src/view.cpp)
 target_include_directories(quire_core PUBLIC include PRIVATE src)
 target_include_directories(quire_core SYSTEM PRIVATE
   "${QUIRE_DEPS}/include" "${QUIRE_DEPS}/include/freetype2" "${QUIRE_DEPS}/pdfium/include")
