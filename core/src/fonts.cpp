@@ -180,6 +180,22 @@ bool isSameFont(const PdfFont &embedded, const Face &other, const Comparison &c,
   return true;
 }
 
+bool isSibling(const PdfFont &a, const PdfFont &b) {
+  if (&a == &b || !a.face || !b.face || a.name.empty() || a.name != b.name) return false;
+  FT_Face x = a.face->ft(), y = b.face->ft();
+  if (x->units_per_EM != y->units_per_EM || x->ascender != y->ascender || x->descender != y->descender) return false;
+  int common = 0;
+  for (auto &l : a.drawableLetters())
+    for (const Code &c : b.codesFor(std::u32string(1, l.first))) {
+      const CodeInfo &i = a.info(l.second.value), &j = b.info(c.value);
+      if (j.conflict || b.face->glyphState(j.gid) != Face::Good) continue;
+      if (std::fabs(i.width - j.width) > 1.5 || difference(shapeOf(*a.face, i.gid), shapeOf(*b.face, j.gid)) > 0.01)
+        return false;
+      common++;
+    }
+  return common > 0;
+}
+
 bool looksLikeAnotherLetter(const Face &face, int gid, char32_t letter,
                             const std::vector<std::shared_ptr<Face>> &refs, char32_t &other) {
   static const std::u32string alphabet =

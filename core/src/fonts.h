@@ -35,6 +35,9 @@ Comparison compareFonts(const PdfFont &embedded, const Face &other);
 // explains the verdict either way.
 bool isSameFont(const PdfFont &embedded, const Face &other, const Comparison &c, std::string &why);
 
+// True when two embedded subsets come from the same font.
+bool isSibling(const PdfFont &a, const PdfFont &b);
+
 // True if the shape used for `letter` looks clearly more like another letter
 // in the reference fonts.
 bool looksLikeAnotherLetter(const Face &face, int gid, char32_t letter,

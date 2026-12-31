@@ -15,6 +15,7 @@ struct NewLetter {
   std::u32string text;
   Source source = Gap;
   Code code;               // Encoded
+  const PdfFont *sibling = nullptr;  // another subset of the same font, if the letter is there
   int gid = 0;             // Alias, Supplied; also set for Encoded when embedded
   const Face *face = nullptr;  // outline to expect; null when not embedded
   double width = 0;        // thousandths

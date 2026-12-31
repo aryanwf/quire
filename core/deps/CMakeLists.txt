@@ -30,10 +30,11 @@ set(COMMON
   -DCMAKE_FIND_ROOT_PATH=${PREFIX}
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-  -DBUILD_SHARED_LIBS=OFF)
-foreach(var CMAKE_SYSTEM_NAME CMAKE_OSX_SYSROOT CMAKE_OSX_ARCHITECTURES
+  -DBUILD_SHARED_LIBS=OFF
+  -DCMAKE_MACOSX_BUNDLE=OFF)
+foreach(var CMAKE_SYSTEM_NAME CMAKE_SYSTEM_PROCESSOR CMAKE_OSX_SYSROOT CMAKE_OSX_ARCHITECTURES
             CMAKE_OSX_DEPLOYMENT_TARGET CMAKE_TOOLCHAIN_FILE CMAKE_C_COMPILER CMAKE_CXX_COMPILER)
-  if(${var} AND (CMAKE_CROSSCOMPILING OR NOT var STREQUAL "CMAKE_SYSTEM_NAME"))
+  if(${var} AND (CMAKE_CROSSCOMPILING OR NOT var MATCHES "^CMAKE_SYSTEM_"))
     list(APPEND COMMON -D${var}=${${var}})
   endif()
 endforeach()
@@ -55,7 +56,7 @@ quire_dep(zlib https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.
 # qpdf needs a JPEG library to build; the engine never re-encodes images.
 quire_dep(jpeg https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz
   6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a
-  ARGS -DENABLE_SHARED=OFF -DWITH_TURBOJPEG=OFF -DWITH_SIMD=OFF)
+  ARGS -DENABLE_SHARED=OFF -DWITH_TURBOJPEG=OFF -DWITH_SIMD=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF)
 
 quire_dep(qpdf https://github.com/qpdf/qpdf/releases/download/v12.4.4/qpdf-12.4.4.tar.gz
   a01a144904e591f075ffb9e9e559efb52996279badd88ac46d662d3bbc5e36ef

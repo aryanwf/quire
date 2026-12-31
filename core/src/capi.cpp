@@ -49,7 +49,10 @@ struct qc_doc {
 
   bool findSignature() {
     auto root = pdf->getRoot();
-    if (root.getKey("/Perms").isDictionary() && root.getKey("/Perms").hasKey("/DocMDP")) return true;
+    // Certification and usage-rights signatures.
+    if (auto perms = root.getKey("/Perms"); perms.isDictionary())
+      for (auto &k : perms.getKeys())
+        if (perms.getKey(k).isDictionary() && perms.getKey(k).hasKey("/ByteRange")) return true;
     auto form = root.getKey("/AcroForm");
     if (!form.isDictionary() || !form.getKey("/Fields").isArray()) return false;
     std::vector<QPDFObjectHandle> todo = form.getKey("/Fields").getArrayAsVector();

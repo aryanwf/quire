@@ -415,6 +415,16 @@ bool Planner::resolve(NewLetter &n, PlanLetter &report) {
     }
     return true;
   }
+  std::set<const PdfFont *> tried{&f};
+  for (auto &o : page_.content.ops) {
+    if (!tried.insert(o.font).second || !isSibling(f, *o.font)) continue;
+    std::string other;
+    if (!resolveInFont(n, *o.font, other)) continue;
+    n.sibling = o.font;
+    report.step = QC_STEP_ORIGINAL;
+    report.detail = "from another part of the same font in this file";
+    return true;
+  }
   auto fits = [&](size_t id) {
     int g = fonts_[id]->gidForUnicode(c);
     return g > 0 && fonts_[id]->glyphState(g) == Face::Good && fonts_[id]->advance(g) > 0;
@@ -465,7 +475,7 @@ double Planner::kerning(const Slot &a, const Slot &b) const {
   };
   auto codeOf = [&](const Slot &s, uint32_t &c) {
     if (s.kept >= 0) c = glyph(s.kept).code.value;
-    else if (s.fresh.source == NewLetter::Encoded) c = s.fresh.code.value;
+    else if (s.fresh.source == NewLetter::Encoded && !s.fresh.sibling) c = s.fresh.code.value;
     else return false;
     return true;
   };
@@ -744,7 +754,7 @@ Plan Planner::run() {
     return plan_;
   }
   for (auto &s : plan_.slots)
-    if (s.kept < 0 && (s.fresh.source == NewLetter::Alias || s.fresh.source == NewLetter::Supplied) &&
+    if (s.kept < 0 && (s.fresh.source == NewLetter::Alias || s.fresh.source == NewLetter::Supplied || s.fresh.sibling) &&
         opOf(s.fresh.style).fontResource.empty()) {
       plan_.message = "The font here is set in an unusual way, so it can't be switched safely.";
       return plan_;
@@ -888,14 +898,24 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
     NewFont font;
   };
   std::map<const PdfFont *, Bundle> aliases;
+  std::map<const PdfFont *, Bundle> existing;  // siblings used as they are
   std::map<const Face *, Bundle> supplied;
   auto bundleOf = [&](const NewLetter &n) -> Bundle & {
-    return n.source == NewLetter::Alias ? aliases[pc.ops[pc.glyphs[n.style].op].font] : supplied[n.face];
+    if (n.source == NewLetter::Supplied) return supplied[n.face];
+    const PdfFont *f = n.sibling ? n.sibling : pc.ops[pc.glyphs[n.style].op].font;
+    return n.source == NewLetter::Encoded ? existing[f] : aliases[f];
   };
   if (!omitNew) {
     for (auto &s : plan.slots) {
-      if (s.kept >= 0 || (s.fresh.source != NewLetter::Alias && s.fresh.source != NewLetter::Supplied)) continue;
+      if (s.kept >= 0 || s.fresh.source == NewLetter::Gap || (s.fresh.source == NewLetter::Encoded && !s.fresh.sibling)) continue;
       Bundle &b = bundleOf(s.fresh);
+      if (s.fresh.source == NewLetter::Encoded) {
+        b.font.dict = s.fresh.sibling->dict;
+        if (!b.font.dict.isIndirect()) throw std::runtime_error("the other part of this font can't be shared");
+        if (b.index.emplace(s.fresh.text, b.font.codes.size()).second)
+          b.font.codes.push_back(s.fresh.sibling->encode(s.fresh.code));
+        continue;
+      }
       if (b.index.emplace(s.fresh.text, b.glyphs.size()).second)
         b.glyphs.push_back({s.fresh.gid, s.fresh.text, s.fresh.width});
     }
@@ -972,7 +992,7 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
       const NewLetter &n = s.fresh;
       if (omitNew) return;
       moveTo((s.pos - start) / unit);
-      if (n.source == NewLetter::Encoded) {
+      if (n.source == NewLetter::Encoded && !n.sibling) {
         bytes += op.font->encode(n.code);
         pen += (n.width / 1000 * op.size + op.charSpace +
                 (n.code.bytes == 1 && n.code.value == 32 ? op.wordSpace : 0)) * op.scale;
