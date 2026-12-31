@@ -51,7 +51,8 @@ std::vector<int64_t> Face::outlineKey(int gid) const {
 }
 
 Face::GlyphState Face::glyphState(int gid) const {
-  if (gid <= 0 || gid >= face_->num_glyphs) return Missing;
+  if (gid <= 0 || (!indexedByCid() && gid >= face_->num_glyphs)) return Missing;
+  if (indexedByCid() && FT_Load_Glyph(face_, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING)) return Missing;
   auto it = state_.find(gid);
   if (it != state_.end()) return it->second;
   GlyphState s = [&] {
@@ -387,7 +388,7 @@ void PdfFont::loadCid() {
     }
   }
   if (auto m = d.getKey("/CIDToGIDMap"); m.isStream()) cidToGid_ = streamText(m);
-  bool cidKeyed = face && FT_IS_CID_KEYED(face->ft());
+  bool cidKeyed = face && FT_IS_CID_KEYED(face->ft()) && !face->indexedByCid();
   if (cidKeyed) {
     for (int g = 0; g < face->ft()->num_glyphs; g++) {
       FT_UInt cid;
@@ -568,7 +569,9 @@ CodeInfo PdfFont::resolve(uint32_t code) const {
       r.conflict = true;
     }
   };
-  if (!fromMap.empty()) check(fromName);
+  // Old expert fonts name small capitals in the private-use area.
+  const bool priv = fromName.size() == 1 && fromName[0] >= 0xE000 && fromName[0] <= 0xF8FF;
+  if (!fromMap.empty() && !priv) check(fromName);
   if (!fromProgram.empty()) {
     bool any = false;
     for (char32_t c : fromProgram) any |= sameLetter(std::u32string(1, c), r.text);

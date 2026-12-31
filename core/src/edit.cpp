@@ -613,20 +613,41 @@ void Planner::findConsequences() {
       if (a0 < g.second && a1 > g.first && u0 < high && u1 > low) return true;
     return false;
   };
+  // Compares each letter's old and new place, so text that slides over
+  // something in the middle of the line is noticed too.
+  auto newlyCovers = [&](double a0, double a1, double u0, double u1) {
+    const double inset = 0.03 * line_.size;
+    if (u0 >= high || u1 <= low) return false;
+    auto over = [&](double from, double to) { return a0 < to - inset && a1 > from + inset; };
+    for (auto &i : line_.items)
+      if (!i.isSpace() && over(i.pos, i.end)) return false;
+    for (auto &s : plan_.slots)
+      if (!(s.kept >= 0 ? line_.items[s.kept].isSpace() : s.fresh.isSpace()) && over(s.pos, s.end)) return true;
+    return false;
+  };
   for (auto &l : page_.lines) {
-    if (&l == &line_ || l.reason == QC_REASON_HIDDEN_LAYER) continue;
-    double a0 = 1e30, a1 = -1e30, u0 = 1e30, u1 = -1e30;
+    if (&l == &line_ || l.reason == QC_REASON_HIDDEN_LAYER || l.reason == QC_REASON_INVISIBLE_TEXT) continue;
+    double a0, a1, u0, u1;
     if (l.items.empty()) {
       spanOf(l.bounds, a0, a1, u0, u1);
-    } else {
-      for (double a : {l.start(), l.end()})
-        for (double v : {-0.18 * l.size, 0.68 * l.size}) {
+      if (newlyCovers(a0, a1, u0, u1)) plan_.flags |= QC_FLAG_COLLISION;
+      continue;
+    }
+    for (auto &i : l.items) {
+      if (i.isSpace()) continue;
+      const double up = l.above(page_.content.glyphs[i.glyph].origin);
+      a0 = u0 = 1e30, a1 = u1 = -1e30;
+      for (double a : {i.pos, i.end})
+        for (double v : {up - 0.18 * l.size, up + 0.68 * l.size}) {
           Point p = l.at(a, v);
           a0 = std::min(a0, line_.along(p)), a1 = std::max(a1, line_.along(p));
           u0 = std::min(u0, line_.above(p)), u1 = std::max(u1, line_.above(p));
         }
+      if (newlyCovers(a0, a1, u0, u1)) {
+        plan_.flags |= QC_FLAG_COLLISION;
+        break;
+      }
     }
-    if (hits(a0, a1, u0, u1)) plan_.flags |= QC_FLAG_COLLISION;
   }
   const bool moves = std::fabs(plan_.widthChange) > slack;
   const double len = line_.end();
@@ -636,7 +657,7 @@ void Planner::findConsequences() {
     const bool around = a0 <= slack && a1 >= len - slack && u0 <= low + slack && u1 >= high - slack;
     if (around) {
       if (!grown.empty() && (from < a0 - slack || to > a1 + slack)) plan_.flags |= QC_FLAG_COLLISION;
-    } else if (hits(a0, a1, u0, u1)) {
+    } else if (hits(a0, a1, u0, u1) || newlyCovers(a0, a1, u0, u1)) {
       plan_.flags |= QC_FLAG_COLLISION;
     }
     if (moves && u1 - u0 < 0.12 * line_.size && u0 > -0.35 * line_.size && u1 < 0.5 * line_.size &&
@@ -817,6 +838,45 @@ QPDFObjectHandle extendResources(QPDFObjectHandle resources, const ContextEdit &
 
 }  // namespace
 
+namespace {
+
+// Rewrites replacement text that covers changed letters.
+void updateAltText(const PageText &page, const Line &line, const Plan &plan, std::vector<ContextEdit> &edits) {
+  const PageContent &pc = page.content;
+  auto altOf = [&](const Slot &s) {
+    if (s.kept < 0) return pc.ops[pc.glyphs[s.fresh.style].op].alt;
+    const Item &i = line.items[s.kept];
+    return i.isGap() ? -1 : pc.ops[pc.glyphs[i.glyph].op].alt;
+  };
+  std::set<int> changed;
+  for (size_t i = 0; i < line.items.size(); i++)
+    if (plan.deleted[i] && !line.items[i].isGap()) changed.insert(pc.ops[pc.glyphs[line.items[i].glyph].op].alt);
+  for (auto &s : plan.slots)
+    if (s.kept < 0) changed.insert(altOf(s));
+  changed.erase(-1);
+  for (int a : changed) {
+    if (a < 0 || !pc.alts[a].fixable) throw std::runtime_error("hidden text can't follow the edit");
+    const AltText &alt = pc.alts[a];
+    std::u32string old, text;
+    fromUtf8(alt.text, old);
+    size_t lead = 0, trail = old.size();
+    while (lead < old.size() && isSpace(old[lead])) lead++;
+    while (trail > lead && isSpace(old[trail - 1])) trail--;
+    for (auto &s : plan.slots)
+      if (altOf(s) == a) text += s.kept >= 0 ? line.items[s.kept].text : s.fresh.text;
+    if (lead < old.size()) text = old.substr(0, lead) + text + old.substr(trail);
+    auto value = QPDFObjectHandle::newUnicodeString(toUtf8(text));
+    if (alt.element.isDictionary()) {
+      auto element = alt.element;
+      element.replaceKey("/ActualText", value);
+    } else {
+      edits[alt.context].splices.push_back({alt.begin, alt.end, hexString(value.getStringValue())});
+    }
+  }
+}
+
+}  // namespace
+
 void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Plan &plan, bool omitNew) {
   const PageContent &pc = page.content;
   const Line &line = page.lines[rq.line];
@@ -900,8 +960,8 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
     };
     auto moveTo = [&](double x) {
       double n = -(x - pen) / quantum;
-      if (std::fabs(n) < 0.0005) return;
-      std::string t = formatNumber(n, 3);
+      if (std::fabs(n) < 0.00005) return;
+      std::string t = formatNumber(n, 4);
       if (t == "0") return;
       flushBytes();
       if (!array.empty() && array.back() != '>') array += ' ';
@@ -950,6 +1010,8 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
     flushArray();
     ce.splices.push_back({op.begin, op.end, " " + out});
   }
+
+  updateAltText(page, line, plan, edits);
 
   for (size_t c = pc.contexts.size(); c-- > 1;) {
     ContextEdit &e = edits[c];

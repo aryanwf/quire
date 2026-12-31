@@ -49,6 +49,9 @@ struct PageText {
   qc_page_kind kind = QC_PAGE_TEXT;
 };
 
+// True when replacement text says the same as the letters it stands for.
+bool altMatches(const PageContent &content, int alt);
+
 PageText readLines(QPDF &pdf, int page, FontCache &fonts, View &view);
 
 constexpr double kAscent = 0.92, kDescent = 0.25;  // share of the em around a baseline

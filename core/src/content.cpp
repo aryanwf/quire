@@ -17,7 +17,13 @@ struct Graphics {
 };
 
 struct Mark {
-  bool hidden = false, alternate = false, tagged = false;
+  bool hidden = false, tagged = false;
+  int alt = -1;
+  void add(const Mark &m) {
+    hidden |= m.hidden;
+    tagged |= m.tagged;
+    if (m.alt != -1) alt = alt == -1 ? m.alt : -2;
+  }
 };
 
 class Reader {
@@ -52,8 +58,8 @@ class Reader {
   }
 
   // Marked-content ids whose structure element carries replacement text.
-  std::set<int> alternateIds(QPDFObjectHandle owner) {
-    std::set<int> ids;
+  std::map<int, int> alternateIds(QPDFObjectHandle owner) {
+    std::map<int, int> ids;
     auto key = owner.isStream() ? owner.getDict().getKey("/StructParents") : owner.getKey("/StructParents");
     auto root = pdf_.getRoot().getKey("/StructTreeRoot");
     if (!key.isInteger() || !root.isDictionary() || !root.getKey("/ParentTree").isDictionary()) return ids;
@@ -63,11 +69,22 @@ class Reader {
       if (!tree.findObject(key.getIntValue(), list) || !list.isArray()) return ids;
       int i = 0;
       for (auto e : list.getArrayAsVector()) {
-        for (int up = 0; up < 8 && e.isDictionary(); up++, e = e.getKey("/P"))
-          if (e.hasKey("/ActualText") || e.hasKey("/E")) {
-            ids.insert(i);
-            break;
-          }
+        Mark found;
+        for (int up = 0; up < 32 && e.isDictionary(); up++, e = e.getKey("/P")) {
+          if (!e.hasKey("/ActualText") && !e.hasKey("/E")) continue;
+          AltText a;
+          auto k = e.getKey("/K");
+          if (k.isArray() && k.getArrayNItems() == 1) k = k.getArrayItem(0);
+          bool single = k.isInteger() || (k.isDictionary() && k.getKey("/MCID").isInteger());
+          a.fixable = up == 0 && single && e.isIndirect() && !e.hasKey("/E") && e.getKey("/ActualText").isString();
+          if (a.fixable) a.text = e.getKey("/ActualText").getUTF8Value();
+          a.element = e;
+          Mark m;
+          m.alt = int(out_.alts.size());
+          out_.alts.push_back(a);
+          found.add(m);
+        }
+        if (found.alt != -1) ids[i] = found.alt;
         i++;
       }
     } catch (std::exception &) {
@@ -97,7 +114,7 @@ double numberAt(QPDFObjectHandle a, int i) {
 void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle owner) {
   const std::string data = out_.contexts[ci].data;
   auto res = out_.contexts[ci].resources;
-  const std::set<int> alternates = alternateIds(owner);
+  const std::map<int, int> alternates = alternateIds(owner);
   std::vector<Graphics> stack;
   std::vector<Mark> marks{outer};
   Matrix tm, tlm;
@@ -146,11 +163,11 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     so.rise = gs.rise;
     so.renderMode = gs.mode;
     if (op == "\"") so.setWordSpace = gs.tw, so.setCharSpace = gs.tc;
-    for (auto &m : marks) {
-      so.hidden |= m.hidden;
-      so.alternateText |= m.alternate;
-      so.tagged |= m.tagged;
-    }
+    Mark all;
+    for (auto &m : marks) all.add(m);
+    so.hidden = all.hidden;
+    so.alt = all.alt;
+    so.tagged = all.tagged;
     const int opIndex = int(out_.ops.size());
     double x = 0;
     for (auto &t : args) {
@@ -263,19 +280,34 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
           auto p = resource(res, "/Properties", args[1].text);
           if (args[0].text == "/OC") m.hidden = layerOff(p);
           if (p.isDictionary()) {
-            m.alternate = p.hasKey("/ActualText") || p.hasKey("/E");
+            if (p.hasKey("/ActualText") || p.hasKey("/E")) {
+              m.alt = int(out_.alts.size());
+              out_.alts.push_back({});
+            }
             if (p.getKey("/MCID").isInteger()) {
-              m.tagged = true;
-              m.alternate |= alternates.count(int(p.getKey("/MCID").getIntValue())) > 0;
+              Mark tag;
+              tag.tagged = true;
+              if (auto it = alternates.find(int(p.getKey("/MCID").getIntValue())); it != alternates.end()) tag.alt = it->second;
+              m.add(tag);
             }
           }
         } else {
           for (size_t i = 1; i + 1 < args.size(); i++) {
-            if (args[i].text == "/ActualText" || args[i].text == "/E") m.alternate = true;
-            if (args[i].text == "/MCID" && args[i + 1].type == Token::Number) {
-              m.tagged = true;
-              m.alternate |= alternates.count(int(args[i + 1].num)) > 0;
+            Mark tag;
+            if (args[i].type == Token::Name && (args[i].text == "/ActualText" || args[i].text == "/E")) {
+              AltText a;
+              a.fixable = args[i].text == "/ActualText" && args[i + 1].type == Token::String;
+              if (a.fixable) a.text = QPDFObjectHandle::newString(args[i + 1].text).getUTF8Value();
+              a.context = ci;
+              a.begin = args[i + 1].begin;
+              a.end = args[i + 1].end;
+              tag.alt = int(out_.alts.size());
+              out_.alts.push_back(a);
+            } else if (args[i].text == "/MCID" && args[i + 1].type == Token::Number) {
+              tag.tagged = true;
+              if (auto it = alternates.find(int(args[i + 1].num)); it != alternates.end()) tag.alt = it->second;
             }
+            m.add(tag);
           }
         }
       }
@@ -322,11 +354,7 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
               inner.ctm = Matrix{numberAt(m, 0), numberAt(m, 1), numberAt(m, 2),
                                  numberAt(m, 3), numberAt(m, 4), numberAt(m, 5)} * gs.ctm;
             Mark mk;
-            for (auto &k : marks) {
-              mk.hidden |= k.hidden;
-              mk.alternate |= k.alternate;
-              mk.tagged |= k.tagged;
-            }
+            for (auto &k : marks) mk.add(k);
             mk.hidden |= layerOff(d.getKey("/OC"));
             out_.contexts.push_back(std::move(c));
             formStack_.push_back(x.getObjGen());

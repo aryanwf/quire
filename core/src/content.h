@@ -43,6 +43,15 @@ struct ShowElement {
   double adjust = 0;  // thousandths, as written
 };
 
+// Replacement text (/ActualText) that readers use instead of the letters.
+struct AltText {
+  bool fixable = false;       // can be rewritten to follow an edit
+  std::string text;           // UTF-8
+  int context = 0;
+  size_t begin = 0, end = 0;  // the string in the content stream, when inline
+  QPDFObjectHandle element;   // the structure element, when not inline
+};
+
 struct ShowOp {
   int context = 0;
   size_t begin = 0, end = 0;  // operands and operator
@@ -55,7 +64,7 @@ struct ShowOp {
   double setWordSpace = 0, setCharSpace = 0;  // operands of the " operator
   int renderMode = 0;
   bool hidden = false;        // inside a switched-off layer
-  bool alternateText = false; // inside marked content with replacement text
+  int alt = -1;               // index into PageContent::alts, -2 when nested
   bool tagged = false;
 };
 
@@ -63,6 +72,7 @@ struct PageContent {
   std::vector<Context> contexts;
   std::vector<ShowOp> ops;
   std::vector<Glyph> glyphs;
+  std::vector<AltText> alts;
   Rect crop;
   int rotate = 0;
   int imageCount = 0, pathCount = 0;

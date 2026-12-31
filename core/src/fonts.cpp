@@ -358,7 +358,7 @@ QPDFObjectHandle identityInfo() {
 
 std::vector<uint32_t> cidsOf(const Face &face, const std::vector<NewGlyph> &glyphs) {
   std::vector<uint32_t> cids;
-  bool keyed = FT_IS_CID_KEYED(face.ft());
+  bool keyed = FT_IS_CID_KEYED(face.ft()) && !face.indexedByCid();
   for (auto &g : glyphs) {
     FT_UInt cid = FT_UInt(g.gid);
     if (keyed && FT_Get_CID_From_Glyph_Index(face.ft(), g.gid, &cid))
@@ -438,7 +438,8 @@ NewFont embedFont(QPDF &pdf, const Face &face, const std::vector<NewGlyph> &glyp
   hb_subset_input_t *in = hb_subset_input_create_or_fail();
   const bool whole = fsType > 0 && (fsType & 0x0100);
   unsigned flags = HB_SUBSET_FLAGS_RETAIN_GIDS | HB_SUBSET_FLAGS_NOTDEF_OUTLINE |
-                   HB_SUBSET_FLAGS_NO_LAYOUT_CLOSURE | HB_SUBSET_FLAGS_DOWNGRADE_CFF2;
+                   HB_SUBSET_FLAGS_NO_LAYOUT_CLOSURE | HB_SUBSET_FLAGS_DOWNGRADE_CFF2 |
+                   HB_SUBSET_FLAGS_CFF_IDENTITY_CHARSET;
   if (whole) hb_subset_input_keep_everything(in), flags |= hb_subset_input_get_flags(in);
   hb_subset_input_set_flags(in, flags);
   if (hb_ot_var_has_data(full)) hb_subset_input_pin_all_axes_to_default(in, full);

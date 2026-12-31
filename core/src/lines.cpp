@@ -90,6 +90,19 @@ struct Builder {
   std::vector<Line> split(Line &l) {
     std::stable_sort(l.items.begin(), l.items.end(),
                      [](const Item &a, const Item &b) { return a.pos < b.pos; });
+    // Padding from a neighbouring table cell can run underneath these letters.
+    std::vector<Item> clean;
+    double covered = -1e30;
+    for (size_t k = 0; k < l.items.size(); k++) {
+      const Item &i = l.items[k];
+      const double part = 0.2 * (i.end - i.pos);
+      if (!i.isSpace()) covered = std::max(covered, i.end);
+      bool under = i.isSpace() && covered > i.pos + part;
+      for (size_t j = k + 1; i.isSpace() && !under && j < l.items.size() && l.items[j].pos < i.end - part; j++)
+        under = !l.items[j].isSpace();
+      if (!under) clean.push_back(i);
+    }
+    l.items = std::move(clean);
     std::vector<double> gaps;
     double prev = NAN;
     for (auto &i : l.items) {
@@ -117,7 +130,9 @@ struct Builder {
         if (!cur.items.empty()) cur.items.push_back(i);
         continue;
       }
-      if (!std::isnan(prev) && i.pos - prev > limit) flush();
+      size_t blanks = 0;
+      while (blanks < cur.items.size() && cur.items[cur.items.size() - 1 - blanks].isSpace()) blanks++;
+      if (!std::isnan(prev) && (i.pos - prev > limit || blanks >= 3)) flush();
       cur.items.push_back(i);
       prev = std::isnan(prev) ? i.end : std::max(prev, i.end);
       if (cur.items.size() == 1) prev = i.end;
@@ -133,7 +148,10 @@ struct Builder {
       Line *best = nullptr;
       size_t at = 0;
       for (auto &m : lines) {
-        if (&m == &s || m.items.empty() || s.size > 0.85 * m.size) continue;
+        if (&m == &s || m.items.empty() || s.size > 1.1 * m.size) continue;
+        // Letters of full size belong here only if they fill a hole, as in the TeX logo.
+        const bool full = s.size > 0.85 * m.size;
+        if (full && (s.items.size() > 2 || m.items.size() <= s.items.size())) continue;
         if (std::fabs(m.ux - s.ux) > 2e-3 || std::fabs(m.uy - s.uy) > 2e-3) continue;
         Point p = s.at(s.start(), 0);
         double up = m.above(p), from = m.along(p), to = from + (s.end() - s.start());
@@ -142,8 +160,11 @@ struct Builder {
         size_t k = 0;
         while (k < m.items.size() && m.items[k].pos < from) k++;
         if (k == 0) continue;
-        if (from < m.items[k - 1].end - 0.15 * m.size) continue;
-        if (k < m.items.size() && to > m.items[k].pos + 0.1 * m.size) continue;
+        if (from < m.items[k - 1].end - (full ? 0.25 : 0.15) * m.size) continue;
+        if (k < m.items.size() && to > m.items[k].pos + (full ? 0.2 : 0.1) * m.size) continue;
+        if (full && (k == m.items.size() || from > m.items[k - 1].end + 0.1 * m.size || to < m.items[k].pos - 0.1 * m.size ||
+                     std::fabs(up) > 0.35 * m.size))
+          continue;
         best = &m;
         at = k;
       }
@@ -179,8 +200,11 @@ struct Builder {
 
   void addGaps(Line &l) {
     std::vector<double> rest;
+    auto isLetter = [](const Item &i) {
+      return i.text.size() == 1 && (i.text[0] >= 0x80 || isalnum(int(i.text[0])));
+    };
     for (size_t k = 1; k < l.items.size(); k++)
-      if (!l.items[k].isSpace() && !l.items[k - 1].isSpace())
+      if (isLetter(l.items[k]) && isLetter(l.items[k - 1]) && !l.items[k].isSpace() && !l.items[k - 1].isSpace())
         rest.push_back((l.items[k].pos - l.items[k - 1].end) / l.size);
     double usual = 0;
     if (rest.size() >= 4) {
@@ -191,7 +215,7 @@ struct Builder {
     for (auto &i : l.items) {
       if (!out.empty() && !i.isSpace() && !out.back().isSpace()) {
         double r = (i.pos - out.back().end) / l.size - usual;
-        if (r > 0.28 || (r > 0.1 && viewHasSpace(out.back(), i))) {
+        if (r > 0.2 || (r > 0.1 && viewHasSpace(out.back(), i))) {
           Item g;
           g.text = U" ";
           g.pos = out.back().end;
@@ -208,6 +232,21 @@ struct Builder {
     if (l.reason != QC_REASON_NONE) return;
     l.reason = r;
     l.detail = std::move(why);
+  }
+
+  // Replacement text can follow an edit if it repeats the letters exactly and
+  // covers nothing outside this line.
+  bool altFollows(const Line &l, int alt) {
+    if (alt < 0 || !page.content.alts[alt].fixable || !altMatches(page.content, alt)) return false;
+    int total = 0, here = 0;
+    for (auto &g : page.content.glyphs) total += page.content.ops[g.op].alt == alt;
+    for (auto &i : l.items) here += !i.isGap() && page.content.ops[page.content.glyphs[i.glyph].op].alt == alt;
+    // White space at the ends isn't part of the line.
+    for (auto &g : page.content.glyphs)
+      if (page.content.ops[g.op].alt == alt && g.text.size() == 1 && isSpace(g.text[0])) total--;
+    for (auto &i : l.items)
+      if (!i.isGap() && i.isSpace() && page.content.ops[page.content.glyphs[i.glyph].op].alt == alt) here--;
+    return total == here;
   }
 
   void judge(Line &l) {
@@ -243,7 +282,7 @@ struct Builder {
         if (isComplexScript(c) && !(c < 0x370) && !(c >= 0x200C && c <= 0x206F))
           refuse(l, QC_REASON_COMPLEX_SCRIPT,
                  "Right-to-left, Indic and other scripts that need shaping can't be edited yet.");
-      if (op.alternateText) i.locked = true;
+      if (op.alt != -1 && !altFollows(l, op.alt)) i.locked = true;
       if (i.isSpace()) continue;
       letters++;
       if (i.text.empty()) unknown++;
@@ -295,7 +334,17 @@ struct Builder {
     const Glyph *prev = nullptr;
     uint32_t color = 0;
     bool haveColor = false;
+    double covered = -1e30;
+    std::u32string before;
     for (auto &i : l.items) {
+      // Overprinted copies would show every letter two or more times.
+      if (l.reason == QC_REASON_DRAWN_TWICE && !i.isGap()) {
+        const double mid = (i.pos + i.end) / 2;
+        const bool copy = mid < covered && i.text == before;
+        covered = std::max(covered, i.end);
+        before = i.text;
+        if (copy) continue;
+      }
       if (i.text.empty()) {
         text += U'\uFFFD';
       } else {
@@ -359,6 +408,13 @@ struct Builder {
 };
 
 }  // namespace
+
+bool altMatches(const PageContent &content, int alt) {
+  std::u32string shown, said;
+  for (auto &g : content.glyphs)
+    if (content.ops[g.op].alt == alt) shown += g.text;
+  return fromUtf8(content.alts[alt].text, said) && fold(shown) == fold(said);
+}
 
 PageText readLines(QPDF &pdf, int pageIndex, FontCache &fonts, View &view) {
   PageText page;

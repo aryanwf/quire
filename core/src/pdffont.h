@@ -24,6 +24,9 @@ class Face {
   const std::string &bytes() const { return bytes_; }
   int index() const { return index_; }
 
+  // FreeType addresses the glyphs of a bare CID-keyed CFF program by CID.
+  bool indexedByCid() const { return FT_IS_CID_KEYED(face_) && !FT_IS_SFNT(face_); }
+
   enum GlyphState { Good, Blank, Missing, Broken };
   // Good: has its own outline. Blank: exists but draws nothing. Missing: .notdef
   // or a stand-in. Broken: an accented letter whose parts were stripped.

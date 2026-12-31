@@ -14,7 +14,7 @@ namespace {
 // and the additions to its resources has to be identical.
 class StructureCheck {
  public:
-  StructureCheck(QPDF &a, QPDF &b, int page) {
+  StructureCheck(QPDF &a, QPDF &b, int page, const std::set<QPDFObjGen> &retold) : retold_(retold) {
     auto pa = QPDFPageDocumentHelper(a).getAllPages(), pb = QPDFPageDocumentHelper(b).getAllPages();
     if (pa.size() != pb.size()) {
       why = "the number of pages changed";
@@ -73,6 +73,7 @@ class StructureCheck {
       for (auto &k : b.getKeys()) keys.insert(k);
     for (auto &k : keys) {
       if (stream && k == "/Length") continue;
+      if (k == "/ActualText" && a.isIndirect() && retold_.count(a.getObjGen())) continue;
       if (page && (k == "/Contents" || k == "/Resources")) continue;
       push(a.getKey(k), b.getKey(k), grow && depth == 0 && (k == "/Font" || k == "/XObject"), depth + 1);
     }
@@ -80,6 +81,7 @@ class StructureCheck {
   std::vector<Task> todo_;
   std::set<std::pair<QPDFObjGen, QPDFObjGen>> seen_;
   QPDFObjGen page_;
+  const std::set<QPDFObjGen> &retold_;  // structure elements whose ActualText follows the edit
 };
 
 int channelDifference(const uint8_t *a, const uint8_t *b) {
@@ -115,7 +117,16 @@ class Checker {
     QPDF a, b;
     openPdf(a, *in_.before, in_.password);
     openPdf(b, *in_.after, in_.password);
-    StructureCheck s(a, b, in_.request->page);
+    std::set<QPDFObjGen> retold;
+    auto altOf = [&](int glyph) {
+      int alt = page_.content.ops[page_.content.glyphs[glyph].op].alt;
+      if (alt >= 0 && page_.content.alts[alt].element.isIndirect()) retold.insert(page_.content.alts[alt].element.getObjGen());
+    };
+    for (size_t i = 0; i < line_.items.size(); i++)
+      if (plan_.deleted[i] && !line_.items[i].isGap()) altOf(line_.items[i].glyph);
+    for (auto &t : plan_.slots)
+      if (t.kept < 0) altOf(t.fresh.style);
+    StructureCheck s(a, b, in_.request->page, retold);
     if (!s.why.empty()) return fail("Something outside the edited line changed in the file: " + s.why + ".");
     after_ = readLines(b, in_.request->page, fonts_, view_);
     return true;
@@ -143,6 +154,14 @@ class Checker {
     for (auto &s : plan_.slots) added += s.kept < 0 && s.fresh.source != NewLetter::Gap;
     if (after_.content.glyphs.size() != page_.content.glyphs.size() - removed + added)
       return fail("The page doesn't have the expected number of letters after saving.");
+
+    auto stale = [](const PageContent &c) {
+      int n = 0;
+      for (size_t i = 0; i < c.alts.size(); i++) n += c.alts[i].fixable && !altMatches(c, int(i));
+      return n;
+    };
+    if (stale(after_.content) > stale(page_.content))
+      return fail("Hidden replacement text no longer matches the letters.");
 
     auto seenAt = [&](Point p, int &index) {
       std::u32string t;
@@ -251,7 +270,7 @@ class Checker {
         for (int yy = std::max(0, int(cell.y0)); yy < std::min(h, int(cell.y1)); yy++)
           for (int xx = std::max(0, int(cell.x0)); xx < std::min(w, int(cell.x1)); xx++)
             inkPixels += drawn[size_t(yy) * w + xx] > 6;
-        if (inkPixels < 4) return fail(quoted(s->fresh.text) + " isn't visible on the saved page.");
+        if (inkPixels < 4) return fail(quoted(s->fresh.text) + " isn't visible on the saved page. It may be covered or cut off.");
         continue;
       }
       Gray g = drawGlyph(*s->fresh.face, s->fresh.gid, m, w, h);
@@ -264,12 +283,28 @@ class Checker {
         if (top && g.px[i] >= solid) total++, hit += drawn[i] > 6;
       }
       if (total < 3 || hit < 0.9 * total)
-        return fail(quoted(s->fresh.text) + (hit == 0 ? " isn't visible on the saved page."
+        return fail(quoted(s->fresh.text) + (hit == 0 ? " isn't visible on the saved page. It may be covered or cut off."
                                                       : " isn't drawn completely on the saved page."));
     }
     const int mode = page_.content.ops[page_.content.glyphs[fresh[0]->fresh.style].op].renderMode;
     if (allKnown && mode == 0) {
-      // Nothing may appear beyond two pixels of the expected outlines.
+      // Nothing may appear beyond two pixels of the expected outlines. Letters
+      // that only moved are left out: PDFium rounds widths, so they can sit a
+      // fraction of a pixel apart in the two drawings.
+      std::vector<uint8_t> moved(size_t(w) * h);
+      for (auto &s : plan_.slots) {
+        if (s.kept < 0 || line_.items[s.kept].isSpace()) continue;
+        const Glyph &g = page_.content.glyphs[line_.items[s.kept].glyph];
+        if (!g.font->face) continue;
+        Point p = slotPoint(s);
+        Matrix m = g.trm;
+        m.e = p.x;
+        m.f = p.y;
+        Point at = pixels.apply(p.x, p.y);
+        if (at.x < -200 || at.x > w + 200 || at.y < -200 || at.y > h + 200) continue;
+        Gray k = drawGlyph(*g.font->face, g.font->info(g.code.value).gid, m * pixels, w, h);
+        for (size_t i = 0; i < moved.size(); i++) moved[i] = std::max(moved[i], k.px[i]);
+      }
       int stray = 0, solid = 0;
       for (int yy = 0; yy < h; yy++)
         for (int xx = 0; xx < w; xx++) {
@@ -279,7 +314,7 @@ class Checker {
           for (int dy = -2; dy <= 2 && !near; dy++)
             for (int dx = -2; dx <= 2 && !near; dx++) {
               int u = xx + dx, v = yy + dy;
-              near = u >= 0 && v >= 0 && u < w && v < h && expected[size_t(v) * w + u] > 0;
+              near = u >= 0 && v >= 0 && u < w && v < h && (expected[size_t(v) * w + u] > 0 || moved[size_t(v) * w + u] > 0);
             }
           stray += !near;
         }
@@ -295,6 +330,8 @@ class Checker {
       from = std::min({from, pos, end});
       to = std::max({to, pos, end});
       if (!face) {
+        from -= 0.3 * line_.size;  // outlines unknown: leave room for overhang
+        to += 0.3 * line_.size;
         low = std::min(low, base - 0.4 * line_.size);
         high = std::max(high, base + 1.1 * line_.size);
         return;
@@ -336,7 +373,19 @@ class Checker {
     if (!view_.pageSize(in_.request->page, vw, vh) || !in_.beforeView->pageSize(in_.request->page, bw, bh) ||
         vw != bw || vh != bh)
       return fail("The page size changed.");
-    const double scale = std::min(2.0, std::sqrt(6e6 / (vw * vh)));
+    // PDFium snaps glyphs to whole pixels, so a rounding difference of 0.0001
+    // point can move an untouched letter by a pixel at one scale. A real change
+    // shows at every scale; only that counts.
+    const double base = std::min(2.0, std::sqrt(6e6 / (vw * vh)));
+    for (double scale : {base, base * 0.931, base * 1.043}) {
+      if (!compareAt(scale, vw, vh, from, to, low, high)) return false;
+      if (!report_.outside) return true;
+    }
+    return fail("The page changed outside the edited line (" + std::to_string(report_.outside) + " pixels).");
+  }
+
+  bool compareAt(double scale, double vw, double vh, double from, double to, double low, double high) {
+    report_.inside = report_.outside = 0;
     const int w = std::max(1, int(vw * scale)), h = std::max(1, int(vh * scale));
     Image a = in_.beforeView->render(in_.request->page, scale, 0, 0, w, h, true);
     Image b = view_.render(in_.request->page, scale, 0, 0, w, h, true);
@@ -362,8 +411,6 @@ class Checker {
           report_.inside++;
         }
       }
-    if (report_.outside)
-      return fail("The page changed outside the edited line (" + std::to_string(report_.outside) + " pixels).");
     return true;
   }
 
