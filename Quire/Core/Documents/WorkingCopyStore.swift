@@ -66,16 +66,6 @@ struct WorkingCopyStore {
         try? fileManager.removeItem(at: copy.folder)
     }
 
-    /// Removes other copies that hold no changes. Anything that differs from its original is kept.
-    func removeUnchangedCopies(except current: UUID) {
-        let folders = (try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        for folder in folders {
-            guard let id = UUID(uuidString: folder.lastPathComponent), id != current, let copy = workingCopy(id: id),
-                  fileManager.contentsEqual(atPath: copy.original.path, andPath: copy.working.path) else { continue }
-            remove(copy)
-        }
-    }
-
     private func folder(for id: UUID) -> URL {
         root.appendingPathComponent(id.uuidString, isDirectory: true)
     }

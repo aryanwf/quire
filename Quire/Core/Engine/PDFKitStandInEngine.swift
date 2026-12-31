@@ -17,46 +17,51 @@ struct PDFKitStandInEngine: DocumentEngine {
 private final class PDFKitStandInDocument: OpenDocument, @unchecked Sendable {
     let pageSizes: [CGSize]
     var textEditor: (any TextEditor)? { nil }
-
-    /// PDFKit isn't safe to use from several threads at once, so all drawing happens here.
-    private let queue = DispatchQueue(label: "page-rendering", qos: .userInitiated)
-    private let document: PDFDocument
+    private let renderer: PageRenderer
 
     init(_ document: PDFDocument) {
-        self.document = document
         pageSizes = (0..<document.pageCount).map { index in
             guard let page = document.page(at: index) else { return CGSize(width: 612, height: 792) }
             let size = page.bounds(for: .cropBox).size
             guard size.width > 0, size.height > 0 else { return CGSize(width: 612, height: 792) }
             return page.rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
         }
+        renderer = PageRenderer(document)
     }
 
     func renderPage(_ index: Int, pixelWidth: Int) async throws -> CGImage {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { [self] in
-                let image: CGImage? = autoreleasepool {
-                    guard pageSizes.indices.contains(index), let page = document.page(at: index) else { return nil }
-                    let size = pageSizes[index]
-                    let scale = CGFloat(pixelWidth) / size.width
-                    let target = CGSize(width: CGFloat(pixelWidth), height: (size.height * scale).rounded())
-                    let format = UIGraphicsImageRendererFormat()
-                    format.scale = 1
-                    format.opaque = true
-                    return UIGraphicsImageRenderer(size: target, format: format).image { context in
-                        UIColor.white.setFill()
-                        context.fill(CGRect(origin: .zero, size: target))
-                        context.cgContext.translateBy(x: 0, y: target.height)
-                        context.cgContext.scaleBy(x: scale, y: -scale)
-                        page.draw(with: .cropBox, to: context.cgContext)
-                    }.cgImage
-                }
-                if let image {
-                    continuation.resume(returning: image)
-                } else {
-                    continuation.resume(throwing: DocumentError.unreadable("page \(index + 1) couldn't be drawn"))
-                }
-            }
+        guard pageSizes.indices.contains(index) else { throw DocumentError.unreadable("page \(index + 1) doesn't exist") }
+        return try await renderer.render(index, size: pageSizes[index], pixelWidth: pixelWidth)
+    }
+}
+
+/// PDFKit isn't safe to use from several threads at once, so one actor does all the drawing.
+private actor PageRenderer {
+    private let document: PDFDocument
+
+    init(_ document: PDFDocument) {
+        self.document = document
+    }
+
+    func render(_ index: Int, size: CGSize, pixelWidth: Int) throws -> CGImage {
+        // Pages that were scrolled past while waiting are skipped.
+        try Task.checkCancellation()
+        let image: CGImage? = autoreleasepool {
+            guard let page = document.page(at: index) else { return nil }
+            let scale = CGFloat(pixelWidth) / size.width
+            let target = CGSize(width: CGFloat(pixelWidth), height: (size.height * scale).rounded())
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            return UIGraphicsImageRenderer(size: target, format: format).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: target))
+                context.cgContext.translateBy(x: 0, y: target.height)
+                context.cgContext.scaleBy(x: scale, y: -scale)
+                page.draw(with: .cropBox, to: context.cgContext)
+            }.cgImage
         }
+        guard let image else { throw DocumentError.unreadable("page \(index + 1) couldn't be drawn") }
+        return image
     }
 }

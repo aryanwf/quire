@@ -17,19 +17,6 @@ final class WorkingCopyTests: TemporaryFolderTestCase {
         XCTAssertEqual(mode, 0o444)
     }
 
-    func testOnlyUnchangedCopiesAreCleanedUp() throws {
-        try write("%PDF-1.7", to: "a.pdf")
-        let source = folder.appendingPathComponent("a.pdf")
-        let unchanged = try store.importDocument(at: source)
-        let edited = try store.importDocument(at: source)
-        let current = try store.importDocument(at: source)
-        try Data("%PDF-1.7 edited".utf8).write(to: edited.working)
-        store.removeUnchangedCopies(except: current.id)
-        XCTAssertNil(store.workingCopy(id: unchanged.id))
-        XCTAssertNotNil(store.workingCopy(id: edited.id))
-        XCTAssertNotNil(store.workingCopy(id: current.id))
-    }
-
     func testRefusesOtherFiles() throws {
         try write("PK not a pdf", to: "fake.pdf")
         XCTAssertThrowsError(try store.importDocument(at: folder.appendingPathComponent("fake.pdf"))) {

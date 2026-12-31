@@ -11,9 +11,8 @@ struct ReaderView: View {
         NavigationStack {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .safeAreaInset(edge: .top, spacing: 0) { UpdateOverlay() }
+                .safeAreaInset(edge: .top, spacing: 0) { UpdateNotices() }
                 .paperBackground()
-                .navigationTitle(model.loaded?.copy.fileName ?? "")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
@@ -47,7 +46,7 @@ struct ReaderView: View {
     @ViewBuilder
     private var content: some View {
         if let loaded = model.loaded {
-            PageList(document: loaded.document)
+            PageList(title: loaded.copy.fileName, document: loaded.document)
                 .id(loaded.copy.id)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if loaded.document.textEditor == nil { EditingUnavailableNote() }
@@ -101,11 +100,16 @@ private struct EditingUnavailableNote: View {
 }
 
 private struct PageList: View {
+    let title: String
     let document: any OpenDocument
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: Spacing.md) {
+                Text(title)
+                    .labelStyle()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
                 ForEach(document.pageSizes.indices, id: \.self) { index in
                     PageView(document: document, index: index)
                 }
@@ -140,11 +144,13 @@ private struct PageView: View {
                 let width = Int((proxy.size.width * displayScale).rounded())
                 guard width > 0 else { return }
                 do {
-                    image = try await document.renderPage(index, pixelWidth: width)
+                    let rendered = try await document.renderPage(index, pixelWidth: width)
+                    if !Task.isCancelled { image = rendered }
                 } catch {
-                    failed = image == nil
+                    failed = !Task.isCancelled && image == nil
                 }
             }
+            .onDisappear { image = nil }
         }
         .aspectRatio(size.width / size.height, contentMode: .fit)
         .overlay { Rectangle().strokeBorder(AppColor.hairline, lineWidth: 1) }

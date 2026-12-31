@@ -16,6 +16,7 @@ final class ReaderModel {
     @ObservationIgnored private let engine: any DocumentEngine
     @ObservationIgnored private let store: WorkingCopyStore
     @ObservationIgnored private var didRestore = false
+    @ObservationIgnored private var waiting: [URL] = []
     private static let lastDocumentKey = "reader.lastDocument"
 
     init(engine: any DocumentEngine = DocumentEngines.current, store: WorkingCopyStore = .standard) {
@@ -23,11 +24,37 @@ final class ReaderModel {
         self.store = store
     }
 
+    /// A file that arrives while another one is opening waits its turn. The last one stays on screen.
     func open(_ url: URL) async {
-        guard !isOpening else { return }
         didRestore = true
+        waiting.append(url)
+        guard !isOpening else { return }
         isOpening = true
-        defer { isOpening = false }
+        await openWaitingFiles()
+        isOpening = false
+    }
+
+    /// Shows the last document again after a relaunch.
+    func restoreLastDocument() async {
+        guard !didRestore, !isOpening else { return }
+        didRestore = true
+        guard let text = UserDefaults.standard.string(forKey: Self.lastDocumentKey), let id = UUID(uuidString: text),
+              let copy = store.workingCopy(id: id) else { return }
+        isOpening = true
+        if let document = try? await engine.open(copy.working) {
+            loaded = Loaded(copy: copy, document: document)
+        }
+        await openWaitingFiles()
+        isOpening = false
+    }
+
+    private func openWaitingFiles() async {
+        while !waiting.isEmpty {
+            await load(waiting.removeFirst())
+        }
+    }
+
+    private func load(_ url: URL) async {
         do {
             let store = store
             let copy = try await Task.detached(priority: .userInitiated) {
@@ -40,22 +67,9 @@ final class ReaderModel {
                 throw error
             }
             UserDefaults.standard.set(copy.id.uuidString, forKey: Self.lastDocumentKey)
-            store.removeUnchangedCopies(except: copy.id)
+            DocumentImporter.removeFromInbox(url)
         } catch {
             errorMessage = error.localizedDescription
-        }
-    }
-
-    /// Shows the last document again after a relaunch.
-    func restoreLastDocument() async {
-        guard !didRestore, !isOpening else { return }
-        didRestore = true
-        guard let text = UserDefaults.standard.string(forKey: Self.lastDocumentKey), let id = UUID(uuidString: text),
-              let copy = store.workingCopy(id: id) else { return }
-        isOpening = true
-        defer { isOpening = false }
-        if let document = try? await engine.open(copy.working) {
-            loaded = Loaded(copy: copy, document: document)
         }
     }
 }
@@ -68,7 +82,7 @@ extension WorkingCopyStore {
 
 enum DocumentImporter {
     /// Reads a file from the picker or "Open in", which can hand over the user's own file (opened in place) or a
-    /// copy in this app's Inbox. Only the Inbox copy is deleted afterwards.
+    /// copy in this app's Inbox.
     static func importDocument(at url: URL, into store: WorkingCopyStore) throws -> WorkingCopy {
         // false isn't an error: Inbox files, and files inside LiveContainer, need no permission.
         let scoped = url.startAccessingSecurityScopedResource()
@@ -81,12 +95,15 @@ enum DocumentImporter {
         }
         if let coordinationError { throw DocumentError.unreadable(coordinationError.localizedDescription) }
         guard let result else { throw DocumentError.unreadable("the file didn't become available") }
-        let copy = try result.get()
+        return try result.get()
+    }
 
+    /// "Open in" by copy leaves a file in the Inbox that belongs to this app. It may be the only one there is, so
+    /// this is called only once the working copy has opened.
+    static func removeFromInbox(_ url: URL) {
         let inbox = URL.documentsDirectory.appendingPathComponent("Inbox", isDirectory: true).resolvingSymlinksInPath().path
         if url.resolvingSymlinksInPath().path.hasPrefix(inbox + "/") {
             try? FileManager.default.removeItem(at: url)
         }
-        return copy
     }
 }
