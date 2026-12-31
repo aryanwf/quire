@@ -107,6 +107,10 @@ struct qc_plan {
   uint32_t flags = 0, consent = 0;
   std::vector<std::string> letterText;
   std::string message;
+  // Outcome of making and checking the edit, kept from planning when it was needed there.
+  std::shared_ptr<const std::string> edited;
+  CheckReport report;
+  bool unbuildable = false;
 };
 
 namespace {
@@ -156,6 +160,43 @@ bool pageGeometry(qc_doc *d, int page, Matrix &m) {
   int r = rot.isNumber() ? ((int(rot.getNumericValue()) % 360) + 360) % 360 : 0;
   m = viewMatrix(use, r);
   return true;
+}
+
+// Makes the edit on fresh copies, so that a failure can't leave anything behind,
+// and checks the result.
+void rehearse(qc_plan *p) {
+  qc_doc *d = p->doc;
+  if (p->edited || !p->report.message.empty()) return;
+  auto build = [&](bool omitNew) {
+    QPDF copy;
+    openPdf(copy, *d->bytes, d->password);
+    FontCache fonts;
+    PageText text = readLines(copy, p->request.page, fonts, *d->view);
+    Plan plan = planEdit(text, p->request, d->supplied, *d->view);
+    if (!plan.possible || plan.slots.size() != p->plan.slots.size())
+      throw std::runtime_error("the plan couldn't be repeated");
+    applyPlan(copy, text, p->request, plan, omitNew);
+    return std::make_shared<const std::string>(writePdf(copy));
+  };
+  CheckInput in;
+  try {
+    in.after = build(false);
+    in.withoutNew = build(true);
+  } catch (std::bad_alloc &) {
+    throw;
+  } catch (std::exception &e) {
+    p->unbuildable = true;
+    p->report.message = std::string("The edit couldn't be made: ") + e.what() + ".";
+    return;
+  }
+  in.before = d->bytes;
+  in.password = d->password;
+  in.page = p->page.get();
+  in.request = &p->request;
+  in.plan = &p->plan;
+  in.beforeView = d->view.get();
+  p->report = checkEdit(in);
+  if (p->report.ok) p->edited = in.after;
 }
 
 }  // namespace
@@ -386,6 +427,14 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     } else {
       p->plan = planEdit(*page->text, p->request, d->supplied, *d->view);
     }
+    // Don't ask for consent to something that then turns out to be impossible.
+    if (p->plan.possible && p->plan.changes && p->plan.flags & QC_FLAG_COLLISION) {
+      rehearse(p.get());
+      if (!p->edited) {
+        p->plan.possible = false;
+        p->plan.message = p->report.message;
+      }
+    }
     p->flags = p->plan.flags;
     if (d->isSigned) p->flags |= QC_FLAG_SIGNED;
     if (p->plan.possible && p->plan.changes) {
@@ -460,41 +509,16 @@ qc_status qc_plan_apply(qc_plan *p, uint32_t consent, qc_edit_result *out) {
       m.pop_back();
       return finish(QC_ERR_NEEDS_CONSENT, m);
     }
-    // Work on fresh copies, so a failure can't leave anything behind.
-    auto build = [&](bool omitNew) {
-      QPDF copy;
-      openPdf(copy, *d->bytes, d->password);
-      FontCache fonts;
-      PageText text = readLines(copy, p->request.page, fonts, *d->view);
-      Plan plan = planEdit(text, p->request, d->supplied, *d->view);
-      if (!plan.possible || plan.slots.size() != p->plan.slots.size())
-        throw std::runtime_error("the plan couldn't be repeated");
-      applyPlan(copy, text, p->request, plan, omitNew);
-      return std::make_shared<const std::string>(writePdf(copy));
-    };
-    CheckInput in;
-    std::shared_ptr<const std::string> edited;
-    try {
-      edited = build(false);
-      in.withoutNew = build(true);
-    } catch (std::exception &e) {
-      return finish(QC_ERR_REFUSED, std::string("The edit couldn't be made: ") + e.what() + ".");
-    }
-    in.before = d->bytes;
-    in.after = edited;
-    in.password = d->password;
-    in.page = p->page.get();
-    in.request = &p->request;
-    in.plan = &p->plan;
-    in.beforeView = d->view.get();
-    CheckReport r = checkEdit(in);
+    rehearse(p);
+    const CheckReport &r = p->report;
+    if (p->unbuildable) return finish(QC_ERR_REFUSED, r.message);
     out->letters_checked = r.letters;
     out->pages_compared = r.pages;
     out->pixels_changed = r.inside;
     out->pixels_outside = r.outside;
     if (!r.ok) return finish(QC_ERR_VERIFY, r.message);
     // Prepare everything that can fail, then switch.
-    State next = State::open(edited, d->password);
+    State next = State::open(p->edited, d->password);
     auto history = d->undo;
     history.push_back(d->bytes);
     size_t held = 0, keep = 0;

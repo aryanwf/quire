@@ -45,7 +45,7 @@ static const char *const kKinds[] = {"text", "empty", "scan", "artwork"};
 static const char *const kReasons[] = {
     "none", "type3_font", "invisible_text", "complex_script", "vertical_text", "font_not_embedded",
     "font_unreadable", "unknown_letters", "unsupported_encoding", "readers_disagree", "drawn_twice",
-    "clipping_text", "alternate_text", "unsupported_content", "no_permission", "hidden_layer"};
+    "clipping_text", "alternate_text", "unsupported_content", "no_permission", "hidden_layer", "not_visible"};
 static const char *const kFlags[] = {"collision", "off_page", "past_column", "signed", "not_embedded",
                                      "font_restricted", "decoration", "font_changed", "tagged", "unconfirmed"};
 

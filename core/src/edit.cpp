@@ -177,13 +177,13 @@ bool Planner::diff() {
 
   for (size_t i = 0; i < line_.items.size(); i++)
     if (plan_.deleted[i] && line_.items[i].locked) {
-      plan_.message = "These letters carry a hidden description or a separate accent, so they can't be changed safely.";
+      plan_.message = "These letters carry a hidden description or a separate accent, or the file doesn't identify them, so they can't be changed safely.";
       return false;
     }
   for (size_t k = 1; k + 1 < plan_.slots.size(); k++)
     if (plan_.slots[k].kept < 0 && plan_.slots[k - 1].kept >= 0 && plan_.slots[k + 1].kept >= 0 &&
         line_.items[plan_.slots[k - 1].kept].locked && line_.items[plan_.slots[k + 1].kept].locked) {
-      plan_.message = "These letters carry a hidden description or a separate accent, so they can't be changed safely.";
+      plan_.message = "These letters carry a hidden description or a separate accent, or the file doesn't identify them, so they can't be changed safely.";
       return false;
     }
   return true;
@@ -193,10 +193,20 @@ bool Planner::diff() {
 // or from its neighbour.
 void Planner::chooseStyles() {
   auto &slots = plan_.slots;
-  auto usable = [&](int item) { return item >= 0 && !line_.items[item].isGap() && !line_.items[item].isSpace(); };
+  auto usable = [&](int item) { return item >= 0 && item < int(line_.items.size()) && !line_.items[item].isGap() && !line_.items[item].isSpace(); };
   auto isScript = [&](int item) {
     const Matrix &m = glyph(item).trm;
-    return std::hypot(m.c, m.d) < 0.85 * line_.size;
+    return std::hypot(m.c, m.d) < 0.85 * line_.size || std::fabs(line_.above(glyph(item).origin)) > 0.08 * line_.size;
+  };
+  auto level = [&](int item) { return isScript(item); };
+  // The text is written after the letter before it where that has the same
+  // style, so that readers find it in the right order.
+  auto sameStyle = [&](int a, int b) {
+    const ShowOp &x = opOf(a), &y = opOf(b);
+    return x.font == y.font && x.context == y.context && x.fontResource == y.fontResource && x.size == y.size &&
+           x.charSpace == y.charSpace && x.wordSpace == y.wordSpace && x.scale == y.scale && x.renderMode == y.renderMode &&
+           x.paint == y.paint && x.alt == y.alt && std::fabs(unit(a) - unit(b)) < 1e-9 &&
+           std::fabs(line_.above(page_.content.glyphs[a].origin) - line_.above(page_.content.glyphs[b].origin)) < 1e-3 * line_.size;
   };
   int previous = -1;  // item before this run
   for (size_t k = 0; k < slots.size();) {
@@ -210,6 +220,14 @@ void Planner::chooseStyles() {
     std::vector<int> replaced;
     for (int i = previous + 1; i < next; i++)
       if (usable(i)) replaced.push_back(i);
+    // New words don't follow the ups and downs of a formula they replace.
+    if (std::any_of(replaced.begin(), replaced.end(), [&](int i) { return level(i) != level(replaced[0]); }) ||
+        (!replaced.empty() && isScript(replaced[0]) && end - k > 2)) {
+      std::vector<int> plain;
+      for (int i : replaced)
+        if (!isScript(i)) plain.push_back(i);
+      replaced = plain;
+    }
     int left = previous, right = next;
     while (left >= 0 && !usable(left)) left--;
     while (right < int(line_.items.size()) && !usable(right)) right++;
@@ -223,16 +241,21 @@ void Planner::chooseStyles() {
       } else {
         bool atWordStart = left < 0 || (left != previous && right >= 0 && slots[end - 1].fresh.text != U" ");
         from = atWordStart && right >= 0 ? right : left;
-        if (from == left && left >= 0 && isScript(left) && slots[k].fresh.text == U" ")
-          for (int i = left; i >= 0; i--)
-            if (usable(i) && !isScript(i)) {
-              from = i;
-              break;
-            }
+        if (from >= 0 && isScript(from) && (slots[k].fresh.text == U" " || end - k > 2))
+          for (int d = 1; d < int(line_.items.size()); d++) {
+            const int i = from == right ? from + d : from - d, j = from == right ? from - d : from + d;
+            if (usable(i) && !isScript(i)) { from = i; break; }
+            if (usable(j) && !isScript(j)) { from = j; break; }
+          }
         n.before = from == right && from != left;
       }
       if (from < 0) from = 0;
-      n.style = line_.items[from].glyph;
+      n.style = n.anchor = line_.items[from].glyph;
+      if (replaced.empty()) {
+        int p = previous;
+        while (p >= 0 && line_.items[p].isGap()) p--;
+        if (p >= 0 && sameStyle(line_.items[p].glyph, n.style)) n.anchor = line_.items[p].glyph, n.before = false;
+      }
     }
     k = end;
   }
@@ -619,13 +642,22 @@ std::vector<Neighbour> neighbours(const PageText &page, const Line &line) {
 qc_anchor Planner::pickAnchor() const {
   int left = 0, right = 0, center = 0;
   const double tol = 0.08 * line_.size + 0.2, mid = line_.end() / 2;
+  double least = 1e30, most = -1e30;  // where the lines with the same right edge start
   for (auto &n : neighbours(page_, line_)) {
     left += std::fabs(n.start) < tol;
-    right += std::fabs(n.end - line_.end()) < tol;
+    if (std::fabs(n.end - line_.end()) < tol) {
+      right++;
+      least = std::min(least, n.start);
+      most = std::max(most, n.start);
+    }
     center += std::fabs((n.start + n.end) / 2 - mid) < tol;
   }
   if (left) return QC_ANCHOR_LEFT;
-  if (right) return QC_ANCHOR_RIGHT;
+  // Lines that share both edges among themselves are justified, and this one is
+  // merely indented.
+  const double width = std::max(page_.content.crop.x1 - page_.content.crop.x0, page_.content.crop.y1 - page_.content.crop.y0);
+  if (right >= 2 && most - least > tol) return QC_ANCHOR_RIGHT;
+  if (right == 1 && line_.end() < 0.3 * width && line_.end() - least < 0.3 * width) return QC_ANCHOR_RIGHT;
   if (center) return QC_ANCHOR_CENTER;
   return QC_ANCHOR_LEFT;
 }
@@ -670,13 +702,18 @@ void Planner::findConsequences() {
   // something in the middle of the line is noticed too.
   auto newlyCovers = [&](double a0, double a1, double u0, double u1) {
     const double inset = 0.06 * line_.size;
-    if (u0 >= high || u1 <= low) return false;
-    auto shared = [&](double from, double to) { return std::max(0.0, std::min(a1, to) - std::max(a0, from)); };
+    auto shared = [&](double from, double to, int ref) {
+      const Glyph &g = page_.content.glyphs[ref];
+      const double base = line_.above(g.origin), size = std::hypot(g.trm.c, g.trm.d);
+      if (u0 >= base + 0.68 * size || u1 <= base - 0.18 * size) return 0.0;
+      return std::max(0.0, std::min(a1, to) - std::max(a0, from));
+    };
     double before = 0, after = 0;
     for (auto &i : line_.items)
-      if (!i.isSpace()) before += shared(i.pos, i.end);
+      if (!i.isSpace()) before += shared(i.pos, i.end, i.glyph);
     for (auto &s : plan_.slots)
-      if (!(s.kept >= 0 ? line_.items[s.kept].isSpace() : s.fresh.isSpace())) after += shared(s.pos, s.end);
+      if (!(s.kept >= 0 ? line_.items[s.kept].isSpace() : s.fresh.isSpace()))
+        after += shared(s.pos, s.end, s.kept >= 0 ? line_.items[s.kept].glyph : s.fresh.style);
     return after > before + inset;
   };
   for (auto &l : page_.lines) {
@@ -998,8 +1035,8 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
       shift[i.glyph] = d;
       touched.insert(pc.glyphs[i.glyph].op);
     } else if (s.fresh.source != NewLetter::Gap) {
-      (s.fresh.before ? before : after)[s.fresh.style].push_back(&s);
-      touched.insert(pc.glyphs[s.fresh.style].op);
+      (s.fresh.before ? before : after)[s.fresh.anchor].push_back(&s);
+      touched.insert(pc.glyphs[s.fresh.anchor].op);
     }
   }
 

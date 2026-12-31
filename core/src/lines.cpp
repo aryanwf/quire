@@ -47,6 +47,22 @@ class CharIndex {
 struct Builder {
   PageText &page;
   const CharIndex &index;
+  const std::vector<ViewObject> &objects;
+
+  // A box, rule or picture between two words: they belong to different things.
+  bool separated(const Line &l, double from, double to) const {
+    for (auto &o : objects) {
+      double a0 = 1e30, a1 = -1e30, u0 = 1e30, u1 = -1e30;
+      for (double x : {o.box.x0, o.box.x1})
+        for (double y : {o.box.y0, o.box.y1}) {
+          a0 = std::min(a0, l.along({x, y})), a1 = std::max(a1, l.along({x, y}));
+          u0 = std::min(u0, l.above({x, y})), u1 = std::max(u1, l.above({x, y}));
+        }
+      const double slack = 0.1 * l.size;
+      if (a0 > from - slack && a1 < to + slack && u0 < 0.3 * l.size && u1 > 0.4 * l.size) return true;
+    }
+    return false;
+  }
 
   double emOf(const Item &i) const {
     const Matrix &m = page.content.glyphs[i.glyph].trm;
@@ -105,7 +121,7 @@ struct Builder {
     double covered = -1e30;
     for (size_t k = 0; k < l.items.size(); k++) {
       const Item &i = l.items[k];
-      const double part = 0.2 * (i.end - i.pos);
+      const double part = 0.6 * (i.end - i.pos);
       if (!i.isSpace()) covered = std::max(covered, i.end);
       bool under = i.isSpace() && covered > i.pos + part;
       for (size_t j = k + 1; i.isSpace() && !under && j < l.items.size() && l.items[j].pos < i.end - part; j++)
@@ -146,7 +162,9 @@ struct Builder {
       }
       size_t blanks = 0;
       while (blanks < cur.items.size() && cur.items[cur.items.size() - 1 - blanks].isSpace()) blanks++;
-      if (!std::isnan(prev) && (i.pos - prev > limit || blanks >= 3)) flush();
+      if (!std::isnan(prev) && (i.pos - prev > limit || blanks >= 3 ||
+                                (i.pos - prev > 0.15 * l.size && separated(l, prev, i.pos))))
+        flush();
       cur.items.push_back(i);
       prev = std::isnan(prev) ? i.end : std::max(prev, i.end);
       if (cur.items.size() == 1) prev = i.end;
@@ -299,7 +317,7 @@ struct Builder {
         if (isComplexScript(c) && !(c < 0x370) && !(c >= 0x200C && c <= 0x206F))
           refuse(l, QC_REASON_COMPLEX_SCRIPT,
                  "Right-to-left, Indic and other scripts that need shaping can't be edited yet.");
-      if (op.alt != -1 && !altFollows(l, op.alt)) i.locked = true;
+      if (i.text.empty() || (op.alt != -1 && !altFollows(l, op.alt))) i.locked = true;
       if (i.isSpace()) continue;
       letters++;
       if (i.text.empty()) unknown++;
@@ -331,6 +349,26 @@ struct Builder {
       refuse(l, QC_REASON_ALTERNATE_TEXT, "Readers see a hidden replacement text here instead of these letters.");
     if (unseen * 10 > letters || differ * 10 > letters)
       refuse(l, QC_REASON_READERS_DISAGREE, "Two independent readers don't agree on what this line says.");
+  }
+
+  // Text off the page, or in the colour of what is behind it, can't be edited by eye.
+  void lookAt(Line &l, const Image &img, const Matrix &toView, double scale) {
+    if (l.reason != QC_REASON_NONE || img.px.empty()) return;
+    int low[3] = {255, 255, 255}, high[3] = {0, 0, 0};
+    const double step = 0.5 / scale;
+    for (double a = l.start(); a <= l.end(); a += step)
+      for (double u = -0.2 * l.size; u <= 0.8 * l.size; u += step) {
+        Point p = l.at(a, u);
+        p = toView.apply(p.x, p.y);
+        const int x = int(std::floor(p.x * scale)), y = int(std::floor(p.y * scale));
+        if (x < 0 || y < 0 || x >= img.w || y >= img.h) continue;
+        for (int c = 0; c < 3; c++) {
+          low[c] = std::min(low[c], int(img.at(x, y)[c]));
+          high[c] = std::max(high[c], int(img.at(x, y)[c]));
+        }
+      }
+    if (high[0] - low[0] <= 3 && high[1] - low[1] <= 3 && high[2] - low[2] <= 3)
+      refuse(l, QC_REASON_NOT_VISIBLE, "This text can't be seen: it is off the page or has the colour of its background.");
   }
 
   void describe(Line &l) {
@@ -444,12 +482,18 @@ PageText readLines(QPDF &pdf, int pageIndex, FontCache &fonts, View &view) {
   page.content = readPage(pdf, pages[pageIndex], fonts);
   page.chars = view.chars(pageIndex);
   CharIndex index(page.chars);
-  Builder b{page, index};
+  const std::vector<ViewObject> objects = view.objects(pageIndex);
+  Builder b{page, index, objects};
 
   std::vector<Line> parts;
   for (auto &l : b.group())
     for (auto &s : b.split(l)) parts.push_back(std::move(s));
   b.attachScripts(parts);
+  double vw = 0, vh = 0;
+  view.pageSize(pageIndex, vw, vh);
+  const double scale = vw * vh > 0 ? std::min(2.0, std::sqrt(6e6 / (vw * vh))) : 1;
+  const Image picture = view.render(pageIndex, scale, 0, 0, int(std::ceil(vw * scale)), int(std::ceil(vh * scale)), false);
+  const Matrix toView = viewMatrix(page.content.crop, page.content.rotate);
   std::vector<bool> used(page.chars.size(), false);
   bool visible = false;
   for (auto &l : parts) {
@@ -462,6 +506,7 @@ PageText readLines(QPDF &pdf, int pageIndex, FontCache &fonts, View &view) {
       if (i.isGap()) continue;
       for (int c : index.near(page.content.glyphs[i.glyph].origin, 0.02 + 0.03 * l.size)) used[c] = true;
     }
+    b.lookAt(l, picture, toView, scale);
     visible |= l.reason != QC_REASON_INVISIBLE_TEXT && l.reason != QC_REASON_HIDDEN_LAYER;
     page.lines.push_back(std::move(l));
   }

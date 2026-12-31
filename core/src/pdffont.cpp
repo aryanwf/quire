@@ -613,13 +613,16 @@ CodeInfo PdfFont::resolve(uint32_t code) const {
     } else if (standard14 || !face) {
       int w = base14Width(name, r.name);
       r.width = w >= 0 ? w : missingWidth_;
-      r.explicitWidth = w >= 0;
+      // PDFium has no width for this one, so later letters would be misplaced.
+      r.explicitWidth = w >= 0 && r.name != "Euro";
     } else {
       r.width = face->advance(r.gid);
       r.explicitWidth = true;
     }
   }
 
+  auto control = [](char32_t c) { return c < 0x20 || (c >= 0x7F && c < 0xA0); };
+  if (std::any_of(fromMap.begin(), fromMap.end(), control)) fromMap.clear();
   r.text = !fromMap.empty() ? fromMap : fromName;
   r.readable = !r.text.empty();
   if (r.text.empty() && !fromProgram.empty()) r.text = std::u32string(1, fromProgram[0]);

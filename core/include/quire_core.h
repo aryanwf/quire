@@ -59,7 +59,8 @@ typedef enum qc_reason {
   QC_REASON_ALTERNATE_TEXT,      /* ActualText would go stale */
   QC_REASON_UNSUPPORTED_CONTENT, /* pattern fill, inherited state, unusual matrix ... */
   QC_REASON_NO_PERMISSION,
-  QC_REASON_HIDDEN_LAYER
+  QC_REASON_HIDDEN_LAYER,
+  QC_REASON_NOT_VISIBLE          /* off the page, or the colour of its background */
 } qc_reason;
 
 typedef enum qc_page_kind {

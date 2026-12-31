@@ -21,7 +21,8 @@ struct NewLetter {
   const Face *face = nullptr;  // outline to expect; null when not embedded
   double width = 0;        // thousandths
   int style = -1;          // glyph on the page whose font state is used
-  bool before = false;     // drawn before the style glyph rather than after it
+  int anchor = -1;         // glyph next to which it is written, in an operator of the same style
+  bool before = false;     // written before the anchor rather than after it
   double advance = 0;      // user space, along the line
   bool isSpace() const { return text == U" "; }
 };

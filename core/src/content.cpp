@@ -14,6 +14,7 @@ struct Graphics {
   std::string fontResource;
   double size = 0, tc = 0, tw = 0, th = 1, tl = 0, rise = 0;
   int mode = 0;
+  std::string fillSpace, fill, stroke, look;  // the last operators of each kind, as written
   Rect clip{-1e30, -1e30, 1e30, 1e30};
 };
 
@@ -215,6 +216,7 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     so.rise = gs.rise;
     so.renderMode = gs.mode;
     so.clip = gs.clip;
+    so.paint = gs.fill + '|' + gs.stroke + '|' + gs.look;
     if (op == "\"") so.setWordSpace = gs.tw, so.setCharSpace = gs.tc;
     Mark all;
     for (auto &m : marks) all.add(m);
@@ -284,6 +286,7 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     } else if (o == "gs") {
       if (!args.empty()) {
         auto e = resource(res, "/ExtGState", args.back().text);
+        gs.look += args.back().text;
         if (e.isDictionary() && e.getKey("/Font").isArray() && e.getKey("/Font").getArrayNItems() == 2) {
           gs.size = numberAt(e.getKey("/Font"), 1);
           setFont(e.getKey("/Font").getArrayItem(0), "");
@@ -427,6 +430,14 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
                o == "b" || o == "b*" || o == "sh") {
       out_.pathCount++;
       if (o != "sh") endPath();
+    } else if (o == "g" || o == "rg" || o == "k") {
+      gs.fill = data.substr(begin, t.end - begin);
+    } else if (o == "cs") {
+      gs.fill = gs.fillSpace = data.substr(begin, t.end - begin);
+    } else if (o == "sc" || o == "scn") {
+      gs.fill = gs.fillSpace + data.substr(begin, t.end - begin);
+    } else if (o == "G" || o == "RG" || o == "K" || o == "CS" || o == "SC" || o == "SCN" || o == "w") {
+      gs.stroke = data.substr(begin, t.end - begin);
     } else if (o == "n") {
       endPath();
     } else if (o == "W" || o == "W*") {

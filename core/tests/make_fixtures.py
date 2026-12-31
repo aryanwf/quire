@@ -792,6 +792,11 @@ def files():
             f = body(pdf)
             write(name + suffix, document(pdf, [FIRST + at(72, 600, lit(t)) + LAST], {"F1": f}, catalog=make(pdf)))
 
+    end = 72 + sum(width(FULL, c) for c in "Invoice number 12345") * 0.024
+    ends = lambda t, y: at(end - sum(width(FULL, c) for c in t) * 0.024, y, lit(t))
+    pages("justified", lambda t: ends("Invoice total 120", 600) + at(72, 570, lit("Invoice number 12345"))
+          + at(72, 540, lit("Invoice number 12345")), want=False)
+    pages("cells", lambda t: at(72, 600, lit("2439")) + at(150, 600, lit("b")) + "138 595 1 30 re f ", want=False)
     # The LaTeX logo: a small raised letter reaching over the one before it.
     def logo(before):
         x, o = 72, ""

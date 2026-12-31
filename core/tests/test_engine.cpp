@@ -357,7 +357,7 @@ CASE(accent_mark_simple, "Caf", "Café", NoLetter)
 CASE(accent_mark_cid, "Caf", "Café", NoLetter)
 CASE(accent_nested, "Caf", "Cafǭ", NoLetter)
 CASE(type1_seac, "Caf", "Café", NoLetter)
-CASE(blank_used, "Hand side", "Hand sides", NoLetter)
+CASE(blank_used, "Hand side", "Hand sides", NotDone, QC_REASON_NOT_VISIBLE)
 CASE(swap_evidence, "Code 7E", "Code 7A", Honest)
 CASE(no_tounicode, "", "Code 7A", Honest)
 CASE(no_letters, "", "Code 7A", NotDone, QC_REASON_UNKNOWN_LETTERS)
@@ -532,8 +532,8 @@ CASE(indic, "", "Latin", NotDone, QC_REASON_COMPLEX_SCRIPT)
 CASE(fake_bold, OLD, NEW, NotDone, QC_REASON_DRAWN_TWICE)
 CASE(layer_off, OLD, NEW, NotDone, QC_REASON_HIDDEN_LAYER)
 CASE(layer_all_on, OLD, NEW, NotDone, QC_REASON_HIDDEN_LAYER)
-CASE(covered, OLD, NEW, NotDone)
-CASE(white, OLD, NEW, NotDone)
+CASE(covered, OLD, NEW, NotDone, QC_REASON_NOT_VISIBLE)
+CASE(white, OLD, NEW, NotDone, QC_REASON_NOT_VISIBLE)
 CASE(clipped, "Invoice", "Invoice total", NotDone)
 CASE(object_streams, OLD, NEW, Done)
 CASE(bad_xref, OLD, NEW, Done)
@@ -561,15 +561,16 @@ TEST(shadow_copy_goes_stale) {
 TEST(not_embedded_is_flagged) { CHECK(fixture("not_embedded", OLD, NEW, Done).flags & QC_FLAG_NOT_EMBEDDED); }
 TEST(covered_right) {
   Options o;
-  CHECK(fixture("covered_right", "Invoice", OLD, NotDone, 0, o).status == QC_ERR_NEEDS_CONSENT);
+  // Consent is only asked for what would work.
+  CHECK(fixture("covered_right", "Invoice", OLD, NotDone, 0, o).status == QC_ERR_REFUSED);
   o.consent = QC_ALLOW_COLLISION;
-  fixture("covered_right", "Invoice", OLD, NotDone, 0, o);
+  CHECK(fixture("covered_right", "Invoice", OLD, NotDone, 0, o).status == QC_ERR_REFUSED);
 }
 // Letters that only move must not disappear either.
 TEST(moved_under_cover) {
   Options o;
   o.consent = QC_ALLOW_COLLISION;
-  CHECK(fixture("covered_right", "Invoice", "tota Invoice", NotDone, 0, o).status == QC_ERR_VERIFY);
+  CHECK(fixture("covered_right", "Invoice", "tota Invoice", NotDone, 0, o).status == QC_ERR_REFUSED);
 }
 // Raised and lowered letters belong to the line and move with it.
 CASE(logo, "Use LATEX now", "I use LATEX now", Done)
@@ -585,6 +586,21 @@ TEST(narrow_page) {
   Options o;
   Outcome r = fixture("narrow_page", "Invoice", "Invoice number 12345", NotDone, 0, o);
   CHECK(r.status == QC_ERR_REFUSED && !r.canApply && r.flags & QC_FLAG_OFF_PAGE);
+}
+TEST(anchor_of_an_indented_paragraph) {
+  Doc d(read(dir + "/justified.pdf"));
+  qc_page *page = nullptr;
+  qc_plan *plan = nullptr;
+  CHECK(qc_page_open(d.d, 0, &page) == QC_OK && qc_plan_edit(page, 0, "Invoice", nullptr, &plan) == QC_OK);
+  qc_plan_info i{};
+  CHECK(qc_plan_get_info(plan, &i) == QC_OK && i.can_apply && i.anchor == QC_ANCHOR_LEFT);
+  qc_plan_free(plan);
+  qc_page_free(page);
+}
+TEST(cells_with_a_rule_between) {
+  Doc d(read(dir + "/cells.pdf"));
+  auto r = rows(d.d, 0);
+  CHECK(r.size() == 2 && r[0].text == "2439" && r[1].text == "b");
 }
 TEST(anchor_right_and_center) {
   for (qc_anchor a : {QC_ANCHOR_RIGHT, QC_ANCHOR_CENTER}) {
@@ -981,6 +997,14 @@ TEST(api_bytes_until_next_change) {
   const std::string copy(reinterpret_cast<const char *>(data), size);
   Plan(d.d, NEW, "Other");
   CHECK(memcmp(copy.data(), data, size) == 0);
+}
+// The new word has to follow the space before it, or readers copy it out of order.
+TEST(insertion_order) {
+  Doc d(read(dir + "/plain.pdf"));
+  Plan p(d.d, OLD, "Invoice sum total 120");
+  CHECK(p.apply() == QC_OK);
+  const std::string text = poppler(d.bytes());
+  CHECK_MSG(text.empty() || contains(text, "Invoice sum total 120"), text);
 }
 TEST(api_two_documents) {
   Doc a(read(dir + "/plain.pdf")), b(read(dir + "/cff_cid.pdf"));

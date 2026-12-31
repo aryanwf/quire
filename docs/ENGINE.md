@@ -31,8 +31,8 @@ All calls reported success. Lost along the way: non-RGB colours (whole pages tur
 
 ## Limits
 
-- One line at a time. A longer line isn't re-wrapped. Running over other content needs the caller's consent; leaving the page or a clip frame is refused.
-- Refused: Type 3 fonts, hidden text over scans, outlined text, right-to-left, Indic and vertical text, predefined CJK character maps, overprinted copies (fake bold), letters with several shapes in one font (small capitals), and fonts whose OS/2 bits don't allow editing.
+- One line at a time. A longer line isn't re-wrapped. Running over other content needs the caller's consent. Leaving the page or a clip frame is refused, and so is any edit that would hide a letter.
+- Refused: Type 3 fonts, hidden text over scans, invisible and mirrored text, outlined text, right-to-left, Indic and vertical text, predefined CJK character maps, overprinted copies (fake bold), letters with several shapes in one font (small capitals), and fonts whose OS/2 bits don't allow editing.
 - Underlines and other drawn decoration don't follow the text. The plan flags them (`QC_FLAG_DECORATION`).
 - If only the file's own `ToUnicode` table says which letter a shape is, a wrong table can't be detected. The plan says so (`QC_FLAG_UNCONFIRMED`). Supplying reference fonts reduces these cases.
 - For fonts that aren't embedded, each viewer supplies the shapes. The plan says so (`QC_FLAG_NOT_EMBEDDED`).
