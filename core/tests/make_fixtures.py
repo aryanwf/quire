@@ -632,7 +632,7 @@ def forms():
         f = body(pdf)
         head = "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 %d 0 R >> " % f
         inner = pdf.stream(line(t), head + ">>")
-        outer = pdf.stream("q 0.9 0 0 0.9 10 10 cm /B Do Q " + LAST, head + "/XObject << /B %d 0 R >> >>" % inner)
+        outer = pdf.stream("q 0.9 0 0 0.9 10 60 cm /B Do Q " + LAST, head + "/XObject << /B %d 0 R >> >>" % inner)
         write(n, document(pdf, [FIRST + "/A Do"], {"F1": f}, res_extra="/XObject << /A %d 0 R >>" % outer))
     go("form_twice", lambda form, t: (["/A Do q 1 0 0 1 0 -200 cm /B Do Q"],
                                       {"A": form(line(t)), "B": form(line(OLD))} if t == NEW else
@@ -791,6 +791,18 @@ def files():
             pdf = Pdf()
             f = body(pdf)
             write(name + suffix, document(pdf, [FIRST + at(72, 600, lit(t)) + LAST], {"F1": f}, catalog=make(pdf)))
+
+    # The LaTeX logo: a small raised letter reaching over the one before it.
+    def logo(before):
+        x, o = 72, ""
+        for t, size, up, kern in ((before + "L", 24, 0, -0.36), ("A", 17, 5, -0.15), ("T", 24, 0, -0.16), ("E", 24, -5, -0.12), ("X now", 24, 0, 0)):
+            o += "BT /F1 %d Tf %.3f %d Td %s Tj ET\n" % (size, x, 600 + up, lit(t))
+            x += sum(width(FULL, c) for c in t) * size / 1000 + kern * 24
+        return FIRST + o + LAST
+    for t, n in (("Use ", "logo.pdf"), ("I use ", "logo.want.pdf")):
+        pdf = Pdf()
+        f = body(pdf)
+        write(n, document(pdf, [logo(t)], {"F1": f}))
 
     qpdf = shutil.which("qpdf")
     if not qpdf:

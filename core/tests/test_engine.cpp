@@ -505,7 +505,7 @@ CASE(continues, OLD, NEW, Done)
 CASE(q_unbalanced, OLD, NEW, Done)
 CASE(color, OLD, NEW, Done)
 CASE(rotated, OLD, NEW, Done)
-CASE(mirrored, OLD, NEW, Done)
+CASE(mirrored, OLD, NEW, NotDone, QC_REASON_UNSUPPORTED_CONTENT)
 CASE(negative_size, OLD, NEW, Done)
 CASE(rotate90, OLD, NEW, Done)
 CASE(rotate180, OLD, NEW, Done)
@@ -571,6 +571,8 @@ TEST(moved_under_cover) {
   o.consent = QC_ALLOW_COLLISION;
   CHECK(fixture("covered_right", "Invoice", "tota Invoice", NotDone, 0, o).status == QC_ERR_VERIFY);
 }
+// Raised and lowered letters belong to the line and move with it.
+CASE(logo, "Use LATEX now", "I use LATEX now", Done)
 TEST(moved_under_clip) { CHECK(fixture("clipped", "Invoice", "tota Invoice", NotDone).status == QC_ERR_REFUSED); }
 TEST(neighbour) {
   Options o;

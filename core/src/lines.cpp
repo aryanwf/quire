@@ -174,8 +174,10 @@ struct Builder {
         size_t k = 0;
         while (k < m.items.size() && m.items[k].pos < from) k++;
         if (k == 0) continue;
-        if (from < m.items[k - 1].end - (full ? 0.25 : 0.15) * m.size) continue;
-        if (k < m.items.size() && to > m.items[k].pos + (full ? 0.2 : 0.1) * m.size) continue;
+        // The raised "A" of the LaTeX logo reaches far over the "L".
+        const double reach = up > 0.1 * m.size ? 0.42 : full ? 0.25 : 0.15;
+        if (from < m.items[k - 1].end - reach * m.size) continue;
+        if (k < m.items.size() && to > m.items[k].pos + (full || up > 0.1 * m.size ? 0.2 : 0.1) * m.size) continue;
         if (full && (k == m.items.size() || from > m.items[k - 1].end + 0.1 * m.size || to < m.items[k].pos - 0.1 * m.size ||
                      std::fabs(up) > 0.35 * m.size))
           continue;
@@ -286,6 +288,7 @@ struct Builder {
         refuse(l, QC_REASON_FONT_NOT_EMBEDDED, "Its font isn't in the file, so its letters can't be checked.");
       if (!f.embedded() && !f.problem.empty() && f.kind == PdfFont::Simple)
         refuse(l, QC_REASON_FONT_NOT_EMBEDDED, f.problem);
+      if (g.trm.det() < 0) refuse(l, QC_REASON_UNSUPPORTED_CONTENT, "This text is mirrored.");
       if (op.size == 0 || op.scale == 0)
         refuse(l, QC_REASON_UNSUPPORTED_CONTENT, "Its text size is zero.");
       for (char32_t c : i.text)
@@ -311,7 +314,8 @@ struct Builder {
         Item &q = l.items[p];
         double overlap = std::min(q.end, i.end) - i.pos;
         double narrow = std::min(q.end - q.pos, i.end - i.pos);
-        if (!q.isSpace() && narrow > 0.02 * l.size && overlap > 0.6 * narrow) {
+        const bool level = q.isGap() || std::fabs(l.above(glyphs[q.glyph].origin) - l.above(g.origin)) < 0.08 * l.size;
+        if (!q.isSpace() && level && narrow > 0.02 * l.size && overlap > 0.6 * narrow) {
           if (isSpacingAccent(q.text) || isSpacingAccent(i.text)) {
             q.locked = i.locked = true;
           } else {

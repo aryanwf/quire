@@ -669,14 +669,15 @@ void Planner::findConsequences() {
   // Compares each letter's old and new place, so text that slides over
   // something in the middle of the line is noticed too.
   auto newlyCovers = [&](double a0, double a1, double u0, double u1) {
-    const double inset = 0.03 * line_.size;
+    const double inset = 0.06 * line_.size;
     if (u0 >= high || u1 <= low) return false;
-    auto over = [&](double from, double to) { return a0 < to - inset && a1 > from + inset; };
+    auto shared = [&](double from, double to) { return std::max(0.0, std::min(a1, to) - std::max(a0, from)); };
+    double before = 0, after = 0;
     for (auto &i : line_.items)
-      if (!i.isSpace() && over(i.pos, i.end)) return false;
+      if (!i.isSpace()) before += shared(i.pos, i.end);
     for (auto &s : plan_.slots)
-      if (!(s.kept >= 0 ? line_.items[s.kept].isSpace() : s.fresh.isSpace()) && over(s.pos, s.end)) return true;
-    return false;
+      if (!(s.kept >= 0 ? line_.items[s.kept].isSpace() : s.fresh.isSpace())) after += shared(s.pos, s.end);
+    return after > before + inset;
   };
   for (auto &l : page_.lines) {
     if (&l == &line_ || l.reason == QC_REASON_HIDDEN_LAYER || l.reason == QC_REASON_INVISIBLE_TEXT) continue;
