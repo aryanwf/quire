@@ -210,7 +210,8 @@ qc_status qc_page_size(qc_doc *d, int page, double *w, double *h, int *rotation)
 }
 
 qc_status qc_page_render(qc_doc *d, int page, double scale, uint8_t *rgba, int width, int height, int stride) {
-  if (!d || !rgba || width <= 0 || height <= 0 || stride < width * 4 || !(scale > 0)) return QC_ERR_ARGUMENT;
+  if (!d || !rgba || width <= 0 || height <= 0 || !(scale > 0)) return QC_ERR_ARGUMENT;
+  if (width > 32768 || height > 32768 || int64_t(width) * height > 100000000 || stride < width * 4) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
     Image i = d->view->render(page, scale, 0, 0, width, height, true);
     if (i.px.empty()) return QC_ERR_ARGUMENT;

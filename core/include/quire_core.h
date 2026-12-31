@@ -190,7 +190,7 @@ QC_API void qc_doc_free(qc_doc *doc);
 QC_API qc_status qc_doc_get_info(qc_doc *doc, qc_doc_info *out);
 QC_API const char *qc_doc_last_error(qc_doc *doc);
 
-/* Size as displayed (after /Rotate) and a rendering into 4-byte RGBA rows. */
+/* Size as displayed (after /Rotate) and a rendering into 4-byte RGBA rows, at most 100 megapixels. */
 QC_API qc_status qc_page_size(qc_doc *doc, int page, double *width, double *height, int *rotation);
 QC_API qc_status qc_page_render(qc_doc *doc, int page, double scale, uint8_t *rgba, int width,
                                 int height, int stride);
