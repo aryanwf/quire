@@ -12,7 +12,7 @@ PDFium draws, reads and checks. qpdf changes the file. The engine never asks PDF
 4. Write to memory, reopen, and check:
    - every object outside the edit is identical;
    - every letter is where it should be, in this engine's reader and in PDFium's;
-   - every new letter has an outline. The page is drawn with and without the new letters, and the difference has to match the expected outlines;
+   - every new or moved letter has an outline and is visible. The page is drawn with and without them, and the difference has to match the expected outlines;
    - no pixel outside the changed part of the line differs.
 
    If any check fails, the edit is dropped and the document stays as it was.
@@ -28,6 +28,15 @@ Measured with PDFium chromium/8244 on 160 pages of 77 public PDFs, by setting on
 | Page fully intact | 42 |
 
 All calls reported success. Lost along the way: non-RGB colours (whole pages turned black), Type 3 text, inline images, character and word spacing, and parts of pages with several content streams. On 122 of 129 pages, a letter missing from the font was dropped, left blank or drawn as a box. Edits to text inside forms were never saved.
+
+## Limits
+
+- One line at a time. A longer line isn't re-wrapped. Running over other content needs the caller's consent; leaving the page or a clip frame is refused.
+- Refused: Type 3 fonts, hidden text over scans, outlined text, right-to-left, Indic and vertical text, predefined CJK character maps, overprinted copies (fake bold), letters with several shapes in one font (small capitals), and fonts whose OS/2 bits don't allow editing.
+- Underlines and other drawn decoration don't follow the text. The plan flags them (`QC_FLAG_DECORATION`).
+- If only the file's own `ToUnicode` table says which letter a shape is, a wrong table can't be detected. The plan says so (`QC_FLAG_UNCONFIRMED`). Supplying reference fonts reduces these cases.
+- For fonts that aren't embedded, each viewer supplies the shapes. The plan says so (`QC_FLAG_NOT_EMBEDDED`).
+- Saving rewrites the file, so an edit invalidates digital signatures and needs consent.
 
 ## Build
 
