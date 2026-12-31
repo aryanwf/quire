@@ -1,0 +1,98 @@
+#pragma once
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "fonts.h"
+#include "lines.h"
+
+namespace qc {
+
+// A letter that isn't on the line yet.
+struct NewLetter {
+  enum Source { Encoded, Alias, Supplied, Gap };
+  std::u32string text;
+  Source source = Gap;
+  Code code;               // Encoded
+  int gid = 0;             // Alias, Supplied; also set for Encoded when embedded
+  const Face *face = nullptr;  // outline to expect; null when not embedded
+  double width = 0;        // thousandths
+  int style = -1;          // glyph on the page whose font state is used
+  bool before = false;     // drawn before the style glyph rather than after it
+  double advance = 0;      // user space, along the line
+  bool isSpace() const { return text == U" "; }
+};
+
+struct Slot {
+  int kept = -1;  // index into Line::items, or -1 for a new letter
+  NewLetter fresh;
+  double pos = 0, end = 0;  // new position along the line
+};
+
+struct PlanLetter {
+  std::u32string text;
+  qc_step step = QC_STEP_KEPT;
+  std::string font, detail;
+};
+
+struct Candidate {
+  int id = -1;
+  std::string name, detail;
+  Comparison match;
+  bool coversAll = false, allowed = false;
+};
+
+using SuppliedFonts = std::vector<std::shared_ptr<Face>>;
+
+struct EditRequest {
+  int page = 0, line = 0;
+  std::u32string text;
+  qc_anchor anchor = QC_ANCHOR_AUTO;
+  int matchFont = -1;
+};
+
+struct Plan {
+  bool possible = false, changes = false;
+  std::string message;
+  uint32_t flags = 0;
+  qc_anchor anchor = QC_ANCHOR_LEFT;
+  std::vector<PlanLetter> letters;
+  std::vector<Candidate> candidates;
+  std::vector<Slot> slots;
+  std::vector<bool> deleted;  // per item of the line
+  Rect newBounds;
+  double widthChange = 0;
+};
+
+// Puts text into the form used for comparison: composed letters, plain spaces.
+// Returns false and a reason when it holds something a line can't.
+bool normalizeInput(const std::string &utf8, std::u32string &out, std::string &why);
+
+Plan planEdit(const PageText &page, const EditRequest &request, const SuppliedFonts &fonts, View &view);
+
+// Changes the page inside `pdf`. With `omitNew`, new letters leave their space
+// but aren't drawn; the check uses that to isolate their ink.
+void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &request, const Plan &plan, bool omitNew);
+
+std::string writePdf(QPDF &pdf);
+
+struct CheckReport {
+  bool ok = false;
+  std::string message;
+  int letters = 0, pages = 0, inside = 0, outside = 0;
+};
+
+struct CheckInput {
+  std::shared_ptr<const std::string> before, after, withoutNew;
+  std::string password;
+  const PageText *page = nullptr;
+  const EditRequest *request = nullptr;
+  const Plan *plan = nullptr;
+  View *beforeView = nullptr;
+};
+CheckReport checkEdit(const CheckInput &in);
+
+void openPdf(QPDF &pdf, const std::string &bytes, const std::string &password);
+
+}  // namespace qc

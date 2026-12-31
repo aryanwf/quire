@@ -1,0 +1,240 @@
+/*
+ * Quire core: same-font line editing for PDF files.
+ *
+ * Plain C, callable from Swift. All strings are UTF-8 and NUL-terminated.
+ * Pointers returned from a handle stay valid until that handle is freed, or,
+ * for a page, until the page is freed. Coordinates are PDF user space
+ * (origin bottom left, before page rotation) unless stated otherwise.
+ *
+ * Calls are serialised internally by one lock, because PDFium is not
+ * thread-safe. A single handle must not be freed while another call uses it.
+ */
+#ifndef QUIRE_CORE_H
+#define QUIRE_CORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(__GNUC__)
+#define QC_API __attribute__((visibility("default")))
+#else
+#define QC_API
+#endif
+
+typedef struct qc_doc qc_doc;
+typedef struct qc_page qc_page;
+typedef struct qc_plan qc_plan;
+
+typedef enum qc_status {
+  QC_OK = 0,
+  QC_ERR_ARGUMENT = 1,
+  QC_ERR_FILE = 2,          /* unreadable or not a PDF */
+  QC_ERR_PASSWORD = 3,      /* a password is needed or was wrong */
+  QC_ERR_PERMISSION = 4,    /* the file forbids changes */
+  QC_ERR_REFUSED = 5,       /* the edit can't be done honestly; nothing changed */
+  QC_ERR_NEEDS_CONSENT = 6, /* possible, but the caller must accept a listed consequence */
+  QC_ERR_STALE = 7,         /* the document changed since this page or plan was made */
+  QC_ERR_VERIFY = 8,        /* the check of the saved file failed; the edit was undone */
+  QC_ERR_INTERNAL = 9
+} qc_status;
+
+/* Why a line can't be edited. */
+typedef enum qc_reason {
+  QC_REASON_NONE = 0,
+  QC_REASON_TYPE3_FONT,
+  QC_REASON_INVISIBLE_TEXT,      /* hidden text layer, usually over a scan */
+  QC_REASON_COMPLEX_SCRIPT,      /* right-to-left, Indic and other shaped scripts */
+  QC_REASON_VERTICAL_TEXT,
+  QC_REASON_FONT_NOT_EMBEDDED,
+  QC_REASON_FONT_UNREADABLE,
+  QC_REASON_UNKNOWN_LETTERS,     /* the file doesn't say which letters these are */
+  QC_REASON_UNSUPPORTED_ENCODING,
+  QC_REASON_READERS_DISAGREE,    /* PDFium and this engine read the line differently */
+  QC_REASON_DRAWN_TWICE,         /* overprinted copies, e.g. a shadow */
+  QC_REASON_CLIPPING_TEXT,
+  QC_REASON_ALTERNATE_TEXT,      /* ActualText would go stale */
+  QC_REASON_UNSUPPORTED_CONTENT, /* pattern fill, inherited state, unusual matrix ... */
+  QC_REASON_NO_PERMISSION,
+  QC_REASON_HIDDEN_LAYER
+} qc_reason;
+
+typedef enum qc_page_kind {
+  QC_PAGE_TEXT = 0,
+  QC_PAGE_EMPTY,
+  QC_PAGE_SCAN,          /* images only, or images with a hidden text layer */
+  QC_PAGE_ARTWORK        /* shapes only: any words were converted to outlines */
+} qc_page_kind;
+
+/* Steps of the font ladder, for each letter of the new text. */
+typedef enum qc_step {
+  QC_STEP_KEPT = 0,      /* unchanged letter, original bytes kept */
+  QC_STEP_ORIGINAL,      /* drawn by the font already in the file */
+  QC_STEP_COMPLETED,     /* drawn by the full version of the same font */
+  QC_STEP_MATCHED,       /* drawn by a different font that the caller chose */
+  QC_STEP_REFUSED        /* nothing can draw it */
+} qc_step;
+
+/* Consequences found while planning (qc_plan_flags). */
+enum {
+  QC_FLAG_COLLISION = 1 << 0,     /* new text runs over other content */
+  QC_FLAG_OFF_PAGE = 1 << 1,      /* new text leaves the visible page */
+  QC_FLAG_PAST_COLUMN = 1 << 2,   /* new text is wider than the lines around it */
+  QC_FLAG_SIGNED = 1 << 3,        /* the edit invalidates a digital signature */
+  QC_FLAG_NOT_EMBEDDED = 1 << 4,  /* the viewer, not the file, supplies this font */
+  QC_FLAG_FONT_RESTRICTED = 1 << 5, /* the embedded font's licence bits restrict editing */
+  QC_FLAG_DECORATION = 1 << 6,    /* an underline or strike-through won't resize */
+  QC_FLAG_FONT_CHANGED = 1 << 7,  /* at least one letter is COMPLETED or MATCHED */
+  QC_FLAG_TAGGED = 1 << 8         /* accessibility tags may describe the old text */
+};
+
+/* Consent bits for qc_plan_apply. Without them the edit isn't made. */
+enum {
+  QC_ALLOW_COLLISION = 1 << 0,
+  QC_ALLOW_OFF_PAGE = 1 << 1,
+  QC_ALLOW_BREAK_SIGNATURE = 1 << 2
+};
+
+typedef enum qc_anchor {
+  QC_ANCHOR_AUTO = 0,    /* judged from neighbouring lines, left if unclear */
+  QC_ANCHOR_LEFT,
+  QC_ANCHOR_CENTER,
+  QC_ANCHOR_RIGHT
+} qc_anchor;
+
+typedef struct qc_rect {
+  double x0, y0, x1, y1;
+} qc_rect;
+
+typedef struct qc_doc_info {
+  int page_count;
+  int is_encrypted;
+  int can_edit;          /* 0 when permissions forbid changes */
+  int is_signed;
+  int revision;          /* grows with every edit, undo or redo */
+  int can_undo;
+  int can_redo;
+} qc_doc_info;
+
+typedef struct qc_line_info {
+  const char *text;
+  qc_rect bounds;        /* axis-aligned box around the line */
+  double quad[8];        /* corners along the text: x,y from bottom left, counter-clockwise */
+  double angle;          /* degrees, counter-clockwise */
+  double baseline_x, baseline_y;
+  const char *font_name; /* of the first letter, without the subset prefix */
+  double font_size;      /* as seen on the page, in points */
+  uint32_t color_rgba;   /* 0xRRGGBBAA fill colour, converted to RGB for display */
+  int run_count;         /* number of font, size or colour changes plus one */
+  int editable;
+  qc_reason reason;
+  const char *detail;    /* one plain sentence when not editable, else "" */
+} qc_line_info;
+
+typedef struct qc_letter {
+  const char *text;      /* one letter, or a ligature's letters */
+  qc_step step;
+  const char *font_name;
+  const char *detail;    /* why it was refused, or where the font came from */
+} qc_letter;
+
+typedef struct qc_candidate {
+  int font_id;           /* from qc_doc_add_font */
+  const char *font_name;
+  double score;          /* 0 best; mean difference in shape, width, weight, slant, x-height */
+  double shape, width, weight, slant, x_height; /* the parts of the score */
+  int covers_all;        /* has every missing letter */
+  int allowed;           /* 0 when its licence bits forbid embedding */
+  const char *detail;
+} qc_candidate;
+
+typedef struct qc_edit_options {
+  qc_anchor anchor;
+  int match_font_id;     /* font the user picked for missing letters, or -1 */
+} qc_edit_options;
+
+typedef struct qc_plan_info {
+  int can_apply;         /* every letter can be drawn */
+  uint32_t flags;        /* QC_FLAG_* */
+  qc_anchor anchor;      /* the anchor that will be used */
+  qc_rect old_bounds, new_bounds;
+  double width_change;   /* points along the line */
+  const char *message;   /* one plain sentence */
+  int letter_count;
+  int candidate_count;
+  int needs_consent;     /* QC_ALLOW_* bits that qc_plan_apply requires */
+} qc_plan_info;
+
+typedef struct qc_edit_result {
+  qc_status status;
+  const char *message;   /* what happened, or why it was refused or undone */
+  int letters_checked;
+  int pages_compared;
+  int pixels_changed;    /* inside the edited area */
+  int pixels_outside;    /* outside it; always 0 for a successful edit */
+} qc_edit_result;
+
+QC_API const char *qc_version(void);
+QC_API const char *qc_status_text(qc_status status);
+
+/* Documents. password may be NULL. The bytes are copied. */
+QC_API qc_status qc_doc_open_file(const char *path, const char *password, qc_doc **out);
+QC_API qc_status qc_doc_open_bytes(const uint8_t *data, size_t size, const char *password,
+                                   qc_doc **out);
+QC_API void qc_doc_free(qc_doc *doc);
+QC_API qc_status qc_doc_get_info(qc_doc *doc, qc_doc_info *out);
+QC_API const char *qc_doc_last_error(qc_doc *doc);
+
+/* Size as displayed (after /Rotate) and a rendering into 4-byte RGBA rows. */
+QC_API qc_status qc_page_size(qc_doc *doc, int page, double *width, double *height, int *rotation);
+QC_API qc_status qc_page_render(qc_doc *doc, int page, double scale, uint8_t *rgba, int width,
+                                int height, int stride);
+/* Converts user space to displayed points with a top-left origin, and back. */
+QC_API qc_status qc_page_to_view(qc_doc *doc, int page, double x, double y, double *vx, double *vy);
+QC_API qc_status qc_view_to_page(qc_doc *doc, int page, double vx, double vy, double *x, double *y);
+
+/* Lines of text on a page. */
+QC_API qc_status qc_page_open(qc_doc *doc, int page, qc_page **out);
+QC_API void qc_page_free(qc_page *page);
+QC_API qc_page_kind qc_page_get_kind(const qc_page *page);
+QC_API int qc_page_line_count(const qc_page *page);
+QC_API qc_status qc_page_get_line(const qc_page *page, int line, qc_line_info *out);
+/* Index of the line at a point in user space, or -1. */
+QC_API int qc_page_line_at(const qc_page *page, double x, double y);
+
+/*
+ * Fonts the caller can offer: installed, imported or downloaded with consent.
+ * TrueType or OpenType bytes, copied. Returns a font id, or -1 if unreadable.
+ */
+QC_API int qc_doc_add_font(qc_doc *doc, const uint8_t *data, size_t size, int face_index);
+
+/* Plans an edit without changing anything. options may be NULL. */
+QC_API qc_status qc_plan_edit(const qc_page *page, int line, const char *new_text,
+                              const qc_edit_options *options, qc_plan **out);
+QC_API void qc_plan_free(qc_plan *plan);
+QC_API qc_status qc_plan_get_info(const qc_plan *plan, qc_plan_info *out);
+QC_API qc_status qc_plan_get_letter(const qc_plan *plan, int index, qc_letter *out);
+QC_API qc_status qc_plan_get_candidate(const qc_plan *plan, int index, qc_candidate *out);
+
+/*
+ * Makes the edit, saves to memory, reads the saved file back and checks it.
+ * On any failure the document is left exactly as it was. The page and other
+ * plans made before a successful edit become stale. The strings in out belong
+ * to the plan. Returns out->status.
+ */
+QC_API qc_status qc_plan_apply(qc_plan *plan, uint32_t consent, qc_edit_result *out);
+
+QC_API qc_status qc_doc_undo(qc_doc *doc);
+QC_API qc_status qc_doc_redo(qc_doc *doc);
+
+/* The current, already checked file. data belongs to the document. */
+QC_API qc_status qc_doc_get_bytes(qc_doc *doc, const uint8_t **data, size_t *size);
+QC_API qc_status qc_doc_save_file(qc_doc *doc, const char *path);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

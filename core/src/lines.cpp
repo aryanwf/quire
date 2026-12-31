@@ -1,0 +1,405 @@
+#include "lines.h"
+
+#include <qpdf/QPDFPageDocumentHelper.hh>
+
+#include <cmath>
+#include <unordered_map>
+
+namespace qc {
+
+namespace {
+
+bool isSpacingAccent(const std::u32string &t) {
+  if (t.size() != 1) return false;
+  char32_t c = t[0];
+  return c == 0x60 || c == 0x5E || c == 0x7E || c == 0xA8 || c == 0xAF || c == 0xB4 || c == 0xB8 ||
+         (c >= 0x2C6 && c <= 0x2DD) || (c >= 0x300 && c <= 0x36F);
+}
+
+// PDFium's characters, found by the point where they are drawn.
+class CharIndex {
+ public:
+  explicit CharIndex(const std::vector<ViewChar> &chars) : chars_(chars) {
+    for (size_t i = 0; i < chars.size(); i++)
+      if (!chars[i].generated) cells_[key(cell(chars[i].origin.x), cell(chars[i].origin.y))].push_back(int(i));
+  }
+  std::vector<int> near(Point p, double tolerance) const {
+    std::vector<int> r;
+    for (int64_t x = cell(p.x - tolerance); x <= cell(p.x + tolerance); x++)
+      for (int64_t y = cell(p.y - tolerance); y <= cell(p.y + tolerance); y++) {
+        auto it = cells_.find(key(x, y));
+        if (it == cells_.end()) continue;
+        for (int i : it->second)
+          if (std::hypot(chars_[i].origin.x - p.x, chars_[i].origin.y - p.y) <= tolerance) r.push_back(i);
+      }
+    std::sort(r.begin(), r.end());
+    return r;
+  }
+
+ private:
+  static int64_t cell(double v) { return int64_t(std::floor(v / 2)); }
+  static int64_t key(int64_t x, int64_t y) { return x * 1000003 + y; }
+  const std::vector<ViewChar> &chars_;
+  std::unordered_map<int64_t, std::vector<int>> cells_;
+};
+
+struct Builder {
+  PageText &page;
+  const CharIndex &index;
+
+  double emOf(const Item &i) const {
+    const Matrix &m = page.content.glyphs[i.glyph].trm;
+    return std::hypot(m.c, m.d);
+  }
+
+  std::vector<Line> group() {
+    std::vector<Line> lines;
+    auto &glyphs = page.content.glyphs;
+    for (size_t gi = 0; gi < glyphs.size(); gi++) {
+      const Glyph &g = glyphs[gi];
+      double wide = std::hypot(g.trm.a, g.trm.b), size = std::hypot(g.trm.c, g.trm.d);
+      if (!(wide > 1e-6) || !(size > 1e-6) || !std::isfinite(wide + size + g.origin.x + g.origin.y)) continue;
+      double ux = g.trm.a / wide, uy = g.trm.b / wide;
+      Line *home = nullptr;
+      for (size_t k = lines.size(); k-- > 0 && !home;) {
+        Line &l = lines[k];
+        if (std::fabs(l.ux - ux) < 2e-3 && std::fabs(l.uy - uy) < 2e-3 &&
+            std::fabs(l.above(g.origin)) < 0.08 * std::min(size, l.size) &&
+            size < l.size * 1.6 && l.size < size * 1.6)
+          home = &l;
+      }
+      if (!home) {
+        lines.emplace_back();
+        home = &lines.back();
+        home->origin = g.origin;
+        home->ux = ux;
+        home->uy = uy;
+        home->size = size;
+      }
+      Item it;
+      it.glyph = int(gi);
+      it.text = g.text;
+      it.pos = home->along(g.origin);
+      it.end = home->along(g.end);
+      home->items.push_back(std::move(it));
+    }
+    return lines;
+  }
+
+  // Splits at column gaps, and drops white space at the outer ends.
+  std::vector<Line> split(Line &l) {
+    std::stable_sort(l.items.begin(), l.items.end(),
+                     [](const Item &a, const Item &b) { return a.pos < b.pos; });
+    std::vector<double> gaps;
+    double prev = NAN;
+    for (auto &i : l.items) {
+      if (i.isSpace()) continue;
+      if (!std::isnan(prev) && i.pos - prev > 0.15 * l.size) gaps.push_back(i.pos - prev);
+      prev = i.end;
+    }
+    double median = 0;
+    if (gaps.size() >= 3) {
+      std::nth_element(gaps.begin(), gaps.begin() + gaps.size() / 2, gaps.end());
+      median = gaps[gaps.size() / 2];
+    }
+    double limit = std::max(1.5 * l.size, std::min(2.2 * median, 4 * l.size));
+    std::vector<Line> out;
+    Line cur = l;
+    cur.items.clear();
+    auto flush = [&] {
+      while (!cur.items.empty() && cur.items.back().isSpace()) cur.items.pop_back();
+      if (!cur.items.empty()) out.push_back(cur);
+      cur.items.clear();
+    };
+    prev = NAN;
+    for (auto &i : l.items) {
+      if (i.isSpace()) {
+        if (!cur.items.empty()) cur.items.push_back(i);
+        continue;
+      }
+      if (!std::isnan(prev) && i.pos - prev > limit) flush();
+      cur.items.push_back(i);
+      prev = std::isnan(prev) ? i.end : std::max(prev, i.end);
+      if (cur.items.size() == 1) prev = i.end;
+    }
+    flush();
+    return out;
+  }
+
+  // Joins superscripts and subscripts to the line they sit in.
+  void attachScripts(std::vector<Line> &lines) {
+    for (auto &s : lines) {
+      if (s.items.empty()) continue;
+      Line *best = nullptr;
+      size_t at = 0;
+      for (auto &m : lines) {
+        if (&m == &s || m.items.empty() || s.size > 0.85 * m.size) continue;
+        if (std::fabs(m.ux - s.ux) > 2e-3 || std::fabs(m.uy - s.uy) > 2e-3) continue;
+        Point p = s.at(s.start(), 0);
+        double up = m.above(p), from = m.along(p), to = from + (s.end() - s.start());
+        if (up > 0.55 * m.size || up < -0.35 * m.size) continue;
+        if (from < m.start() || from > m.end() + 0.35 * m.size) continue;
+        size_t k = 0;
+        while (k < m.items.size() && m.items[k].pos < from) k++;
+        if (k == 0) continue;
+        if (from < m.items[k - 1].end - 0.15 * m.size) continue;
+        if (k < m.items.size() && to > m.items[k].pos + 0.1 * m.size) continue;
+        best = &m;
+        at = k;
+      }
+      if (!best) continue;
+      std::vector<Item> moved = s.items;
+      for (auto &i : moved) {
+        const Glyph &g = page.content.glyphs[i.glyph];
+        i.pos = best->along(g.origin);
+        i.end = best->along(g.end);
+      }
+      best->items.insert(best->items.begin() + at, moved.begin(), moved.end());
+      s.items.clear();
+    }
+  }
+
+  void crossCheck(Line &l) {
+    for (auto &i : l.items) {
+      if (i.isGap()) continue;
+      const Glyph &g = page.content.glyphs[i.glyph];
+      for (int c : index.near(g.origin, 0.02 + 0.03 * l.size)) {
+        i.seen += page.chars[c].text;
+        i.seenIndex = c;
+      }
+    }
+  }
+
+  bool viewHasSpace(const Item &a, const Item &b) const {
+    if (a.seenIndex < 0 || b.seenIndex <= a.seenIndex || b.seenIndex - a.seenIndex > 6) return false;
+    for (int k = a.seenIndex + 1; k < b.seenIndex; k++)
+      if (isSpace(page.chars[k].text[0])) return true;
+    return false;
+  }
+
+  void addGaps(Line &l) {
+    std::vector<double> rest;
+    for (size_t k = 1; k < l.items.size(); k++)
+      if (!l.items[k].isSpace() && !l.items[k - 1].isSpace())
+        rest.push_back((l.items[k].pos - l.items[k - 1].end) / l.size);
+    double usual = 0;
+    if (rest.size() >= 4) {
+      std::nth_element(rest.begin(), rest.begin() + rest.size() / 2, rest.end());
+      usual = std::max(0.0, rest[rest.size() / 2]);
+    }
+    std::vector<Item> out;
+    for (auto &i : l.items) {
+      if (!out.empty() && !i.isSpace() && !out.back().isSpace()) {
+        double r = (i.pos - out.back().end) / l.size - usual;
+        if (r > 0.28 || (r > 0.1 && viewHasSpace(out.back(), i))) {
+          Item g;
+          g.text = U" ";
+          g.pos = out.back().end;
+          g.end = i.pos;
+          out.push_back(g);
+        }
+      }
+      out.push_back(i);
+    }
+    l.items = std::move(out);
+  }
+
+  void refuse(Line &l, qc_reason r, std::string why) {
+    if (l.reason != QC_REASON_NONE) return;
+    l.reason = r;
+    l.detail = std::move(why);
+  }
+
+  void judge(Line &l) {
+    auto &glyphs = page.content.glyphs;
+    auto &ops = page.content.ops;
+    int letters = 0, unknown = 0, unseen = 0, differ = 0;
+    for (size_t k = 0; k < l.items.size(); k++) {
+      Item &i = l.items[k];
+      if (i.isGap()) continue;
+      const Glyph &g = glyphs[i.glyph];
+      const ShowOp &op = ops[g.op];
+      const PdfFont &f = *g.font;
+      if (f.kind == PdfFont::Type3)
+        refuse(l, QC_REASON_TYPE3_FONT, "This line uses a Type 3 font, whose letters are drawings.");
+      if (op.hidden) refuse(l, QC_REASON_HIDDEN_LAYER, "This line is on a layer that is switched off.");
+      if (op.renderMode == 3)
+        refuse(l, QC_REASON_INVISIBLE_TEXT, "This is hidden text, usually added to a scan by text recognition.");
+      if (op.renderMode > 3 || op.renderMode < 0)
+        refuse(l, QC_REASON_CLIPPING_TEXT, "This text is used as a clipping shape.");
+      if (f.vertical) refuse(l, QC_REASON_VERTICAL_TEXT, "Vertical text can't be edited yet.");
+      if (f.embedded() && !f.face) refuse(l, QC_REASON_FONT_UNREADABLE, f.problem);
+      if (!f.embedded() && f.kind == PdfFont::Cid)
+        refuse(l, QC_REASON_FONT_NOT_EMBEDDED, "Its font isn't in the file, so its letters can't be checked.");
+      if (!f.embedded() && !f.problem.empty() && f.kind == PdfFont::Simple)
+        refuse(l, QC_REASON_FONT_NOT_EMBEDDED, f.problem);
+      if (op.size == 0 || op.scale == 0)
+        refuse(l, QC_REASON_UNSUPPORTED_CONTENT, "Its text size is zero.");
+      for (char32_t c : i.text)
+        if (isComplexScript(c) && !isSpacingAccent(i.text))
+          refuse(l, QC_REASON_COMPLEX_SCRIPT,
+                 "Right-to-left, Indic and other scripts that need shaping can't be edited yet.");
+      for (char32_t c : i.seen)
+        if (isComplexScript(c) && !(c < 0x370) && !(c >= 0x200C && c <= 0x206F))
+          refuse(l, QC_REASON_COMPLEX_SCRIPT,
+                 "Right-to-left, Indic and other scripts that need shaping can't be edited yet.");
+      if (op.alternateText) i.locked = true;
+      if (i.isSpace()) continue;
+      letters++;
+      if (i.text.empty()) unknown++;
+      if (i.seen.empty()) {
+        unseen++;
+      } else if (!i.text.empty() && !sameLetter(i.seen, i.text)) {
+        differ++;
+      }
+      if (k > 0) {
+        size_t p = k - 1;
+        while (p > 0 && l.items[p].isSpace()) p--;
+        Item &q = l.items[p];
+        double overlap = std::min(q.end, i.end) - i.pos;
+        double narrow = std::min(q.end - q.pos, i.end - i.pos);
+        if (!q.isSpace() && narrow > 0.02 * l.size && overlap > 0.6 * narrow) {
+          if (isSpacingAccent(q.text) || isSpacingAccent(i.text)) {
+            q.locked = i.locked = true;
+          } else {
+            refuse(l, QC_REASON_DRAWN_TWICE, "Letters here are printed on top of each other.");
+          }
+        }
+      }
+    }
+    if (letters && unknown * 2 > letters)
+      refuse(l, QC_REASON_UNKNOWN_LETTERS, "The file doesn't say which letters these shapes stand for.");
+    if (unseen * 10 > letters || differ * 10 > letters)
+      refuse(l, QC_REASON_READERS_DISAGREE, "Two independent readers don't agree on what this line says.");
+  }
+
+  void describe(Line &l) {
+    auto &glyphs = page.content.glyphs;
+    const Glyph &first = glyphs[l.items.front().glyph];
+    // Re-base on the first letter, so distances start at 0.
+    double base = l.items.front().pos;
+    Point o = l.at(base, 0);
+    l.origin = o;
+    for (auto &i : l.items) i.pos -= base, i.end -= base;
+    l.font = first.font->name;
+    l.size = std::hypot(first.trm.c, first.trm.d);
+    double up = kAscent * l.size, down = kDescent * l.size;
+    if (first.trm.det() < 0) std::swap(up, down);
+    Point c[4] = {l.at(l.start(), -down), l.at(l.end(), -down), l.at(l.end(), up), l.at(l.start(), up)};
+    for (int k = 0; k < 4; k++) {
+      l.quad[k * 2] = c[k].x;
+      l.quad[k * 2 + 1] = c[k].y;
+      l.bounds.add(c[k]);
+    }
+    std::u32string text;
+    const Glyph *prev = nullptr;
+    uint32_t color = 0;
+    bool haveColor = false;
+    for (auto &i : l.items) {
+      if (i.text.empty()) {
+        text += U'\uFFFD';
+      } else {
+        text += i.isSpace() ? U" " : i.text;
+      }
+      if (i.isGap()) continue;
+      const Glyph &g = glyphs[i.glyph];
+      uint32_t here = i.seenIndex >= 0 && !i.isSpace() ? page.chars[i.seenIndex].color : color;
+      if (!haveColor && i.seenIndex >= 0 && !i.isSpace()) l.color = color = here, haveColor = true;
+      if (prev && !i.isSpace() &&
+          (prev->font != g.font || std::fabs(prev->trm.d - g.trm.d) + std::fabs(prev->trm.c - g.trm.c) > 0.01 * l.size ||
+           here != color)) {
+        l.runs++;
+      }
+      if (!i.isSpace()) prev = &g, color = here;
+    }
+    l.text = toUtf8(text);
+  }
+
+  // Text that PDFium sees but this engine couldn't decode.
+  void addUnread(std::vector<Line> &lines, const std::vector<bool> &used) {
+    Line cur;
+    std::u32string text;
+    Point last;
+    bool complex = false;
+    auto flush = [&] {
+      if (!text.empty()) {
+        cur.text = toUtf8(text);
+        cur.reason = complex ? QC_REASON_COMPLEX_SCRIPT : QC_REASON_UNSUPPORTED_ENCODING;
+        cur.detail = complex ? "Right-to-left, Indic and other scripts that need shaping can't be edited yet."
+                             : "This text uses a font encoding that isn't supported yet.";
+        cur.size = std::max(cur.size, 4.0);
+        cur.bounds = cur.bounds.grown(cur.size * 0.5);
+        double q[8] = {cur.bounds.x0, cur.bounds.y0, cur.bounds.x1, cur.bounds.y0,
+                       cur.bounds.x1, cur.bounds.y1, cur.bounds.x0, cur.bounds.y1};
+        std::copy(q, q + 8, cur.quad);
+        lines.push_back(cur);
+      }
+      cur = Line();
+      text.clear();
+      complex = false;
+    };
+    for (size_t i = 0; i < page.chars.size(); i++) {
+      const ViewChar &c = page.chars[i];
+      if (used[i] || c.generated || isSpace(c.text[0])) {
+        if (!text.empty() && (c.text[0] == '\r' || c.text[0] == '\n' || used[i])) {
+          flush();
+        } else if (!text.empty()) {
+          text += U' ';
+        }
+        continue;
+      }
+      if (text.empty()) cur.origin = c.origin, cur.color = c.color;
+      cur.bounds.add(c.origin);
+      for (char32_t u : c.text) complex |= isComplexScript(u);
+      text += c.text;
+      last = c.origin;
+    }
+    flush();
+  }
+};
+
+}  // namespace
+
+PageText readLines(QPDF &pdf, int pageIndex, FontCache &fonts, View &view) {
+  PageText page;
+  auto pages = QPDFPageDocumentHelper(pdf).getAllPages();
+  if (pageIndex < 0 || pageIndex >= int(pages.size())) return page;
+  page.content = readPage(pdf, pages[pageIndex], fonts);
+  page.chars = view.chars(pageIndex);
+  CharIndex index(page.chars);
+  Builder b{page, index};
+
+  std::vector<Line> parts;
+  for (auto &l : b.group())
+    for (auto &s : b.split(l)) parts.push_back(std::move(s));
+  b.attachScripts(parts);
+  std::vector<bool> used(page.chars.size(), false);
+  bool visible = false;
+  for (auto &l : parts) {
+    if (l.items.empty()) continue;
+    b.crossCheck(l);
+    b.addGaps(l);
+    b.judge(l);
+    b.describe(l);
+    for (auto &i : l.items) {
+      if (i.isGap()) continue;
+      for (int c : index.near(page.content.glyphs[i.glyph].origin, 0.02 + 0.03 * l.size)) used[c] = true;
+    }
+    visible |= l.reason != QC_REASON_INVISIBLE_TEXT && l.reason != QC_REASON_HIDDEN_LAYER;
+    page.lines.push_back(std::move(l));
+  }
+  size_t before = page.lines.size();
+  b.addUnread(page.lines, used);
+  visible |= page.lines.size() > before;
+  if (page.content.truncated)
+    for (auto &l : page.lines)
+      b.refuse(l, QC_REASON_UNSUPPORTED_CONTENT, "This page's content couldn't be read to the end.");
+  if (!visible) {
+    page.kind = page.content.imageCount ? QC_PAGE_SCAN
+                : page.content.pathCount ? QC_PAGE_ARTWORK
+                                         : QC_PAGE_EMPTY;
+  }
+  return page;
+}
+
+}  // namespace qc

@@ -1,0 +1,1013 @@
+#include "edit.h"
+
+#include <harfbuzz/hb.h>
+
+#include <cmath>
+#include <cstring>
+#include <qpdf/Buffer.hh>
+#include <qpdf/QPDFPageDocumentHelper.hh>
+#include <qpdf/QPDFWriter.hh>
+#include <set>
+#include <stdexcept>
+
+namespace qc {
+
+bool normalizeInput(const std::string &utf8, std::u32string &out, std::string &why) {
+  std::u32string raw;
+  out.clear();
+  if (!fromUtf8(utf8, raw)) {
+    why = "The new text isn't valid UTF-8.";
+    return false;
+  }
+  hb_unicode_funcs_t *uf = hb_unicode_funcs_get_default();
+  for (char32_t c : raw) {
+    if (c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029) {
+      why = "A line can't contain a line break.";
+      return false;
+    }
+    if (c == '\t' || c == 0xA0) c = ' ';
+    if (c < 0x20 || (c >= 0x7F && c < 0xA0)) {
+      why = "The new text contains a control character.";
+      return false;
+    }
+    hb_codepoint_t joined;
+    if (!out.empty() && hb_unicode_compose(uf, out.back(), c, &joined)) {
+      out.back() = joined;
+    } else {
+      out += c;
+    }
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  size_t lead = 0;
+  while (lead < out.size() && out[lead] == ' ') lead++;
+  out.erase(0, lead);
+  return true;
+}
+
+namespace {
+
+double medianOf(std::vector<double> v) {
+  std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+  return v[v.size() / 2];
+}
+
+class Planner {
+ public:
+  Planner(const PageText &page, const EditRequest &rq, const SuppliedFonts &fonts, View &view)
+      : page_(page), rq_(rq), fonts_(fonts), view_(view), line_(page.lines[rq.line]) {}
+
+  Plan run();
+
+ private:
+  const Glyph &glyph(int item) const { return page_.content.glyphs[line_.items[item].glyph]; }
+  const ShowOp &opOf(int glyphIndex) const { return page_.content.ops[page_.content.glyphs[glyphIndex].op]; }
+  double unit(int glyphIndex) const {  // user space length of one text space unit
+    const Matrix &b = opOf(glyphIndex).base;
+    return std::hypot(b.a, b.b);
+  }
+  double em(int glyphIndex) const {
+    const Matrix &m = page_.content.glyphs[glyphIndex].trm;
+    return std::hypot(m.a, m.b);
+  }
+
+  bool diff();
+  void chooseStyles();
+  bool resolve(NewLetter &n, PlanLetter &report);
+  bool resolveInFont(NewLetter &n, const PdfFont &f, std::string &why);
+  void learnSpacing();
+  void place();
+  double between(size_t a, size_t b) const;
+  double kerning(const Slot &a, const Slot &b) const;
+  qc_anchor pickAnchor() const;
+  void findConsequences();
+  void rankCandidates(const std::set<std::u32string> &missing);
+  bool isStandIn(const Face &f, int gid, char32_t letter) const;
+  const std::pair<bool, std::string> &sameFont(const PdfFont &f, size_t id);
+
+  const PageText &page_;
+  const EditRequest &rq_;
+  const SuppliedFonts &fonts_;
+  View &view_;
+  const Line &line_;
+  Plan plan_;
+
+  using Pair = std::tuple<const PdfFont *, uint32_t, uint32_t>;
+  std::map<Pair, std::vector<double>> pairs_;
+  std::map<const PdfFont *, int> kernedPairs_;
+  std::map<std::pair<const PdfFont *, uint32_t>, int> usedOnPage_, usedOnLine_;
+  std::map<std::pair<const PdfFont *, size_t>, std::pair<bool, std::string>> same_;
+  double tracking_ = 0;     // usual gap between letters of this line, in em
+  double spaceWidth_ = -1;  // usual word gap, in em; -1 when unknown
+};
+
+// Decides which letters stay. Letters keep their original bytes and font
+// whenever they are common to both texts.
+bool Planner::diff() {
+  struct OldChar {
+    char32_t c;
+    int item;
+  };
+  std::vector<OldChar> a;
+  for (size_t i = 0; i < line_.items.size(); i++) {
+    const Item &it = line_.items[i];
+    if (it.text.empty()) {
+      a.push_back({U'\uFFFD', int(i)});
+    } else if (it.isSpace()) {
+      a.push_back({U' ', int(i)});
+    } else {
+      for (char32_t c : it.text) a.push_back({c, int(i)});
+    }
+  }
+  const std::u32string &b = rq_.text;
+  std::vector<int> match(a.size(), -1);
+  size_t head = 0, tail = 0;
+  while (head < a.size() && head < b.size() && a[head].c == b[head]) match[head] = int(head), head++;
+  while (tail < a.size() - head && tail < b.size() - head && a[a.size() - 1 - tail].c == b[b.size() - 1 - tail]) {
+    match[a.size() - 1 - tail] = int(b.size() - 1 - tail);
+    tail++;
+  }
+  const size_t n = a.size() - head - tail, m = b.size() - head - tail;
+  if (n && m && n * m < 4000000) {
+    std::vector<std::vector<int>> t(n + 1, std::vector<int>(m + 1, 0));
+    for (size_t i = n; i-- > 0;)
+      for (size_t j = m; j-- > 0;)
+        t[i][j] = a[head + i].c == b[head + j] ? t[i + 1][j + 1] + 1 : std::max(t[i + 1][j], t[i][j + 1]);
+    for (size_t i = 0, j = 0; i < n && j < m;) {
+      if (a[head + i].c == b[head + j]) {
+        match[head + i++] = int(head + j++);
+      } else if (t[i + 1][j] >= t[i][j + 1]) {
+        i++;
+      } else {
+        j++;
+      }
+    }
+  }
+  // A ligature stays only if all of its letters do, side by side.
+  std::vector<int> keptAt(b.size(), -1);
+  plan_.deleted.assign(line_.items.size(), true);
+  for (size_t i = 0; i < a.size();) {
+    size_t j = i;
+    bool whole = true;
+    while (j < a.size() && a[j].item == a[i].item) {
+      whole &= match[j] >= 0 && match[j] == match[i] + int(j - i);
+      j++;
+    }
+    if (whole) {
+      plan_.deleted[a[i].item] = false;
+      for (size_t k = i; k < j; k++) keptAt[match[k]] = a[i].item;
+    }
+    i = j;
+  }
+  for (size_t k = 0; k < b.size(); k++) {
+    Slot s;
+    if (keptAt[k] >= 0) {
+      if (!plan_.slots.empty() && plan_.slots.back().kept == keptAt[k]) continue;
+      s.kept = keptAt[k];
+    } else {
+      s.fresh.text = std::u32string(1, b[k]);
+      plan_.changes = true;
+    }
+    plan_.slots.push_back(s);
+  }
+  for (bool d : plan_.deleted) plan_.changes |= d;
+
+  for (size_t i = 0; i < line_.items.size(); i++)
+    if (plan_.deleted[i] && line_.items[i].locked) {
+      plan_.message = "These letters carry a hidden description or a separate accent, so they can't be changed safely.";
+      return false;
+    }
+  for (size_t k = 1; k + 1 < plan_.slots.size(); k++)
+    if (plan_.slots[k].kept < 0 && plan_.slots[k - 1].kept >= 0 && plan_.slots[k + 1].kept >= 0 &&
+        line_.items[plan_.slots[k - 1].kept].locked && line_.items[plan_.slots[k + 1].kept].locked) {
+      plan_.message = "These letters carry a hidden description or a separate accent, so they can't be changed safely.";
+      return false;
+    }
+  return true;
+}
+
+// Each new letter takes its font, size and colour from the letter it replaces,
+// or from its neighbour.
+void Planner::chooseStyles() {
+  auto &slots = plan_.slots;
+  auto usable = [&](int item) { return item >= 0 && !line_.items[item].isGap() && !line_.items[item].isSpace(); };
+  auto isScript = [&](int item) {
+    const Matrix &m = glyph(item).trm;
+    return std::hypot(m.c, m.d) < 0.85 * line_.size;
+  };
+  int previous = -1;  // item before this run
+  for (size_t k = 0; k < slots.size();) {
+    if (slots[k].kept >= 0) {
+      previous = slots[k++].kept;
+      continue;
+    }
+    size_t end = k;
+    while (end < slots.size() && slots[end].kept < 0) end++;
+    int next = end < slots.size() ? slots[end].kept : int(line_.items.size());
+    std::vector<int> replaced;
+    for (int i = previous + 1; i < next; i++)
+      if (usable(i)) replaced.push_back(i);
+    int left = previous, right = next;
+    while (left >= 0 && !usable(left)) left--;
+    while (right < int(line_.items.size()) && !usable(right)) right++;
+    if (right >= int(line_.items.size())) right = -1;
+    for (size_t s = k; s < end; s++) {
+      NewLetter &n = slots[s].fresh;
+      int from;
+      if (!replaced.empty()) {
+        from = replaced[std::min(s - k, replaced.size() - 1)];
+        n.before = false;
+      } else {
+        bool atWordStart = left < 0 || (left != previous && right >= 0 && slots[end - 1].fresh.text != U" ");
+        from = atWordStart && right >= 0 ? right : left;
+        if (from == left && left >= 0 && isScript(left) && slots[k].fresh.text == U" ")
+          for (int i = left; i >= 0; i--)
+            if (usable(i) && !isScript(i)) {
+              from = i;
+              break;
+            }
+        n.before = from == right && from != left;
+      }
+      if (from < 0) from = 0;
+      n.style = line_.items[from].glyph;
+    }
+    k = end;
+  }
+}
+
+void Planner::learnSpacing() {
+  std::vector<double> usual, spaces, pageSpaces;
+  for (auto &l : page_.lines) {
+    const bool mine = &l == &line_;
+    for (size_t k = 0; k < l.items.size(); k++) {
+      const Item &i = l.items[k];
+      if (i.isGap()) continue;
+      const Glyph &g = page_.content.glyphs[i.glyph];
+      usedOnPage_[{g.font, g.code.value}]++;
+      if (mine) usedOnLine_[{g.font, g.code.value}]++;
+      if (k == 0) continue;
+      const Item &q = l.items[k - 1];
+      const double e = em(i.glyph);
+      if (!i.isSpace() && !q.isSpace()) {
+        const Glyph &h = page_.content.glyphs[q.glyph];
+        double r = (i.pos - q.end) / e;
+        if (h.font == g.font && std::fabs(r) < 0.25 && std::fabs(em(q.glyph) - e) < 0.01 * e) {
+          pairs_[{g.font, h.code.value, g.code.value}].push_back(r);
+          if (mine) usual.push_back(r);
+        }
+      }
+      if (!i.isSpace() && q.isSpace() && k >= 2 && !l.items[k - 2].isSpace()) {
+        double w = (i.pos - l.items[k - 2].end) / e;
+        if (w > 0.05 && w < 1.5) (mine ? spaces : pageSpaces).push_back(w);
+      }
+    }
+  }
+  if (usual.size() >= 3) tracking_ = medianOf(usual);
+  if (std::fabs(tracking_) < 0.004) tracking_ = 0;
+  for (auto &p : pairs_)
+    if (std::fabs(medianOf(p.second) - tracking_) > 0.004) kernedPairs_[std::get<0>(p.first)]++;
+  if (!spaces.empty()) {
+    spaceWidth_ = medianOf(spaces);
+  } else if (!pageSpaces.empty()) {
+    spaceWidth_ = medianOf(pageSpaces);
+  }
+}
+
+// Some subsetters point every removed letter at one placeholder shape.
+bool Planner::isStandIn(const Face &f, int gid, char32_t letter) const {
+  Rect box = glyphBox(f, gid);
+  Gray mine = drawGlyph(f, gid, {40, 0, 0, -40, 20, 50}, 80, 80);
+  int same = 0;
+  for (char32_t c : std::u32string(U"QXZWGqxkvw@&89")) {
+    if (c == letter) continue;
+    int g = f.gidForUnicode(c);
+    if (g <= 0) continue;
+    if (g == gid) return true;
+    Rect o = glyphBox(f, g);
+    if (std::fabs(o.x0 - box.x0) + std::fabs(o.x1 - box.x1) + std::fabs(o.y0 - box.y0) + std::fabs(o.y1 - box.y1) > 1e-6)
+      continue;
+    same += drawGlyph(f, g, {40, 0, 0, -40, 20, 50}, 80, 80).px == mine.px;
+  }
+  return same > 0;
+}
+
+bool Planner::resolveInFont(NewLetter &n, const PdfFont &f, std::string &why) {
+  const std::string shown = "\u201C" + toUtf8(n.text) + "\u201D";
+  why = shown + " isn't in this font";
+  if (f.face && !mayEmbed(f.face->fsType(), why)) {
+    plan_.flags |= QC_FLAG_FONT_RESTRICTED;
+    why = "The font in the file can't be reused: " + why + ".";
+    return false;
+  }
+  auto suspicious = [&](int gid) {
+    char32_t other = 0;
+    if (n.text.size() != 1 || !looksLikeAnotherLetter(*f.face, gid, n.text[0], fonts_, other)) return false;
+    why = "The file calls a shape " + shown + ", but it looks like \u201C" + toUtf8(other) + "\u201D";
+    return true;
+  };
+
+  const Code *best = nullptr;
+  long bestRank = -1;
+  int aliasGid = -1;
+  double aliasWidth = 0;
+  bool contested = false;
+  const std::vector<Code> codes = f.codesFor(n.text);
+  for (const Code &c : codes) {
+    const CodeInfo &i = f.info(c.value);
+    if (i.conflict) {
+      contested = true;
+      continue;
+    }
+    const int onLine = usedOnLine_.count({&f, c.value}) ? usedOnLine_[{&f, c.value}] : 0;
+    const int onPage = usedOnPage_.count({&f, c.value}) ? usedOnPage_[{&f, c.value}] : 0;
+    bool widthOk;
+    if (f.embedded()) {
+      if (!f.face || f.face->glyphState(i.gid) != Face::Good) continue;
+      double own = f.face->advance(i.gid);
+      widthOk = i.explicitWidth && i.width > 0 && (onPage || std::fabs(own - i.width) < 60);
+      if (!i.readable || !widthOk) {
+        if (own > 0) aliasGid = i.gid, aliasWidth = own;
+        continue;
+      }
+    } else {
+      // The viewer supplies the shapes; only letters every viewer must have count.
+      if (i.name.empty() || !(i.explicitWidth && i.width > 0) || !(onPage || f.standard14)) continue;
+    }
+    long rank = onLine * 1000000L + onPage * 100L + (i.corroborated ? 1 : 0);
+    if (rank > bestRank) bestRank = rank, best = &c;
+  }
+  if (best) {
+    const CodeInfo &i = f.info(best->value);
+    if (f.embedded() && !i.corroborated && suspicious(i.gid)) return false;
+    n.source = NewLetter::Encoded;
+    n.code = *best;
+    n.gid = i.gid;
+    n.face = f.face.get();
+    n.width = i.width;
+    return true;
+  }
+  if (!f.face || f.program == PdfFont::OpenType) return false;
+  if (aliasGid < 0 && n.text.size() == 1) {
+    int g = f.programGid(n.text[0]);
+    if (g > 0 && f.face->glyphState(g) == Face::Good && !isStandIn(*f.face, g, n.text[0])) aliasGid = g;
+    if (g > 0 && f.face->glyphState(g) == Face::Broken)
+      why = "Only parts of " + shown + " are left in this font";
+    for (auto &d : f.drawableLetters())
+      if (aliasGid > 0 && f.info(d.second.value).gid == aliasGid && !sameLetter(std::u32string(1, d.first), n.text))
+        aliasGid = -1, contested = true;
+    if (aliasGid > 0) aliasWidth = f.face->advance(aliasGid);
+  }
+  if (aliasGid > 0 && aliasWidth > 0 && !suspicious(aliasGid)) {
+    n.source = NewLetter::Alias;
+    n.gid = aliasGid;
+    n.face = f.face.get();
+    n.width = aliasWidth;
+    return true;
+  }
+  if (contested) why = "The file contradicts itself about which shape is " + shown;
+  return false;
+}
+
+const std::pair<bool, std::string> &Planner::sameFont(const PdfFont &f, size_t id) {
+  auto it = same_.find({&f, id});
+  if (it == same_.end()) {
+    std::string why;
+    bool ok = isSameFont(f, *fonts_[id], compareFonts(f, *fonts_[id]), why);
+    it = same_.emplace(std::make_pair(&f, id), std::make_pair(ok, why)).first;
+  }
+  return it->second;
+}
+
+bool Planner::resolve(NewLetter &n, PlanLetter &report) {
+  const ShowOp &op = opOf(n.style);
+  const PdfFont &f = *op.font;
+  report.text = n.text;
+  report.font = f.name;
+  if (n.isSpace()) {
+    report.step = QC_STEP_ORIGINAL;
+    for (const Code &c : f.codesFor(U" ")) {
+      const CodeInfo &i = f.info(c.value);
+      if (i.conflict || !i.readable || !i.explicitWidth || i.width <= 0) continue;
+      if (f.embedded() && (!f.face || f.face->glyphState(i.gid) != Face::Blank)) continue;
+      n.source = NewLetter::Encoded;
+      n.code = c;
+      n.width = i.width;
+      return true;
+    }
+    n.source = NewLetter::Gap;
+    report.detail = "word gap, as the rest of the file does it";
+    return true;
+  }
+  char32_t c = n.text[0];
+  if (c == U'\uFFFD' || isComplexScript(c)) {
+    report.step = QC_STEP_REFUSED;
+    report.detail = c == U'\uFFFD' ? "The new text contains an unknown letter."
+                                   : "This script needs shaping, which isn't supported yet.";
+    return false;
+  }
+  std::string why;
+  if (resolveInFont(n, f, why)) {
+    report.step = QC_STEP_ORIGINAL;
+    if (!f.embedded()) {
+      plan_.flags |= QC_FLAG_NOT_EMBEDDED;
+      report.detail = "the font isn't in the file; each viewer supplies it";
+    } else if (n.source == NewLetter::Alias) {
+      report.detail = "in the embedded font, though the file didn't use it before";
+    }
+    return true;
+  }
+  auto fits = [&](size_t id) {
+    int g = fonts_[id]->gidForUnicode(c);
+    return g > 0 && fonts_[id]->glyphState(g) == Face::Good && fonts_[id]->advance(g) > 0;
+  };
+  auto use = [&](size_t id) {
+    n.source = NewLetter::Supplied;
+    n.face = fonts_[id].get();
+    n.gid = fonts_[id]->gidForUnicode(c);
+    n.width = fonts_[id]->advance(n.gid);
+    report.font = fonts_[id]->displayName();
+    plan_.flags |= QC_FLAG_FONT_CHANGED;
+  };
+  if (f.face)
+    for (size_t id = 0; id < fonts_.size(); id++) {
+      if (!fits(id) || !sameFont(f, id).first) continue;
+      std::string licence;
+      if (!mayEmbed(fonts_[id]->fsType(), licence)) {
+        why += "; the full font can't be used because " + licence;
+        continue;
+      }
+      use(id);
+      report.step = QC_STEP_COMPLETED;
+      report.detail = sameFont(f, id).second;
+      return true;
+    }
+  if (rq_.matchFont >= 0 && size_t(rq_.matchFont) < fonts_.size()) {
+    std::string licence;
+    if (!fits(rq_.matchFont)) {
+      why += "; the chosen font doesn't have it either";
+    } else if (!mayEmbed(fonts_[rq_.matchFont]->fsType(), licence)) {
+      why += "; the chosen font can't be used because " + licence;
+    } else {
+      use(rq_.matchFont);
+      report.step = QC_STEP_MATCHED;
+      report.detail = "a different font, chosen for this letter";
+      return true;
+    }
+  }
+  if (why.back() != '.') why += ".";
+  report.step = QC_STEP_REFUSED;
+  report.detail = why;
+  return false;
+}
+
+double Planner::kerning(const Slot &a, const Slot &b) const {
+  auto fontOf = [&](const Slot &s) {
+    return s.kept >= 0 ? glyph(s.kept).font : opOf(s.fresh.style).font;
+  };
+  auto codeOf = [&](const Slot &s, uint32_t &c) {
+    if (s.kept >= 0) c = glyph(s.kept).code.value;
+    else if (s.fresh.source == NewLetter::Encoded) c = s.fresh.code.value;
+    else return false;
+    return true;
+  };
+  auto textOf = [&](const Slot &s) { return s.kept >= 0 ? line_.items[s.kept].text : s.fresh.text; };
+  const PdfFont *f = fontOf(a);
+  if (f != fontOf(b)) return tracking_;
+  uint32_t ca, cb;
+  if (codeOf(a, ca) && codeOf(b, cb)) {
+    auto it = pairs_.find({f, ca, cb});
+    if (it != pairs_.end()) return medianOf(it->second);
+  }
+  // Kern unseen pairs only where the document kerns at all.
+  auto k = kernedPairs_.find(f);
+  if (k == kernedPairs_.end() || k->second < 3) return tracking_;
+  const Face *face = f->face.get();
+  if (a.kept < 0 && a.fresh.source == NewLetter::Supplied) face = a.fresh.face;
+  if (b.kept < 0 && b.fresh.source == NewLetter::Supplied) face = b.fresh.face;
+  std::u32string ta = textOf(a), tb = textOf(b);
+  if (!face || !FT_IS_SFNT(face->ft()) || ta.size() != 1 || tb.size() != 1) return tracking_;
+  int ga = face->gidForUnicode(ta[0]), gb = face->gidForUnicode(tb[0]);
+  if (ga <= 0 || gb <= 0) return tracking_;
+  double v = fontKerning(*face, ga, gb) / 1000;
+  return tracking_ + (std::fabs(v) < 0.2 ? v : 0);
+}
+
+// Distance between two neighbours of the new line, in user space.
+double Planner::between(size_t ia, size_t ib) const {
+  const Slot &a = plan_.slots[ia], &b = plan_.slots[ib];
+  auto &items = line_.items;
+  if (a.kept >= 0 && b.kept == a.kept + 1) return items[b.kept].pos - items[a.kept].end;
+  auto space = [&](const Slot &s) { return s.kept >= 0 ? items[s.kept].isSpace() : s.fresh.isSpace(); };
+  if (space(a)) {
+    if (a.kept >= 0 && a.kept + 1 < int(items.size())) return items[a.kept + 1].pos - items[a.kept].end;
+    return 0;
+  }
+  if (space(b)) {
+    if (b.kept > 0) return items[b.kept].pos - items[b.kept - 1].end;
+    return 0;
+  }
+  int g = a.kept >= 0 ? items[a.kept].glyph : a.fresh.style;
+  return kerning(a, b) * em(g);
+}
+
+void Planner::place() {
+  auto &slots = plan_.slots;
+  double pen = 0;
+  for (size_t k = 0; k < slots.size(); k++) {
+    Slot &s = slots[k];
+    double width;
+    if (s.kept >= 0) {
+      width = line_.items[s.kept].end - line_.items[s.kept].pos;
+    } else {
+      const ShowOp &op = opOf(s.fresh.style);
+      const double e = em(s.fresh.style);
+      double natural = (s.fresh.width / 1000 * op.size + op.charSpace) * op.scale * unit(s.fresh.style);
+      if (s.fresh.isSpace()) {
+        width = spaceWidth_ > 0 ? spaceWidth_ * e : s.fresh.source == NewLetter::Encoded ? natural : 0.25 * e;
+      } else {
+        width = natural;
+      }
+      s.fresh.advance = width;
+    }
+    if (k > 0) pen += between(k - 1, k);
+    if (k == 0 && s.kept >= 0 && s.kept == 0) pen = line_.items[0].pos;
+    s.pos = pen;
+    s.end = pen += width;
+    if (s.kept >= 0 && std::fabs(s.pos - line_.items[s.kept].pos) < 1e-5 * line_.size) {
+      s.pos = line_.items[s.kept].pos;
+      s.end = pen = line_.items[s.kept].end;
+    }
+  }
+  plan_.widthChange = slots.back().end - line_.end();
+  plan_.anchor = rq_.anchor == QC_ANCHOR_AUTO ? pickAnchor() : rq_.anchor;
+  double move = plan_.anchor == QC_ANCHOR_RIGHT    ? -plan_.widthChange
+                : plan_.anchor == QC_ANCHOR_CENTER ? -plan_.widthChange / 2
+                                                   : 0;
+  if (std::fabs(move) < 1e-5 * line_.size) move = 0;
+  for (auto &s : slots) s.pos += move, s.end += move;
+}
+
+struct Neighbour {
+  double start, end, up;
+};
+
+std::vector<Neighbour> neighbours(const PageText &page, const Line &line) {
+  std::vector<Neighbour> out;
+  for (auto &l : page.lines) {
+    if (&l == &line || l.items.empty()) continue;
+    if (std::fabs(l.ux - line.ux) > 2e-3 || std::fabs(l.uy - line.uy) > 2e-3) continue;
+    if (std::fabs(l.size - line.size) > 0.25 * line.size) continue;
+    double up = line.above(l.origin), start = line.along(l.origin), end = start + l.end();
+    if (std::fabs(up) < 0.5 * line.size || std::fabs(up) > 3.2 * line.size) continue;
+    if (start < line.end() && end > 0) out.push_back({start, end, up});
+  }
+  return out;
+}
+
+qc_anchor Planner::pickAnchor() const {
+  int left = 0, right = 0, center = 0;
+  const double tol = 0.08 * line_.size + 0.2, mid = line_.end() / 2;
+  for (auto &n : neighbours(page_, line_)) {
+    left += std::fabs(n.start) < tol;
+    right += std::fabs(n.end - line_.end()) < tol;
+    center += std::fabs((n.start + n.end) / 2 - mid) < tol;
+  }
+  if (left) return QC_ANCHOR_LEFT;
+  if (right) return QC_ANCHOR_RIGHT;
+  if (center) return QC_ANCHOR_CENTER;
+  return QC_ANCHOR_LEFT;
+}
+
+void Planner::findConsequences() {
+  const double from = plan_.slots.front().pos, to = plan_.slots.back().end;
+  const double up = kAscent * line_.size, down = kDescent * line_.size;
+  for (double a : {from, to})
+    for (double v : {-down, up}) plan_.newBounds.add(line_.at(a, v));
+
+  Rect tight;
+  for (double a : {from, to})
+    for (double v : {-0.2 * line_.size, 0.7 * line_.size}) tight.add(line_.at(a, v));
+  const Rect &crop = page_.content.crop;
+  if (tight.x0 < crop.x0 - 0.01 || tight.y0 < crop.y0 - 0.01 || tight.x1 > crop.x1 + 0.01 || tight.y1 > crop.y1 + 0.01) {
+    Rect old;
+    for (double a : {line_.start(), line_.end()}) old.add(line_.at(a, 0));
+    if (from < line_.start() - 0.01 || to > line_.end() + 0.01) plan_.flags |= QC_FLAG_OFF_PAGE;
+  }
+
+  // Ground covered now that wasn't before.
+  std::vector<std::pair<double, double>> grown;
+  const double slack = 0.02 * line_.size;
+  if (from < line_.start() - slack) grown.push_back({from, line_.start()});
+  if (to > line_.end() + slack) grown.push_back({line_.end(), to});
+  auto spanOf = [&](const Rect &r, double &a0, double &a1, double &u0, double &u1) {
+    a0 = u0 = 1e30;
+    a1 = u1 = -1e30;
+    for (double x : {r.x0, r.x1})
+      for (double y : {r.y0, r.y1}) {
+        a0 = std::min(a0, line_.along({x, y})), a1 = std::max(a1, line_.along({x, y}));
+        u0 = std::min(u0, line_.above({x, y})), u1 = std::max(u1, line_.above({x, y}));
+      }
+  };
+  const double low = -0.18 * line_.size, high = 0.68 * line_.size;
+  auto hits = [&](double a0, double a1, double u0, double u1) {
+    for (auto &g : grown)
+      if (a0 < g.second && a1 > g.first && u0 < high && u1 > low) return true;
+    return false;
+  };
+  for (auto &l : page_.lines) {
+    if (&l == &line_ || l.reason == QC_REASON_HIDDEN_LAYER) continue;
+    double a0 = 1e30, a1 = -1e30, u0 = 1e30, u1 = -1e30;
+    if (l.items.empty()) {
+      spanOf(l.bounds, a0, a1, u0, u1);
+    } else {
+      for (double a : {l.start(), l.end()})
+        for (double v : {-0.18 * l.size, 0.68 * l.size}) {
+          Point p = l.at(a, v);
+          a0 = std::min(a0, line_.along(p)), a1 = std::max(a1, line_.along(p));
+          u0 = std::min(u0, line_.above(p)), u1 = std::max(u1, line_.above(p));
+        }
+    }
+    if (hits(a0, a1, u0, u1)) plan_.flags |= QC_FLAG_COLLISION;
+  }
+  const bool moves = std::fabs(plan_.widthChange) > slack;
+  const double len = line_.end();
+  for (auto &o : view_.objects(rq_.page)) {
+    double a0, a1, u0, u1;
+    spanOf(o.box, a0, a1, u0, u1);
+    const bool around = a0 <= slack && a1 >= len - slack && u0 <= low + slack && u1 >= high - slack;
+    if (around) {
+      if (!grown.empty() && (from < a0 - slack || to > a1 + slack)) plan_.flags |= QC_FLAG_COLLISION;
+    } else if (hits(a0, a1, u0, u1)) {
+      plan_.flags |= QC_FLAG_COLLISION;
+    }
+    if (moves && u1 - u0 < 0.12 * line_.size && u0 > -0.35 * line_.size && u1 < 0.5 * line_.size &&
+        a0 > -0.1 * len - line_.size && a1 < 1.1 * len + line_.size && a1 - a0 > 0.5 * line_.size && a1 > 0 && a0 < len)
+      plan_.flags |= QC_FLAG_DECORATION;
+  }
+
+  auto near = neighbours(page_, line_);
+  if (near.size() >= 2) {
+    double right = line_.end(), left = line_.start();
+    for (auto &n : near) right = std::max(right, n.end), left = std::min(left, n.start);
+    if (to > right + 0.2 * line_.size || from < left - 0.2 * line_.size) plan_.flags |= QC_FLAG_PAST_COLUMN;
+  }
+  for (size_t i = 0; i < line_.items.size(); i++)
+    if (!line_.items[i].isGap() && opOf(line_.items[i].glyph).tagged) plan_.flags |= QC_FLAG_TAGGED;
+}
+
+void Planner::rankCandidates(const std::set<std::u32string> &missing) {
+  const PdfFont *f = nullptr;
+  for (auto &s : plan_.slots)
+    if (s.kept < 0 && missing.count(s.fresh.text)) {
+      f = opOf(s.fresh.style).font;
+      break;
+    }
+  if (!f) return;
+  for (size_t id = 0; id < fonts_.size(); id++) {
+    const Face &face = *fonts_[id];
+    Candidate c;
+    c.id = int(id);
+    c.name = face.displayName();
+    c.coversAll = true;
+    int covered = 0;
+    for (auto &m : missing) {
+      int g = m.size() == 1 ? face.gidForUnicode(m[0]) : -1;
+      bool has = g > 0 && face.glyphState(g) == Face::Good;
+      c.coversAll &= has;
+      covered += has;
+    }
+    if (!covered) continue;
+    c.allowed = mayEmbed(face.fsType(), c.detail);
+    if (f->face) {
+      c.match = compareFonts(*f, face);
+      if (!sameFont(*f, id).first && c.detail.empty()) c.detail = sameFont(*f, id).second;
+    }
+    plan_.candidates.push_back(std::move(c));
+  }
+  std::stable_sort(plan_.candidates.begin(), plan_.candidates.end(), [](const Candidate &a, const Candidate &b) {
+    if (a.allowed != b.allowed) return a.allowed;
+    if (a.coversAll != b.coversAll) return a.coversAll;
+    return a.match.score() < b.match.score();
+  });
+}
+
+Plan Planner::run() {
+  if (line_.reason != QC_REASON_NONE) {
+    plan_.message = line_.detail;
+    return plan_;
+  }
+  if (rq_.text.empty()) {
+    plan_.message = "The new text is empty. Removing a whole line isn't a line edit.";
+    return plan_;
+  }
+  if (!diff()) return plan_;
+  chooseStyles();
+  learnSpacing();
+
+  std::set<std::u32string> missing;
+  std::string firstWhy;
+  for (auto &s : plan_.slots) {
+    PlanLetter l;
+    if (s.kept >= 0) {
+      const Item &i = line_.items[s.kept];
+      l.text = i.text.empty() ? U"\uFFFD" : i.isSpace() ? U" " : i.text;
+      l.font = i.isGap() ? line_.font : glyph(s.kept).font->name;
+    } else if (!resolve(s.fresh, l)) {
+      missing.insert(s.fresh.text);
+      if (firstWhy.empty()) firstWhy = l.detail;
+    }
+    plan_.letters.push_back(std::move(l));
+  }
+  if (!missing.empty()) {
+    rankCandidates(missing);
+    plan_.message = firstWhy;
+    return plan_;
+  }
+  for (auto &s : plan_.slots)
+    if (s.kept < 0 && (s.fresh.source == NewLetter::Alias || s.fresh.source == NewLetter::Supplied) &&
+        opOf(s.fresh.style).fontResource.empty()) {
+      plan_.message = "The font here is set in an unusual way, so it can't be switched safely.";
+      return plan_;
+    }
+  if (plan_.slots.front().kept < 0 && plan_.slots.front().fresh.isSpace()) return plan_;
+  place();
+  findConsequences();
+  plan_.possible = true;
+  plan_.message = plan_.changes ? "Ready." : "Nothing changed.";
+  return plan_;
+}
+
+}  // namespace
+
+Plan planEdit(const PageText &page, const EditRequest &rq, const SuppliedFonts &fonts, View &view) {
+  return Planner(page, rq, fonts, view).run();
+}
+
+// ---- Writing ---------------------------------------------------------------
+
+namespace {
+
+std::string escapeName(const std::string &n) {
+  std::string o = "/";
+  for (size_t i = 1; i < n.size(); i++) {
+    unsigned char c = n[i];
+    if (c <= 32 || c >= 127 || strchr("()<>[]{}/%#", c)) {
+      char b[4];
+      snprintf(b, sizeof b, "#%02X", c);
+      o += b;
+    } else {
+      o += char(c);
+    }
+  }
+  return o;
+}
+
+std::string hexString(const std::string &s) {
+  static const char *d = "0123456789ABCDEF";
+  std::string o = "<";
+  for (unsigned char c : s) o += d[c >> 4], o += d[c & 15];
+  return o + ">";
+}
+
+struct Splice {
+  size_t begin, end;
+  std::string text;
+};
+
+std::string splice(const std::string &data, size_t from, size_t to, std::vector<Splice> &edits) {
+  std::sort(edits.begin(), edits.end(), [](const Splice &a, const Splice &b) { return a.begin < b.begin; });
+  std::string out;
+  size_t at = from;
+  for (auto &e : edits) {
+    if (e.begin < from || e.end > to) continue;
+    if (e.begin < at) throw std::runtime_error("overlapping changes");
+    out.append(data, at, e.begin - at);
+    out += e.text;
+    at = e.end;
+  }
+  out.append(data, at, to - at);
+  return out;
+}
+
+struct ContextEdit {
+  std::vector<Splice> splices;
+  std::map<std::string, QPDFObjectHandle> fonts, forms;
+};
+
+std::string freeName(QPDFObjectHandle resources, const char *kind, const std::string &stem,
+                     const std::map<std::string, QPDFObjectHandle> &taken) {
+  auto d = resources.isDictionary() ? resources.getKey(kind) : QPDFObjectHandle::newNull();
+  for (int i = 1;; i++) {
+    std::string n = "/" + stem + std::to_string(i);
+    if (!taken.count(n) && !(d.isDictionary() && d.hasKey(n))) return n;
+  }
+}
+
+QPDFObjectHandle extendResources(QPDFObjectHandle resources, const ContextEdit &e) {
+  auto r = resources.isDictionary() ? resources.shallowCopy() : QPDFObjectHandle::newDictionary();
+  auto add = [&](const char *kind, const std::map<std::string, QPDFObjectHandle> &m) {
+    if (m.empty()) return;
+    auto d = r.getKey(kind).isDictionary() ? r.getKey(kind).shallowCopy() : QPDFObjectHandle::newDictionary();
+    for (auto &x : m) d.replaceKey(x.first, x.second);
+    r.replaceKey(kind, d);
+  };
+  add("/Font", e.fonts);
+  add("/XObject", e.forms);
+  return r;
+}
+
+}  // namespace
+
+void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Plan &plan, bool omitNew) {
+  const PageContent &pc = page.content;
+  const Line &line = page.lines[rq.line];
+
+  // Fonts first: one new dictionary per source.
+  struct Bundle {
+    std::vector<NewGlyph> glyphs;
+    std::map<std::u32string, size_t> index;
+    NewFont font;
+  };
+  std::map<const PdfFont *, Bundle> aliases;
+  std::map<const Face *, Bundle> supplied;
+  auto bundleOf = [&](const NewLetter &n) -> Bundle & {
+    return n.source == NewLetter::Alias ? aliases[pc.ops[pc.glyphs[n.style].op].font] : supplied[n.face];
+  };
+  if (!omitNew) {
+    for (auto &s : plan.slots) {
+      if (s.kept >= 0 || (s.fresh.source != NewLetter::Alias && s.fresh.source != NewLetter::Supplied)) continue;
+      Bundle &b = bundleOf(s.fresh);
+      if (b.index.emplace(s.fresh.text, b.glyphs.size()).second)
+        b.glyphs.push_back({s.fresh.gid, s.fresh.text, s.fresh.width});
+    }
+    for (auto &a : aliases) a.second.font = aliasFont(pdf, *a.first, a.second.glyphs);
+    for (auto &a : supplied) a.second.font = embedFont(pdf, *a.first, a.second.glyphs);
+  }
+
+  // What happens to each letter already on the page.
+  std::map<int, double> shift;
+  std::set<int> removed;
+  std::map<int, std::vector<const Slot *>> before, after;
+  std::set<int> touched;
+  for (size_t i = 0; i < line.items.size(); i++)
+    if (plan.deleted[i] && !line.items[i].isGap()) {
+      removed.insert(line.items[i].glyph);
+      touched.insert(pc.glyphs[line.items[i].glyph].op);
+    }
+  for (auto &s : plan.slots) {
+    if (s.kept >= 0) {
+      const Item &i = line.items[s.kept];
+      double d = s.pos - i.pos;
+      if (i.isGap() || d == 0) continue;
+      shift[i.glyph] = d;
+      touched.insert(pc.glyphs[i.glyph].op);
+    } else if (s.fresh.source != NewLetter::Gap) {
+      (s.fresh.before ? before : after)[s.fresh.style].push_back(&s);
+      touched.insert(pc.glyphs[s.fresh.style].op);
+    }
+  }
+
+  std::vector<ContextEdit> edits(pc.contexts.size());
+  for (int oi : touched) {
+    const ShowOp &op = pc.ops[oi];
+    ContextEdit &ce = edits[op.context];
+    const double unit = std::hypot(op.base.a, op.base.b), quantum = op.size * op.scale / 1000;
+    if (unit == 0 || quantum == 0) throw std::runtime_error("text without size");
+    const Glyph *ref = nullptr;
+    double total = 0;
+    for (auto &e : op.elements) {
+      if (e.glyph >= 0) {
+        if (!ref) ref = &pc.glyphs[e.glyph];
+        total += pc.glyphs[e.glyph].advance;
+      } else {
+        total -= e.adjust * quantum;
+      }
+    }
+    const double start = line.along(ref->origin) - ref->x * unit;  // operator start along the line
+
+    std::string out, array, bytes;
+    if (op.name == "'") out = "T* ";
+    if (op.name == "\"")
+      out = formatNumber(op.setWordSpace, 6) + " Tw " + formatNumber(op.setCharSpace, 6) + " Tc T* ";
+    double pen = 0;
+    auto flushBytes = [&] {
+      if (!bytes.empty()) array += hexString(bytes);
+      bytes.clear();
+    };
+    auto flushArray = [&] {
+      flushBytes();
+      if (!array.empty()) out += "[" + array + "]TJ ";
+      array.clear();
+    };
+    auto moveTo = [&](double x) {
+      double n = -(x - pen) / quantum;
+      if (std::fabs(n) < 0.0005) return;
+      std::string t = formatNumber(n, 3);
+      if (t == "0") return;
+      flushBytes();
+      if (!array.empty() && array.back() != '>') array += ' ';
+      array += t;
+      pen -= strtod(t.c_str(), nullptr) * quantum;
+    };
+    auto insert = [&](const Slot &s) {
+      const NewLetter &n = s.fresh;
+      if (omitNew) return;
+      moveTo((s.pos - start) / unit);
+      if (n.source == NewLetter::Encoded) {
+        bytes += op.font->encode(n.code);
+        pen += (n.width / 1000 * op.size + op.charSpace +
+                (n.code.bytes == 1 && n.code.value == 32 ? op.wordSpace : 0)) * op.scale;
+        return;
+      }
+      Bundle &b = bundleOf(n);
+      std::string name;
+      for (auto &f : ce.fonts)
+        if (f.second.getObjGen() == b.font.dict.getObjGen()) name = f.first;
+      if (name.empty()) {
+        name = freeName(pc.contexts[op.context].resources, "/Font", "QF", ce.fonts);
+        ce.fonts[name] = b.font.dict;
+      }
+      const std::string size = " " + formatNumber(op.size, 6) + " Tf ";
+      flushArray();
+      out += name + size + "[" + hexString(b.font.codes[b.index.at(n.text)]) + "]TJ " +
+             escapeName(op.fontResource) + size;
+      pen += (n.width / 1000 * op.size + op.charSpace) * op.scale;
+    };
+    for (auto &e : op.elements) {
+      if (e.glyph < 0) continue;  // adjustments follow from the positions below
+      const Glyph &g = pc.glyphs[e.glyph];
+      if (auto it = before.find(e.glyph); it != before.end())
+        for (auto *s : it->second) insert(*s);
+      if (!removed.count(e.glyph)) {
+        auto it = shift.find(e.glyph);
+        moveTo(g.x + (it == shift.end() ? 0 : it->second / unit));
+        bytes += g.font->encode(g.code);
+        pen += g.advance;
+      }
+      if (auto it = after.find(e.glyph); it != after.end())
+        for (auto *s : it->second) insert(*s);
+    }
+    moveTo(total);  // whatever follows starts exactly where it did
+    flushArray();
+    ce.splices.push_back({op.begin, op.end, " " + out});
+  }
+
+  for (size_t c = pc.contexts.size(); c-- > 1;) {
+    ContextEdit &e = edits[c];
+    if (e.splices.empty()) continue;
+    const Context &ctx = pc.contexts[c];
+    auto form = newStream(pdf, splice(ctx.data, 0, ctx.data.size(), e.splices));
+    auto from = ctx.form.getDict(), to = form.getDict();
+    for (auto &k : from.getKeys())
+      if (k != "/Length" && k != "/Filter" && k != "/DecodeParms" && k != "/F" && k != "/FFilter" && k != "/FDecodeParms")
+        to.replaceKey(k, from.getKey(k));
+    if (!e.fonts.empty() || !e.forms.empty() || !from.getKey("/Resources").isDictionary())
+      to.replaceKey("/Resources", extendResources(ctx.resources, e));
+    ContextEdit &p = edits[ctx.parent];
+    std::string name = freeName(pc.contexts[ctx.parent].resources, "/XObject", "QX", p.forms);
+    p.forms[name] = form;
+    p.splices.push_back({ctx.doBegin, ctx.doEnd, name + " Do"});
+  }
+
+  ContextEdit &e = edits[0];
+  if (e.splices.empty()) return;
+  const Context &top = pc.contexts[0];
+  auto obj = QPDFPageDocumentHelper(pdf).getAllPages().at(rq.page).getObjectHandle();
+  auto old = obj.getKey("/Contents");
+  std::vector<QPDFObjectHandle> parts;
+  if (old.isStream()) parts.push_back(old);
+  if (old.isArray()) parts = old.getArrayAsVector();
+  bool crosses = false;
+  std::set<size_t> changed;
+  for (auto &s : e.splices) {
+    bool inside = false;
+    for (size_t k = 0; k < top.segments.size(); k++)
+      if (s.begin >= top.segments[k].begin && s.end <= top.segments[k].end) inside = true, changed.insert(k);
+    crosses |= !inside;
+  }
+  if (crosses) {
+    obj.replaceKey("/Contents", newStream(pdf, splice(top.data, 0, top.data.size(), e.splices)));
+  } else {
+    for (size_t k : changed)
+      parts[k] = newStream(pdf, splice(top.data, top.segments[k].begin, top.segments[k].end, e.splices));
+    obj.replaceKey("/Contents", parts.size() == 1 ? parts[0] : QPDFObjectHandle::newArray(parts));
+  }
+  if (!e.fonts.empty() || !e.forms.empty()) obj.replaceKey("/Resources", extendResources(top.resources, e));
+}
+
+void openPdf(QPDF &pdf, const std::string &bytes, const std::string &password) {
+  pdf.setSuppressWarnings(true);
+  pdf.processMemoryFile("document", bytes.data(), bytes.size(), password.empty() ? nullptr : password.c_str());
+}
+
+std::string writePdf(QPDF &pdf) {
+  QPDFWriter w(pdf);
+  w.setOutputMemory();
+  w.setDecodeLevel(qpdf_dl_none);
+  w.setCompressStreams(false);
+  w.setObjectStreamMode(qpdf_o_preserve);
+  w.write();
+  auto b = w.getBufferSharedPointer();
+  return std::string(reinterpret_cast<const char *>(b->getBuffer()), b->getSize());
+}
+
+}  // namespace qc
