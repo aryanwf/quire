@@ -32,7 +32,7 @@ foreach(lib qpdf harfbuzz-subset harfbuzz freetype jpeg z)
 endforeach()
 
 if(QUIRE_BUILD_TOOLS)
-  add_executable(quire tools/quire.cpp)
+  add_executable(quire tools/quire.cpp tools/unlock.cpp)
   target_link_libraries(quire PRIVATE quire_core)
 endif()
 if(QUIRE_BUILD_TESTS)
