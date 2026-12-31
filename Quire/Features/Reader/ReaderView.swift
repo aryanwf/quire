@@ -11,6 +11,7 @@ struct ReaderView: View {
         NavigationStack {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaInset(edge: .top, spacing: 0) { UpdateOverlay() }
                 .paperBackground()
                 .navigationTitle(model.loaded?.copy.fileName ?? "")
                 .navigationBarTitleDisplayMode(.inline)

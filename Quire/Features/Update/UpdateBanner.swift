@@ -106,7 +106,7 @@ struct UpdateToast: View {
 }
 
 /// Hosts the update banner, the "Updated" toast and the update sheet over the whole app, and starts the
-/// launch check. Attached once, in `RootView`.
+/// launch check. Attached once, in `ReaderView`.
 struct UpdateOverlay: View {
     @Environment(\.scenePhase) private var scenePhase
 

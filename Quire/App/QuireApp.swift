@@ -17,8 +17,6 @@ struct RootView: View {
 
     var body: some View {
         ReaderView(model: reader, isSettingsPresented: $isSettingsPresented)
-            .safeAreaInset(edge: .top, spacing: 0) { UpdateOverlay() }
-            .paperBackground()
             .tint(AppColor.accent)
             .sheet(isPresented: $isSettingsPresented) { SettingsView() }
             .onOpenURL { url in
