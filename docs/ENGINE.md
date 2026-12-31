@@ -17,6 +17,28 @@ PDFium draws, reads and checks. qpdf changes the file. The engine never asks PDF
 
    If any check fails, the edit is dropped and the document stays as it was.
 
+## Unlocked copies
+
+`core/include/quire_unlock.h` reports how a file is protected and writes an unlocked copy when it is given the right password. Nothing guesses a password or works around one. A file that opens freely but has restrictions needs its owner password.
+
+1. Try the password as UTF-8, composed (NFC) and prepared as revisions 5 and 6 ask, and in PDFDocEncoding, Windows-1252 and Mac Roman, which older files use. These are spellings of one password, not guesses.
+2. qpdf decrypts the file and writes it to memory without encryption. Nothing is unpacked or packed again.
+3. Compare with the original: every object in qpdf, then letters, pixels and attached files of every page in PDFium, which decrypts the original with its own code.
+4. Write a temporary file next to the destination, read it back, and rename it without ever replacing a file.
+
+Limits:
+
+- Certificates, rights management and encryption newer than revision 6 are reported and refused.
+- A signature can't survive, so the result carries a warning. The copy isn't linearized, and earlier versions kept inside the file are gone.
+- Files that encrypt only strings or only streams are refused, because PDFium can't open them. So are attached files with a separate filter that they don't name themselves.
+- An Adobe extension entry in the catalogue is dropped if the header is newer or the entry is a list.
+- PDFium can't read attached files that have their own encryption filter. They are accepted only if their recorded size, compression or padding is right, with a warning.
+- A truncated file that has lost every trace of its encryption can be reported as not encrypted.
+- Damage that the file format can't reveal, such as a changed byte in an uncompressed image, is copied without a warning.
+- Compatibility characters beyond the common ones, such as Roman numeral signs or half-width katakana, aren't converted. Neither are old Cyrillic or Asian code pages.
+- The engine overwrites its own copies of the password. qpdf and PDFium free theirs without overwriting them: after unlocking, one to five were still found in memory.
+- If the process is killed while saving, a `.quire-unlock-*` file can stay in the destination folder. It holds unlocked content, so delete such files at the next start.
+
 ## Why not FPDFPage_GenerateContent
 
 Measured with PDFium chromium/8244 on 160 pages of 77 public PDFs, by setting one text object to its own, unchanged text:
@@ -89,4 +111,7 @@ Link the app with `libquire_core.a`, `libqpdf.a`, `libharfbuzz-subset.a`, `libha
 python3 corpus/fetch.py
 core/build/quire lines corpus/files/arxiv-resnet-pdftex.pdf 0
 core/build/quire edit corpus/files/arxiv-resnet-pdftex.pdf 0 0 "Deep Residual Training" out.pdf
+core/build/quire protection locked.pdf
+core/build/quire unlock locked.pdf unlocked.pdf   # asks for the password
+python3 core/tests/unlock_corpus.py core/build/quire corpus/files /tmp/unlock-corpus   # needs qpdf, mutool, poppler
 ```
