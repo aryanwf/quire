@@ -104,6 +104,7 @@ final class ReaderSession: Identifiable {
 
     private func documentChanged() {
         canvas?.reload()
+        selection?.clear()
         // Hits from before the edit could point to the wrong place.
         search.close()
         Task { await loadNavigator() }

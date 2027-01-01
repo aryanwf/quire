@@ -25,6 +25,8 @@ final class LineOverlay: UIView, PageOverlay, UITextViewDelegate, UIGestureRecog
     private var isPlacing = false
     private var watches = 0
     private var keptText: String?
+    /// Typed on the way from one line to the next.
+    private var waiting = ""
     private var spokenLines: [SpokenLine] = []
     private var speaking: Task<Void, Never>?
 
@@ -55,6 +57,7 @@ final class LineOverlay: UIView, PageOverlay, UITextViewDelegate, UIGestureRecog
         field.isHidden = true
         field.delegate = self
         field.onEscape = { [weak self] in self?.editing.finish() }
+        editing.completeInput = { [weak self] in self?.field.unmarkText() }
 
         beside.addTarget(self, action: #selector(tappedBeside))
         beside.isEnabled = false
@@ -104,13 +107,19 @@ final class LineOverlay: UIView, PageOverlay, UITextViewDelegate, UIGestureRecog
         }
         if editing.session == nil, session != nil { disappear() }
         if let session, editing.isTyping, field.text != session.text, field.markedTextRange == nil { refill(with: session) }
+        if !editing.isEnding, !waiting.isEmpty {
+            let letters = waiting
+            waiting = ""
+            if editing.isTyping { field.insertText(letters) }
+        }
         if editing.wantsKeyboard, editing.isTyping, !field.isFirstResponder { focusSoon() }
         speakLines(ofPage: editing.spokenPage)
     }
 
     private func begin(_ next: LineSession) {
         let isNextLine = canvas?.isTyping == true
-        if isNextLine, let session { keepPicture(of: session) } else { cameraBefore = canvas?.camera }
+        if let session { keepPicture(of: session) }
+        if cameraBefore == nil { cameraBefore = canvas?.camera }
         session = next
         width = canvas?.camera.width ?? 0
         canvas?.isTyping = true
@@ -379,13 +388,17 @@ final class LineOverlay: UIView, PageOverlay, UITextViewDelegate, UIGestureRecog
     // MARK: Typing
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        guard let session, session.acceptsChanges else { return false }
+        guard editing.acceptsChanges else {
+            if editing.isMovingOn, !text.contains(where: \.isNewline) { waiting += text }
+            return false
+        }
         if text == "\n" {
             editing.finish()
             return false
         }
         // A line has one line, whatever is pasted.
         if text.contains(where: \.isNewline) {
+            textView.selectedRange = range
             textView.insertText(String(text.trimmingCharacters(in: .newlines).map { $0.isNewline ? " " : $0 }))
             return false
         }
@@ -435,7 +448,8 @@ final class LineOverlay: UIView, PageOverlay, UITextViewDelegate, UIGestureRecog
     }
 
     @objc private func tappedBeside(_ gesture: UITapGestureRecognizer) {
-        guard let canvas else { return }
+        // A double tap has a second tap, which comes while the page is on its way.
+        guard let canvas, !isMoving else { return }
         let (page, point) = canvas.place(of: gesture), size = canvas.pageSize(page)
         editing.tappedBeside(
             page: page, at: CGPoint(x: point.x * size.width, y: point.y * size.height), place: gesture.location(in: canvas),
@@ -509,13 +523,14 @@ private final class LineTextView: UITextView {
         backgroundColor = .clear
         textColor = .clear
         // Small, so that the invisible letters never need a second line or a scroll.
-        font = .systemFont(ofSize: 2)
+        font = .systemFont(ofSize: 0.5)
         isScrollEnabled = false
         textContainerInset = .zero
         textContainer.lineFragmentPadding = 0
         textContainer.widthTracksTextView = false
         textContainer.size = CGSize(width: 100_000, height: 1_000)
         clipsToBounds = false
+        textDragInteraction?.isEnabled = false
         returnKeyType = .done
         // What is typed is what goes on the page. Nothing changes a word by itself.
         autocorrectionType = .no
@@ -583,7 +598,9 @@ private final class LineTextView: UITextView {
 
     /// Small letters are hard to hit.
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -22, dy: -max(0, (minimumTarget - bounds.height) / 2)).contains(point) || super.point(inside: point, with: event)
+        // The handles of a selection need room. Otherwise the lines above and below are close, and they count too.
+        let margin = selectedRange.length > 0 ? max(10, (minimumTarget - bounds.height) / 2) : 4
+        return bounds.insetBy(dx: -22, dy: -margin).contains(point)
     }
 
     override var keyCommands: [UIKeyCommand]? { [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escape))] }

@@ -56,6 +56,7 @@ final class LineSession {
     private(set) var isSettled = false
     private var draft: Draft
     private var setAside: Draft?
+    @ObservationIgnored private var asked: EditConsent = []
 
     var text: String { draft.text }
     var options: EditOptions { draft.options }
@@ -155,7 +156,11 @@ final class LineSession {
         }
         await settle()
         guard phase == .typing || phase == .asking, let plan, plan.canApply, isSettled, problem == nil else { return }
-        guard plan.requiredConsent.isEmpty || isAccepted else { return phase = .asking }
+        // Only what was asked about counts as accepted.
+        guard plan.requiredConsent.isSubset(of: isAccepted ? asked : []) else {
+            asked = plan.requiredConsent
+            return phase = .asking
+        }
         phase = .saving
         do {
             try await store?(plan, plan.requiredConsent)
@@ -239,6 +244,7 @@ final class LineSession {
         draft = next
         // Also when a letter was typed and taken back: what is shown may be from in between.
         done = nil
+        asked = []
         phase = .typing
         problem = nil
         update()

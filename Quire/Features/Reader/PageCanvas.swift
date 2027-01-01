@@ -36,6 +36,7 @@ struct PageCanvas: UIViewRepresentable {
             top: insets.top + Spacing.xs, left: insets.leading, bottom: bottom + Spacing.md, right: insets.trailing
         )
         canvas.isNight = isNight
+        canvas.isChoosing = session.mode == .edit
         canvas.bookmarks = Set(bookmarks)
         canvas.highlights = highlights
     }
@@ -52,7 +53,7 @@ protocol PageOverlay: UIView {
 }
 
 /// The pages, in one continuous column. Only the pages near the screen exist; the others are just numbers in `PageLayout`.
-final class PageCanvasView: UIView, UIScrollViewDelegate {
+final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     /// nil while the text can't be read yet.
     var text: ((Int) async -> String?)?
     var onFirstPicture: (() -> Void)?
@@ -70,7 +71,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     /// While a line is typed, touches belong to it: they place the caret instead of zooming.
     var isTyping = false {
         didSet {
-            readingGestures.forEach { $0.isEnabled = !isTyping }
+            setGestures()
             requestedPage = isTyping ? currentPage : nil
         }
     }
@@ -104,6 +105,9 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     private let ownPictures: PagePictures
     private var pictures: PagePictures
     private var readingGestures: [UIGestureRecognizer] = []
+    private var doubleTap: UIGestureRecognizer?
+    /// In Edit a single touch opens a line, and it shouldn't have to wait for a second one.
+    var isChoosing = false { didSet { if isChoosing != oldValue { setGestures() } } }
     private let scroll = UIScrollView()
     private let content = UIView()
     private var tiles: [Int: PageTile] = [:]
@@ -149,7 +153,11 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(held))
         hold.minimumPressDuration = 0.35
         readingGestures = [doubleTap, tap, back, hold]
-        readingGestures.forEach(addGestureRecognizer)
+        self.doubleTap = doubleTap
+        for gesture in readingGestures {
+            gesture.delegate = self
+            addGestureRecognizer(gesture)
+        }
 
         NotificationCenter.default.addObserver(self, selector: #selector(voiceOverChanged), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(memoryIsLow), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
@@ -521,6 +529,15 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     }
 
     // MARK: Touch
+
+    private func setGestures() {
+        readingGestures.forEach { $0.isEnabled = !isTyping && !(isChoosing && $0 === doubleTap) }
+    }
+
+    /// What lies on the pages, such as the handles of a selection, has gestures of its own.
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        touch.view === self || touch.view?.isDescendant(of: scroll) == true
+    }
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         guard layout.pageCount > 0 else { return }

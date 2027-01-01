@@ -24,7 +24,7 @@ struct ReaderView: View {
         GeometryReader { proxy in
             ZStack {
                 PageCanvas(
-                    session: session, insets: insets(proxy), coveredFrom: editing.isTyping ? lineBarTop : nil, isNight: session.isNight,
+                    session: session, insets: insets(proxy), coveredFrom: editing.holdsKeyboard ? lineBarTop : nil, isNight: session.isNight,
                     bookmarks: session.bookmarks, highlights: session.search.highlights
                 )
                     .ignoresSafeArea()
@@ -52,9 +52,9 @@ struct ReaderView: View {
             }
         }
         .paperBackground()
-        .statusBarHidden(!areControlsVisible || editing.isTyping || editing.isComparing)
+        .statusBarHidden(!areControlsVisible || editing.holdsKeyboard || editing.isComparing)
         .persistentSystemOverlays(areControlsVisible ? .automatic : .hidden)
-        .accessibilityAction(.escape) { session.close() }
+        .accessibilityAction(.escape) { if editing.holdsKeyboard { editing.finish() } else { session.close() } }
         .task { await session.prepare() }
         .sheet(isPresented: $isContentsPresented) { ContentsView(session: session) }
         .sheet(isPresented: $isExportPresented) { ExportView(library: library, id: session.id) }
@@ -100,7 +100,7 @@ struct ReaderView: View {
 
     private func insets(_ proxy: GeometryProxy) -> EdgeInsets {
         var insets = proxy.safeAreaInsets
-        if !editing.isTyping {
+        if !editing.holdsKeyboard {
             insets.top += ReaderMetrics.topBar
             insets.bottom += ReaderMetrics.dock
         }
@@ -110,13 +110,13 @@ struct ReaderView: View {
 
     private var controls: some View {
         VStack(spacing: 0) {
-            if editing.isTyping {
+            if editing.holdsKeyboard {
                 EmptyView()
             } else if areControlsVisible {
                 topBar.appTransition(.move(edge: .top).combined(with: .opacity))
             }
             Spacer(minLength: 0)
-            if let line = editing.session, editing.isTyping {
+            if let line = editing.session, editing.holdsKeyboard {
                 LineBar(editing: editing, session: line) { isFontPickerPresented = true }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { lineBarTop = $0 }
                     .appTransition(.opacity)

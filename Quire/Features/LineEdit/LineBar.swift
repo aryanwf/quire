@@ -9,7 +9,7 @@ struct LineBar: View {
     @State private var isStyling = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    private var isSaving: Bool { !session.acceptsChanges }
+    private var isSaving: Bool { !editing.acceptsChanges }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,8 +20,13 @@ struct LineBar: View {
                     .fixedSize()
                     .disabled(isSaving)
             }
-            if isStyling { style }
-            needs
+            // The line has to stay in sight above all this.
+            AtMost(height: verticalSizeClass == .compact ? 60 : 236) {
+                ViewThatFits(in: .vertical) {
+                    below
+                    ScrollView { below }
+                }
+            }
         }
         .padding(.horizontal, Spacing.md)
         .frame(maxWidth: 560)
@@ -44,6 +49,13 @@ struct LineBar: View {
         }
         .onChange(of: session.refusal) { _, refusal in
             if let refusal { UIAccessibility.post(notification: .announcement, argument: refusal) }
+        }
+    }
+
+    private var below: some View {
+        VStack(spacing: 0) {
+            if isStyling { style }
+            needs
         }
     }
 
@@ -82,7 +94,7 @@ struct LineBar: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Font")
         .accessibilityValue(session.label.text)
-        .accessibilityHint("Shows size, colour and alignment")
+        .accessibilityHint(session.label.action == .importFont ? "Imports a font" : "Shows size, colour and alignment")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { toggle() }
     }
@@ -133,7 +145,7 @@ struct LineBar: View {
         if session.canBringBack {
             Button("Bring my change back") { session.bringBack() }.buttonStyle(.word(size: 15))
         } else if session.isChanged {
-            Button("Put the line back") { session.putBack() }.buttonStyle(.word(size: 15))
+            Button("Put the line back") { editing.putBack() }.buttonStyle(.word(size: 15))
         }
     }
 
@@ -161,6 +173,7 @@ struct LineBar: View {
                 Hairline()
                 MatchLine(session: session, importFont: importFont)
             }
+            if session.label.action == .importFont, !isStyling { putBack.frame(maxWidth: .infinity, alignment: .leading) }
             if let note = editing.fontNote { sentence(note) }
             if !session.notes.isEmpty { sentence(session.notes.map(\.text).joined(separator: " ")) }
         }
@@ -175,6 +188,20 @@ struct LineBar: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, Spacing.xs)
+    }
+}
+
+/// As high as its content needs, up to a limit.
+private struct AtMost: Layout {
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+        return CGSize(width: proposal.width ?? size.width, height: min(size.height, height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

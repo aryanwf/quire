@@ -10,6 +10,8 @@ final class SelectionOverlay: UIView, PageOverlay, UIEditMenuInteractionDelegate
     private var selected: PageSelection? { didSet { draw() } }
     /// The end of the selection that stays while the other one is dragged.
     private var anchor: CGPoint?
+    /// What the finger first rested on.
+    private var word: PageSelection?
     private var finding: Task<Void, Never>?
     private var wanted: CGPoint?
 
@@ -50,18 +52,26 @@ final class SelectionOverlay: UIView, PageOverlay, UIEditMenuInteractionDelegate
             finding = Task { [weak self] in
                 guard let word = await self?.session?.navigator?.word(at: point, onPage: page), !Task.isCancelled, let self else { return }
                 self.selected = word
-                self.anchor = word.start
+                self.word = word
                 Haptics.selection()
             }
         case .changed:
             // The finger goes on without having left the page.
-            guard let selected, selected.page == page, let anchor, !selected.areas.contains(where: { $0.contains(point) }) else { return }
-            extend(to: point, from: anchor)
+            guard let word, selected?.page == page, let area = word.areas.first else { return }
+            if area.contains(point) {
+                finding?.cancel()
+                selected = word
+            } else {
+                // Backwards, the word itself stays in.
+                let isBefore = point.y < area.minY || (point.y <= area.maxY && point.x < area.midX)
+                extend(to: point, from: isBefore ? word.end : word.start)
+            }
         case .ended:
             let finding = finding
             Task { [weak self] in
                 await finding?.value
                 self?.showMenu()
+                UIAccessibility.post(notification: .announcement, argument: self?.selected?.text)
             }
         default: break
         }
@@ -132,7 +142,6 @@ final class SelectionOverlay: UIView, PageOverlay, UIEditMenuInteractionDelegate
         guard let canvas, let box = selected?.areas.map(place).reduce(CGRect.null, { $0.union($1) }), canvas.freeArea.intersects(box) else { return }
         let point = CGPoint(x: box.midX, y: max(box.minY, canvas.freeArea.minY))
         menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: convert(point, to: canvas)))
-        UIAccessibility.post(notification: .announcement, argument: selected?.text)
     }
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {

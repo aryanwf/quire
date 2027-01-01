@@ -84,6 +84,11 @@ final class LineEditing {
     /// Between two lines too, so that the keyboard doesn't leave and come back.
     var holdsKeyboard: Bool { isTyping || isMovingOn }
     private(set) var isMovingOn = false
+    /// From Done, or a tap beside the line, until that is carried out or refused. Keys wait that long.
+    private(set) var isEnding = false
+    /// Letters that are still being put together, as in Japanese, are taken as they are.
+    @ObservationIgnored var completeInput: (() -> Void)?
+    var acceptsChanges: Bool { !isEnding && session?.acceptsChanges == true }
     /// The page whose lines VoiceOver finds.
     var spokenPage: Int? { isOn && session == nil && editor != nil && !isStoring ? page : nil }
 
@@ -221,8 +226,14 @@ final class LineEditing {
     // MARK: Ending a line
 
     func finish(accepting isAccepted: Bool = false) {
-        guard let session, session.acceptsChanges, !isMovingOn else { return }
-        Task { if await end(session, accepting: isAccepted) { await leave(session) } }
+        guard let session, acceptsChanges else { return }
+        completeInput?()
+        isEnding = true
+        Task {
+            let isDone = await end(session, accepting: isAccepted)
+            isEnding = false
+            if isDone { await leave(session) }
+        }
     }
 
     private func end(_ session: LineSession, accepting isAccepted: Bool) async -> Bool {
@@ -235,6 +246,11 @@ final class LineEditing {
         return false
     }
 
+    func putBack() {
+        completeInput?()
+        session?.putBack()
+    }
+
     func cancel() {
         guard let session, session.phase != .saving else { return }
         session.cancel()
@@ -244,10 +260,15 @@ final class LineEditing {
 
     /// A tap next to the line means that it is done. If there is another line, that one is next, and the keyboard stays.
     func tappedBeside(page: Int, at point: CGPoint, place: CGPoint, reach: CGFloat) {
-        guard let current = session, current.acceptsChanges, !isMovingOn else { return }
+        guard let current = session, acceptsChanges else { return }
+        completeInput?()
         isMovingOn = true
+        isEnding = true
         Task {
-            defer { isMovingOn = false }
+            defer {
+                isMovingOn = false
+                isEnding = false
+            }
             guard await end(current, accepting: false), let editor else { return }
             // Read again, because the page is another one now.
             let found = try? await editor.page(page)
