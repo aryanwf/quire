@@ -2,7 +2,10 @@ import SwiftUI
 
 @main
 struct QuireApp: App {
+    private static let launch = Date()
+
     init() {
+        _ = Self.launch
         Appearance.useAppFonts()
     }
 
@@ -11,7 +14,18 @@ struct QuireApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(library: library)
+                .task(priority: .utility) { await Self.removeLeftovers() }
         }
+    }
+
+    /// Unfinished copies, some of them unlocked, that a crash left behind.
+    private static func removeLeftovers() async {
+        let launch = launch
+        await Task.detached(priority: .utility) {
+            for folder in [LibraryStore.standard.root, FileManager.default.temporaryDirectory] {
+                PDFUnlocker.removeLeftovers(in: folder, from: launch)
+            }
+        }.value
     }
 }
 
