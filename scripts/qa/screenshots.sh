@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Runs a simulator build of the app and photographs its screens in light and dark mode.
+# Runs a simulator build of the app and photographs its screens in light and dark mode and at the largest text size.
 #
 # Usage: screenshots.sh <Quire.app> <output folder>
+#
+# ONLY="pattern" limits the photos to names that match, for example ONLY="light-reader*".
 set -euo pipefail
 
 app="$1"
@@ -20,38 +22,105 @@ print(pick["udid"]); print(pick["name"], ios[-1], file=sys.stderr)')"
 xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device" -b >/dev/null
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100
-# A new simulator greets with a notification. Let it pass before the first photo.
-sleep 20
 
-python3 "$here/sample_pdf.py" "$out/Sample.pdf"
-before="$(shasum -a 256 "$out/Sample.pdf")"
+work="$(mktemp -d)"
+python3 "$here/sample_library.py" "$work/samples"
+mkdir "$work/few"
+cp -R "$work/samples/5" "$work/samples/7" "$work/few/"
+before="$(cat "$work"/samples/*/* | shasum -a 256)"
 
-shot() { # name, launch arguments...
-  local name="$1"; shift
+shot() { # seconds, name, launch arguments...
+  local seconds="$1" name="$2"; shift 2
+  # shellcheck disable=SC2053
+  [[ "$name" == ${ONLY:-*} ]] || return 0
   xcrun simctl launch --terminate-running-process "$device" "$bundle" "$@" >/dev/null
-  sleep 8
+  sleep "$seconds"
   xcrun simctl io "$device" screenshot "$out/$name.png" >/dev/null 2>&1
+}
+
+fresh() {
+  xcrun simctl uninstall "$device" "$bundle"
+  xcrun simctl install "$device" "$app"
+}
+
+fill() { # folder
+  xcrun simctl launch --terminate-running-process "$device" "$bundle" -screenshot library -documents "$1" >/dev/null
+  sleep "$2"
 }
 
 # Launch arguments override stored defaults, so this stands in for a manifest found by an earlier check.
 newer="<$(printf '{"version":"9.9.9","build":999,"size":4200000,"sha256":"-","notes":"### Features\\n- **sample:** Placeholder note"}' | xxd -p | tr -d '\n')>"
 
+novel="The Night Garden" atlas="An Atlas of Small Islands" mixed="Mixed Pages"
+
+# The first launch on a new simulator is slow, and a greeting covers the top of the screen.
+fresh
+xcrun simctl launch "$device" "$bundle" >/dev/null
+sleep 20
+
+xcrun simctl ui "$device" appearance light
+shot 3 light-library-empty -screenshot library
+fill "$work/few" 8
+shot 3 light-library-few -screenshot library
+fresh
+fill "$work/samples" 25
+
 for mode in light dark; do
   xcrun simctl ui "$device" appearance "$mode"
-  xcrun simctl uninstall "$device" "$bundle"
-  xcrun simctl install "$device" "$app"
-  shot "$mode-1-empty"
-  shot "$mode-2-document" -document "$out/Sample.pdf"
-  shot "$mode-3-restored-after-relaunch"
-  shot "$mode-7-update-banner" -update.cachedManifest "$newer"
-  shot "$mode-4-settings" -screenshot settings
-  shot "$mode-5-update-check-error" -screenshot update-check
-  shot "$mode-6-update-install-error" -screenshot update-failed
+  shot 5 "$mode-library" -screenshot library
+  shot 4 "$mode-library-search" -screenshot library -query "an"
+  shot 4 "$mode-reader" -document "$novel" -page 15
+  shot 4 "$mode-reader-bare" -document "$novel" -page 15 -screenshot bare
+  shot 4 "$mode-reader-night" -document "$novel" -page 15 -screenshot night
+  shot 6 "$mode-search-list" -document "$novel" -screenshot search -words "garden"
+  shot 6 "$mode-search-hit" -document "$novel" -screenshot search-hit -words "garden"
+  shot 4 "$mode-export" -document "Lease, 14 Alder Street" -screenshot export
+  shot 3 "$mode-settings" -screenshot settings
+  shot 3 "$mode-locked" -document "Bank Statement" -screenshot locked
 done
-xcrun simctl ui "$device" content_size accessibility-extra-large
-shot "large-text-document" -document "$out/Sample.pdf"
-shot "large-text-update-check-error" -screenshot update-check
 
-test "$before" = "$(shasum -a 256 "$out/Sample.pdf")" || { echo "The opened file was changed"; exit 1; }
-rm "$out/Sample.pdf"
+xcrun simctl ui "$device" appearance light
+shot 3 light-library-no-result -screenshot library -query "zebra"
+shot 5 light-reader-first-page -document "$novel" -page 1 -screenshot reader
+shot 5 light-reader-bookmark -document "$novel" -page 22 -screenshot bookmark
+shot 6 light-reader-zoomed -document "$novel" -page 15 -screenshot zoomed
+shot 6 light-reader-thousand-pages -document "$atlas" -page 998
+shot 6 light-reader-plan-zoomed -document "Floor Plan" -screenshot zoomed
+shot 5 light-reader-single-page -document "Invoice 2041"
+shot 5 light-reader-mixed -document "$mixed" -page 2
+shot 5 light-reader-mixed-rotated -document "$mixed" -page 3
+shot 5 light-reader-mixed-night -document "$mixed" -page 4 -screenshot night
+shot 5 light-contents -document "$novel" -page 40 -screenshot contents
+shot 6 light-pages -document "$novel" -page 15 -screenshot pages
+shot 4 light-unreadable -document "Old Scan" -screenshot unreadable
+shot 3 light-message -screenshot message
+shot 3 light-updates -screenshot updates
+shot 3 light-acknowledgements -screenshot acknowledgements
+shot 4 light-update-banner -screenshot library -update.cachedManifest "$newer"
+shot 6 light-update-check-error -screenshot update-check
+shot 6 light-update-install-error -screenshot update-failed
+
+# Without transparency the floating controls look as they do before iOS 26.
+xcrun simctl spawn "$device" defaults write com.apple.Accessibility EnhancedBackgroundContrastEnabled -bool true
+shot 4 solid-reader -document "$novel" -page 15
+shot 4 solid-library -screenshot library
+xcrun simctl spawn "$device" defaults write com.apple.Accessibility EnhancedBackgroundContrastEnabled -bool false
+
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+shot 4 large-library -screenshot library
+shot 4 large-reader -document "$novel" -page 15
+shot 6 large-search-list -document "$novel" -screenshot search -words "garden"
+shot 4 large-search-hit -document "$novel" -screenshot search-hit -words "garden"
+shot 4 large-contents -document "$novel" -page 40 -screenshot contents
+shot 4 large-export -document "$novel" -screenshot export
+shot 4 large-settings -screenshot settings
+shot 4 large-updates -screenshot updates
+shot 4 large-locked -document "Bank Statement" -screenshot locked
+xcrun simctl ui "$device" content_size large
+
+# These change the library, so they come last.
+shot 3 light-library-deleted -screenshot deleted
+shot 3 light-recently-deleted -screenshot recently-deleted
+
+test "$before" = "$(cat "$work"/samples/*/* | shasum -a 256)" || { echo "An opened file was changed"; exit 1; }
 xcrun simctl shutdown "$device"
