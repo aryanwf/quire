@@ -556,7 +556,7 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
       p->plan = planEdit(*page->text, p->request, p->supplied, *d->view);
     }
     // Don't ask for consent to something that then turns out to be impossible.
-    if (p->plan.possible && p->plan.changes && p->plan.flags & QC_FLAG_COLLISION) {
+    if (p->plan.possible && p->plan.changes && p->plan.flags & QC_FLAG_COLLISION && !(options && options->is_draft)) {
       rehearse(p.get());
       if (!p->edited) giveUp(p.get());
     }

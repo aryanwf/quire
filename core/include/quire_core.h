@@ -161,6 +161,9 @@ typedef struct qc_edit_options {
   double size;           /* new font_size of the line, 1 to 1000, or 0 to keep it. All letters change in proportion. */
   int has_color;         /* nonzero to fill all letters of the line with color; their opacity stays */
   uint32_t color;        /* 0xRRGGBB00; the last byte is ignored */
+  int is_draft;          /* nonzero while typing: text that runs over other content isn't tried out yet, which can take a
+                            second. It may still turn out to be impossible, so call qc_plan_check before asking for
+                            consent. qc_plan_apply checks in any case. */
 } qc_edit_options;
 
 typedef struct qc_plan_info {

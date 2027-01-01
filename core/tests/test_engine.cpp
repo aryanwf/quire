@@ -657,6 +657,40 @@ TEST(covered_right) {
   o.consent = QC_ALLOW_COLLISION;
   CHECK(fixture("covered_right", "Invoice", OLD, NotDone, 0, o).status == QC_ERR_REFUSED);
 }
+// A draft doesn't try it out, but nothing gets past the check.
+TEST(covered_right_draft) {
+  for (bool check : {true, false}) {
+    Doc d(read(dir + "/covered_right.pdf"));
+    const std::string before = d.bytes();
+    qc_page *page = nullptr;
+    CHECK(qc_page_open(d.d, 0, &page) == QC_OK);
+    int line = -1;
+    for (int i = 0; i < qc_page_line_count(page); i++) {
+      qc_line_info l;
+      qc_page_get_line(page, i, &l);
+      if (std::string(l.text) == "Invoice") line = i;
+    }
+    CHECK(line >= 0);
+    qc_edit_options eo{};
+    eo.match_font_id = -1;
+    eo.is_draft = 1;
+    qc_plan *plan = nullptr;
+    CHECK(qc_plan_edit(page, line, OLD.c_str(), &eo, &plan) == QC_OK);
+    qc_plan_info info;
+    qc_plan_get_info(plan, &info);
+    CHECK(info.can_apply && info.needs_consent & QC_ALLOW_COLLISION);
+    if (check) {
+      CHECK(qc_plan_check(plan) != QC_OK);
+      qc_plan_get_info(plan, &info);
+      CHECK(!info.can_apply && *info.message);
+    }
+    qc_edit_result r;
+    CHECK(qc_plan_apply(plan, QC_ALLOW_COLLISION, &r) != QC_OK);
+    CHECK(d.bytes() == before);
+    qc_plan_free(plan);
+    qc_page_free(page);
+  }
+}
 // Letters that only move must not disappear either.
 TEST(moved_under_cover) {
   Options o;
