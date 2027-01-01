@@ -113,6 +113,24 @@ final class MarkDraftTests: TemporaryFolderTestCase {
         print("and read in \(Date().timeIntervalSince(start)) s")
     }
 
+    /// The app changes one draft on the screen, and a second one in the same way off the main thread, which writes it.
+    func testASecondDraftCanDoTheWriting() throws {
+        var shown = try drafts.begin(), written = shown
+        let steps: [@Sendable (inout MarkDraft) -> Void] = [
+            { [size] in $0.add(.add(Mark(id: "a", kind: .note, points: [.zero]), page: 0), pageSize: size) },
+            { [size] in $0.add(.add(Mark(id: "b", kind: .note, points: [.zero]), page: 0), pageSize: size) },
+            { _ = $0.undo() }, { _ = $0.redo() }, { $0.allowBreakingSignature() }, { $0.giveUp(0) }, { _ = $0.undo() }
+        ]
+        for step in steps {
+            step(&shown)
+            step(&written)
+            try drafts.save(&written)
+            drafts.flush()
+            assertSame(drafts.load(pageSizes: sizes).draft, shown)
+        }
+        XCTAssertEqual(numbers(shown.entries), [1])
+    }
+
     func testATornEndCostsOnlyThat() throws {
         let draft = try draft(stroke("a"), more("a"), stroke("b"))
         let whole = try Data(contentsOf: file), lines = whole.split(separator: 10).count

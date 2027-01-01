@@ -353,6 +353,13 @@ struct MarkDraftStore: Sendable {
         draft.unwritten = []
     }
 
+    /// Has the iPhone write down what `save` gave it, so that it survives a loss of power, too. Takes some milliseconds.
+    func flush() {
+        guard let handle = try? FileHandle(forUpdating: file) else { return }
+        try? handle.synchronize()
+        try? handle.close()
+    }
+
     /// The changes that aren't in the document yet. `pageSizes` are those of the document as displayed now. Reads all of
     /// it, so not on the main thread.
     ///
