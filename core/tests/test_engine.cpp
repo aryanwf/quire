@@ -1052,6 +1052,54 @@ TEST(api_two_documents) {
   CHECK(q.apply() == QC_OK);
   CHECK(qc_doc_undo(a.d) == QC_OK && b.info().can_undo);
 }
+TEST(api_draw) {
+  for (const char *name : {"plain", "rotate90"}) {
+    const std::string file = dir + "/" + name + ".pdf";
+    if (!exists(file)) continue;
+    Doc d(read(file));
+    double w = 0, h = 0;
+    CHECK(qc_page_size(d.d, 0, &w, &h, nullptr) == QC_OK);
+    const int W = int(std::lround(w * 2)), H = int(std::lround(h * 2));
+    std::vector<uint8_t> whole(size_t(W) * H * 4), parts(whole.size()), other(whole.size());
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, whole.data(), W, H, W * 4, nullptr, nullptr) == QC_OK);
+    size_t dark = 0;
+    for (size_t i = 0; i < whole.size(); i += 4) dark += whole[i] < 128;
+    CHECK(dark > 100);
+    for (int y = 0; y < H; y += 200)
+      for (int x = 0; x < W; x += 300)
+        CHECK(qc_page_draw(d.d, 0, W, H, x, y, &parts[(size_t(y) * W + x) * 4], std::min(300, W - x),
+                           std::min(200, H - y), W * 4, nullptr, nullptr) == QC_OK);
+    // Only letters cut by an edge may be smoothed differently.
+    size_t uneven = 0;
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        const size_t at = (size_t(y) * W + x) * 4;
+        const bool edge = std::min(x % 300, 300 - x % 300) <= 40 || std::min(y % 200, 200 - y % 200) <= 40;
+        uneven += !edge && memcmp(&whole[at], &parts[at], 4) != 0;
+      }
+    CHECK_MSG(uneven == 0, "the parts of a page fit together: " + std::to_string(uneven));
+    CHECK(qc_page_render(d.d, 0, 2, other.data(), W, H, W * 4) == QC_OK);
+    size_t different = 0;
+    for (size_t i = 0; i < whole.size(); i++) different += std::abs(int(whole[i]) - int(other[i])) > 64;
+    CHECK_MSG(different * 200 < dark, "both ways of drawing agree: " + std::to_string(different));
+
+    int asked = 0;
+    auto later = [](void *n) { return int(++*static_cast<int *>(n) > 1); };
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, parts.data(), W, H, W * 4, later, &asked) == QC_ERR_CANCELLED);
+    CHECK(asked == 2);
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, parts.data(), W, H, W * 4, nullptr, nullptr) == QC_OK);
+    CHECK_MSG(parts == whole, "drawing works as before after stopping");
+
+    uint8_t px[64];
+    CHECK(qc_page_draw(d.d, 0, W, H, W - 3, 0, px, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 0, W, H, -1, 0, px, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, px, 4, 4, 15, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 0, 1 << 30, H, 0, 0, px, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 99, W, H, 0, 0, px, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, nullptr, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+  }
+}
+
 TEST(api_save_file) {
   Doc d(read(dir + "/plain.pdf"));
   CHECK(Plan(d.d, OLD, NEW).apply() == QC_OK);

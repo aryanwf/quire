@@ -39,6 +39,12 @@ class View {
   bool needsPassword() const;
   int pageCount() const;
   bool pageSize(int page, double &w, double &h);
+  // The same without reading the page's content, so it is quick for every page of a long file.
+  bool pageExtent(int page, double &w, double &h);
+  enum Drawn { Done, Cancelled, Failed };
+  // Draws part of the page at the given size in pixels straight into RGBX rows.
+  Drawn draw(int page, int pageW, int pageH, int left, int top, uint8_t *px, int w, int h, int stride,
+             int (*shouldCancel)(void *), void *context);
   // The part of the page starting at (left, top), in displayed points.
   Image render(int page, double scale, double left, double top, int w, int h, bool annotations);
   std::vector<ViewChar> chars(int page);

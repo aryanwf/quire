@@ -39,7 +39,8 @@ typedef enum qc_status {
   QC_ERR_NEEDS_CONSENT = 6, /* possible, but the caller must accept a listed consequence */
   QC_ERR_STALE = 7,         /* the document changed since this page or plan was made */
   QC_ERR_VERIFY = 8,        /* the check of the saved file failed; the edit was undone */
-  QC_ERR_INTERNAL = 9
+  QC_ERR_INTERNAL = 9,
+  QC_ERR_CANCELLED = 10     /* the caller stopped it */
 } qc_status;
 
 /* Why a line can't be edited. */
@@ -194,6 +195,17 @@ QC_API const char *qc_doc_last_error(qc_doc *doc);
 QC_API qc_status qc_page_size(qc_doc *doc, int page, double *width, double *height, int *rotation);
 QC_API qc_status qc_page_render(qc_doc *doc, int page, double scale, uint8_t *rgba, int width,
                                 int height, int stride);
+/* Return nonzero to stop. Called often, on the calling thread, while the engine's lock is held. */
+typedef int (*qc_should_cancel)(void *context);
+/*
+ * Draws the part (left, top, width, height) of a page that is page_width by page_height pixels large,
+ * straight into the caller's 4-byte RGBX rows. Same limits as qc_page_render, for the part. Parts of
+ * the same page size fit together, except that a letter cut by an edge can be smoothed differently:
+ * draw a margin and crop it. should_cancel may be NULL; QC_ERR_CANCELLED leaves the rows half drawn.
+ */
+QC_API qc_status qc_page_draw(qc_doc *doc, int page, int page_width, int page_height, int left, int top,
+                              uint8_t *rgbx, int width, int height, int stride,
+                              qc_should_cancel should_cancel, void *context);
 /* Converts user space to displayed points with a top-left origin, and back. */
 QC_API qc_status qc_page_to_view(qc_doc *doc, int page, double x, double y, double *vx, double *vy);
 QC_API qc_status qc_view_to_page(qc_doc *doc, int page, double vx, double vy, double *x, double *y);

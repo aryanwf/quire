@@ -1,3 +1,7 @@
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -220,6 +224,7 @@ const char *qc_status_text(qc_status s) {
     case QC_ERR_STALE: return "The document has changed since this was read.";
     case QC_ERR_VERIFY: return "The saved file failed its check, so the edit was undone.";
     case QC_ERR_INTERNAL: return "Internal error.";
+    case QC_ERR_CANCELLED: return "Cancelled.";
   }
   return "Unknown.";
 }
@@ -285,7 +290,7 @@ qc_status qc_doc_get_info(qc_doc *d, qc_doc_info *out) {
 qc_status qc_page_size(qc_doc *d, int page, double *w, double *h, int *rotation) {
   if (!d || !w || !h) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
-    if (!d->view->pageSize(page, *w, *h)) return QC_ERR_ARGUMENT;
+    if (!d->view->pageExtent(page, *w, *h)) return QC_ERR_ARGUMENT;
     if (rotation) {
       auto r = QPDFPageDocumentHelper(*d->pdf).getAllPages().at(page).getAttribute("/Rotate", false);
       *rotation = r.isNumber() ? ((int(r.getNumericValue()) % 360) + 360) % 360 : 0;
@@ -302,6 +307,24 @@ qc_status qc_page_render(qc_doc *d, int page, double scale, uint8_t *rgba, int w
     if (i.px.empty()) return QC_ERR_ARGUMENT;
     for (int y = 0; y < height; y++) memcpy(rgba + size_t(y) * stride, i.at(0, y), size_t(width) * 4);
     return QC_OK;
+  });
+}
+
+qc_status qc_page_draw(qc_doc *d, int page, int pageWidth, int pageHeight, int left, int top, uint8_t *rgbx,
+                       int width, int height, int stride, qc_should_cancel shouldCancel, void *context) {
+  if (!d || !rgbx || page < 0 || page >= d->pages || width <= 0 || height <= 0) return QC_ERR_ARGUMENT;
+  if (width > 32768 || height > 32768 || int64_t(width) * height > 100000000 || stride / 4 < width) return QC_ERR_ARGUMENT;
+  // PDFium places the page with 32-bit numbers.
+  constexpr int kMost = 1 << 20;
+  if (pageWidth <= 0 || pageHeight <= 0 || pageWidth > kMost || pageHeight > kMost) return QC_ERR_ARGUMENT;
+  if (left < 0 || top < 0 || left > pageWidth - width || top > pageHeight - height) return QC_ERR_ARGUMENT;
+  return guarded(d, [&] {
+    if (shouldCancel && shouldCancel(context)) return QC_ERR_CANCELLED;
+    switch (d->view->draw(page, pageWidth, pageHeight, left, top, rgbx, width, height, stride, shouldCancel, context)) {
+      case View::Done: return QC_OK;
+      case View::Cancelled: return QC_ERR_CANCELLED;
+      default: d->note("This page can't be drawn."); return QC_ERR_FILE;
+    }
   });
 }
 
@@ -571,15 +594,20 @@ qc_status qc_doc_save_file(qc_doc *d, const char *path) {
   if (!d || !path) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
     const std::string tmp = std::string(path) + ".partial";
-    {
-      std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-      f.write(d->bytes->data(), std::streamsize(d->bytes->size()));
-      f.close();
-      if (!f) {
-        std::remove(tmp.c_str());
-        d->error = "The file couldn't be written.";
-        return QC_ERR_FILE;
-      }
+    // Without fsync, a power cut after the rename could leave an empty file in place of the old one.
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    bool written = fd >= 0;
+    for (size_t at = 0; written && at < d->bytes->size();) {
+      const ssize_t n = write(fd, d->bytes->data() + at, std::min<size_t>(d->bytes->size() - at, 1u << 30));
+      if (n > 0) at += size_t(n);
+      else if (n == 0 || errno != EINTR) written = false;
+    }
+    written = written && fsync(fd) == 0;
+    if (fd >= 0) written = close(fd) == 0 && written;
+    if (!written) {
+      std::remove(tmp.c_str());
+      d->error = "The file couldn't be written.";
+      return QC_ERR_FILE;
     }
     if (std::rename(tmp.c_str(), path) != 0) {
       std::remove(tmp.c_str());

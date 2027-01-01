@@ -1,6 +1,7 @@
 #include "view.h"
 
 #include <fpdf_edit.h>
+#include <fpdf_progressive.h>
 #include <fpdf_text.h>
 #include <fpdfview.h>
 
@@ -52,6 +53,43 @@ bool View::pageSize(int page, double &w, double &h) {
   w = FPDF_GetPageWidthF(p);
   h = FPDF_GetPageHeightF(p);
   return true;
+}
+
+bool View::pageExtent(int page, double &w, double &h) {
+  FS_SIZEF size{};
+  if (!doc_ || page < 0 || page >= pageCount() || !FPDF_GetPageSizeByIndexF(doc_, page, &size)) return false;
+  w = size.width;
+  h = size.height;
+  return true;
+}
+
+View::Drawn View::draw(int page, int pageW, int pageH, int left, int top, uint8_t *px, int w, int h, int stride,
+                       int (*shouldCancel)(void *), void *context) {
+  auto *p = load(page);
+  if (!p) return Failed;
+  FPDF_BITMAP bmp = FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRx, px, stride);
+  if (!bmp) return Failed;
+  FPDFBitmap_FillRect(bmp, 0, 0, w, h, 0xFFFFFFFF);
+  struct Pause : IFSDK_PAUSE {
+    int (*ask)(void *);
+    void *context;
+  } pause{};
+  pause.version = 1;
+  pause.ask = shouldCancel;
+  pause.context = context;
+  pause.NeedToPauseNow = [](IFSDK_PAUSE *self) -> FPDF_BOOL {
+    auto *me = static_cast<Pause *>(self);
+    return me->ask && me->ask(me->context);
+  };
+  const int state = FPDF_RenderPageBitmap_Start(bmp, p, -left, -top, pageW, pageH, 0,
+                                                FPDF_REVERSE_BYTE_ORDER | FPDF_ANNOT, &pause);
+  FPDF_RenderPage_Close(p);
+  FPDFBitmap_Destroy(bmp);
+  if (state == FPDF_RENDER_TOBECONTINUED) return Cancelled;
+  if (state != FPDF_RENDER_DONE) return Failed;
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) px[size_t(y) * stride + size_t(x) * 4 + 3] = 255;
+  return Done;
 }
 
 Image View::render(int page, double scale, double left, double top, int w, int h, bool annotations) {

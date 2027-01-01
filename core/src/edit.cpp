@@ -837,7 +837,7 @@ void Planner::rankCandidates(const std::set<std::u32string> &missing) {
     if (!covered) continue;
     c.allowed = mayEmbed(face.fsType(), c.detail);
     if (f->face) {
-      c.match = compareFonts(*f, face);
+      c.match = comparison(*f, id);
       if (!sameFont(*f, id).first && c.detail.empty()) c.detail = sameFont(*f, id).second;
     }
     plan_.candidates.push_back(std::move(c));
