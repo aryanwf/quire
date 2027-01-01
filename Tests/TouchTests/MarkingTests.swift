@@ -182,6 +182,21 @@ final class MarkingTests: TouchTestCase {
         wait("the stamp is gone") { !stamp.exists }
     }
 
+    /// The stroke is stored two seconds later, and the row above the modes changes meanwhile.
+    func testThePicturePickerStaysOpenWhileMarksAreStored() throws {
+        try openInvoice()
+        draw(from: CGVector(dx: 0.3, dy: 0.5), to: CGVector(dx: 0.6, dy: 0.55))
+        tap(app.buttons["Stamp"], "Stamp")
+        tap(app.buttons["Picture"], "Picture")
+        let cancel = app.buttons["Cancel"].firstMatch
+        see(cancel, "the picture picker")
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 6))
+        XCTAssertTrue(cancel.exists, "the picker closed by itself")
+        tap(cancel, "Cancel")
+        wait("the picker is closed") { !cancel.exists }
+        see(drawing, "the stroke")
+    }
+
     // MARK: Notes
 
     func testANoteIsWrittenReadChangedAndDeleted() throws {

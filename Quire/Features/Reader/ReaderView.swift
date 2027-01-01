@@ -86,6 +86,7 @@ struct ReaderView: View {
             }
             .ignoresSafeArea()
         }
+        .modifier(PicturePicker(marking: session.marking))
         .onChange(of: scenePhase) { _, phase in
             // The app may not come back.
             if phase == .background { session.pages.store(in: library) }

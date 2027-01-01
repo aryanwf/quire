@@ -6,16 +6,33 @@ extension Marking {
     var hasSentence: Bool { needsAttention || isWaiting }
 }
 
+/// Chooses a picture for a stamp. It belongs to the reader, which stays on the screen while the dock changes.
+struct PicturePicker: ViewModifier {
+    @Bindable var marking: Marking
+    @State private var picked: PhotosPickerItem?
+
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(isPresented: $marking.isPickingPicture, selection: $picked, matching: .images)
+            .onChange(of: picked) { _, item in
+                guard let item else { return }
+                picked = nil
+                Task {
+                    guard let data = try? await item.loadTransferable(type: Data.self) else { return marking.problem = "This picture can't be read." }
+                    await marking.placePicture(from: data)
+                }
+            }
+    }
+}
+
 /// The row above the modes while marking. It is always one row, which shows what can be done next: the tools, the kinds of
 /// shapes or stamps, the colours, or what belongs to the selected mark.
 struct MarkDock: View {
     let marking: Marking
     let unlock: () -> Void
-    @State private var isPicking = false
-    @State private var picked: PhotosPickerItem?
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if let question = marking.question {
                 sentence(question) {
                     word("Mark anyway", isMain: true) { marking.answer(true) }
@@ -47,15 +64,6 @@ struct MarkDock: View {
             }
         }
         .frame(minHeight: minimumTarget)
-        .photosPicker(isPresented: $isPicking, selection: $picked, matching: .images)
-        .onChange(of: picked) { _, item in
-            guard let item else { return }
-            picked = nil
-            Task {
-                guard let data = try? await item.loadTransferable(type: Data.self) else { return marking.problem = "This picture can't be read." }
-                await marking.placePicture(from: data)
-            }
-        }
     }
 
     // MARK: Layout
@@ -161,7 +169,7 @@ struct MarkDock: View {
         ForEach(StampMaker.words, id: \.self) { stamp in
             MarkWord(stamp, isOn: false) { marking.placeStamp(stamp) }
         }
-        MarkWord("Picture", isOn: false) { isPicking = true }
+        MarkWord("Picture", isOn: false) { marking.isPickingPicture = true }
     }
 
     private var back: some View {

@@ -49,6 +49,7 @@ final class Marking {
     var scope = Scope.none { didSet { if scope != oldValue { scopeChanged() } } }
     var settings = MarkSettings.load() { didSet { if settings != oldValue { settings.save() } } }
     var row = Row.tools
+    var isPickingPicture = false
     var permissions: MarkPermissions?
     /// The selected mark as it is now.
     private(set) var selection: PageMark?
