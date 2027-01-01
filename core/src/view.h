@@ -28,6 +28,7 @@ struct ViewChar {
 
 struct ViewObject {
   Rect box;
+  Rect ink;  // without the margin PDFium adds around strokes
   bool image = false;
 };
 

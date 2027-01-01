@@ -979,6 +979,22 @@ struct Plan {
   }
 };
 
+// Underlines and strike-throughs, filled or stroked, and lines that have nothing to do with the text.
+TEST(decoration_is_flagged) {
+  Doc d(read(dir + "/decoration.pdf"));
+  int marks = 0, rules = 0;
+  for (auto &r : rows(d.d, 0)) {
+    Plan p(d.d, r.text, r.text.substr(0, 4) + " " + r.text.substr(r.text.size() - 2));
+    qc_plan_info i{};
+    CHECK(qc_plan_get_info(p.plan, &i) == QC_OK && i.can_apply);
+    const bool mark = contains(r.text, "Mark");
+    CHECK_MSG(bool(i.flags & QC_FLAG_DECORATION) == mark, r.text);
+    (mark ? marks : rules)++;
+    Plan same(d.d, r.text, r.text);
+    CHECK(qc_plan_get_info(same.plan, &i) == QC_OK && !(i.flags & QC_FLAG_DECORATION));
+  }
+  CHECK(marks == 14 && rules == 5);
+}
 TEST(api_stale) {
   Doc d(read(dir + "/plain.pdf"));
   Plan a(d.d, OLD, NEW), b(d.d, "First line stays", "First line");

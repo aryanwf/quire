@@ -62,7 +62,7 @@ All calls reported success. Lost along the way: non-RGB colours (whole pages tur
 
 - One line at a time. A longer line isn't re-wrapped. Running over other content needs the caller's consent. Leaving the page or a clip frame is refused, and so is any edit that would hide a letter.
 - Refused: Type 3 fonts, hidden text over scans, invisible and mirrored text, outlined text, right-to-left, Indic and vertical text, predefined CJK character maps, overprinted copies (fake bold), letters with several shapes in one font (small capitals), and fonts whose OS/2 bits don't allow editing.
-- Underlines and other drawn decoration don't follow the text. The plan flags them (`QC_FLAG_DECORATION`).
+- Underlines and other drawn decoration don't follow the text. The plan flags them (`QC_FLAG_DECORATION`). It is judged by the drawn line itself, filled or stroked, so a fraction bar or a letter drawn as a shape can count as one.
 - Accents drawn apart from their letter, as in TeX files, move with it but can't be edited.
 - Horizontal words inside vertical text are lines of their own: the characters around them don't move.
 - The alignment is guessed from the lines around (`QC_ANCHOR_AUTO`). A line on its own counts as left-aligned, so the app should offer the choice.

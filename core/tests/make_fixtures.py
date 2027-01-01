@@ -857,6 +857,23 @@ def files():
     mid = lambda t, size, y: "BT /F1 %d Tf %.3f %d Td %s Tj ET\n" % (size, 300 - w(t, size) / 2, y, lit(t))
     both("centred", mid("Invoice total", 24, 600) + mid("Invoice number 12345", 15, 575),
          mid("Invoice", 24, 600) + mid("Invoice number 12345", 15, 575))
+    # Lines with something drawn along them, named after whether it belongs to the text.
+    line, rows = lambda x0, y, x1, w: "%g w %g %g m %g %g l S " % (w, x0, y, x1, y), []
+    for width_, gap in ((0.4, 1.3), (0.5, 2.5), (0.8, 4), (1, 2), (1.3, 3)):
+        rows.append(("Mark", lambda y, x, v=width_, g=gap: line(72, y - g, x, v)))
+        rows.append(("Mark", lambda y, x, v=width_, g=gap: "72 %g %g %g re f " % (y - g - v / 2, x - 72, v)))
+    rows += [("Mark", lambda y, x: line(72, y + 4, x, 0.8)), ("Mark", lambda y, x: "72 %g %g 0.7 re f " % (y + 3.5, x - 72)),
+             ("Mark", lambda y, x: "q 0.1 0 0 0.1 0 0 cm %s Q " % line(720, 10 * y - 30, 10 * x, 8)),
+             ("Mark", lambda y, x: line(110, y - 2, 140, 0.8)),
+             ("Rule", lambda y, x: line(60, y - 7, 400, 0.5)), ("Rule", lambda y, x: line(60, y + 13, 400, 0.8)),
+             ("Rule", lambda y, x: "0.8 w 60 %g 200 22 re S " % (y - 6)), ("Rule", lambda y, x: line(x + 40, y - 2, x + 90, 0.8)),
+             ("Rule", lambda y, x: "0.9 g 72 %g %g 14 re f 0 g " % (y - 3, x - 72))]
+    page = ""
+    for i, (kind, draw) in enumerate(rows):
+        t, y = "%s number %d" % (kind, 11 + i), 760 - 35 * i
+        page += draw(y, 72 + w(t, 13)) + at(72, y, lit(t), size=13)
+    pdf = Pdf()
+    write("decoration.pdf", document(pdf, [page], {"F1": body(pdf)}))
     # White letters on a dark box that is just wide enough, in a font the viewer supplies.
     pdf = Pdf()
     f = pdf.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")

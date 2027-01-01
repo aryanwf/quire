@@ -818,6 +818,7 @@ void Planner::findConsequences() {
   for (auto &o : view_.objects(rq_.page)) {
     double a0, a1, u0, u1;
     runInto(o.box, a0, a1, u0, u1);
+    spanOf(o.ink, a0, a1, u0, u1);
     if (moves && u1 - u0 < 0.12 * line_.size && u0 > -0.35 * line_.size && u1 < 0.5 * line_.size &&
         a0 > -0.1 * len - line_.size && a1 < 1.1 * len + line_.size && a1 - a0 > 0.5 * line_.size && a1 > 0 && a0 < len)
       plan_.flags |= QC_FLAG_DECORATION;

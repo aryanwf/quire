@@ -245,6 +245,25 @@ Outline View::outline(int page, int charIndex, char32_t letter) {
   return out;
 }
 
+// Box of a path's points and the width of its stroke; empty when it is too long to be a simple line.
+static Rect pathInk(FPDF_PAGEOBJECT o, const Matrix &outer) {
+  Rect r;
+  FS_MATRIX f;
+  const int n = FPDFPath_CountSegments(o);
+  if (n <= 0 || n > 400 || !FPDFPageObj_GetMatrix(o, &f)) return r;
+  const Matrix m = Matrix{f.a, f.b, f.c, f.d, f.e, f.f} * outer;
+  for (int i = 0; i < n; i++) {
+    float x = 0, y = 0;
+    if (FPDFPathSegment_GetPoint(FPDFPath_GetPathSegment(o, i), &x, &y)) r.add(m.apply(x, y));
+  }
+  int fill = 0;
+  FPDF_BOOL stroke = 0;
+  float width = 0;
+  if (FPDFPath_GetDrawMode(o, &fill, &stroke) && stroke && FPDFPageObj_GetStrokeWidth(o, &width))
+    r = r.grown(width / 2 * std::sqrt(std::fabs(m.det())));
+  return r;
+}
+
 static void collect(FPDF_PAGEOBJECT o, const Matrix &m, int depth, std::vector<ViewObject> &out) {
   int type = FPDFPageObj_GetType(o);
   if (type == FPDF_PAGEOBJ_FORM) {
@@ -269,6 +288,8 @@ static void collect(FPDF_PAGEOBJECT o, const Matrix &m, int depth, std::vector<V
   v.box.add(m.apply(r, b));
   v.box.add(m.apply(l, t));
   v.box.add(m.apply(r, t));
+  v.ink = v.image ? v.box : pathInk(o, m);
+  if (v.ink.x1 < v.ink.x0) v.ink = v.box;
   out.push_back(v);
 }
 
