@@ -771,6 +771,8 @@ def files():
     field = pdf.add("<< /Type /Annot /Subtype /Widget /FT /Tx /T (total) /V (12) /F 4 /Rect [300 300 400 400] /AP << /N %d 0 R >> >>" % look)
     write("form_field.pdf", document(pdf, [at(72, 600, lit(OLD))], {"F1": f}, page_extra="/Annots [%d 0 R]" % field,
                                catalog="/AcroForm << /Fields [%d 0 R] >>" % field))
+    pdf = Pdf()
+    write("colour.pdf", document(pdf, ["1 0.502 0 rg 200 200 200 200 re f"], {"F1": body(pdf)}))
     # A point wide and endlessly long.
     pdf = Pdf()
     write("endless_page.pdf", document(pdf, [at(0, 0, lit(OLD))], {"F1": body(pdf)}, media="0 0 1 1%s.0" % ("0" * 20)))

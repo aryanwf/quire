@@ -68,7 +68,7 @@ class EngineTestCase: XCTestCase {
 }
 
 extension CGImage {
-    /// Red, green, blue and one unused byte per pixel, without padding.
+    /// Blue, green, red and one unused byte per pixel, without padding.
     var pixels: [UInt8] {
         #if canImport(CoreGraphics)
         guard let data = dataProvider?.data as Data? else { return [] }

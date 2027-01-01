@@ -46,7 +46,7 @@ class View {
   // The same without reading the page's content, so it is quick for every page of a long file.
   bool pageExtent(int page, double &w, double &h);
   enum Drawn { Done, Cancelled, Failed };
-  // Draws part of the page at the given size in pixels straight into RGBX rows.
+  // Draws part of the page at the given size in pixels straight into BGRX rows.
   Drawn draw(int page, int pageW, int pageH, int left, int top, uint8_t *px, int w, int h, int stride,
              int (*shouldCancel)(void *), void *context, const std::string &password);
   // The part of the page starting at (left, top), in displayed points.

@@ -330,9 +330,9 @@ qc_status qc_page_render(qc_doc *d, int page, double scale, uint8_t *rgba, int w
   });
 }
 
-qc_status qc_page_draw(qc_doc *d, int page, int pageWidth, int pageHeight, int left, int top, uint8_t *rgbx,
+qc_status qc_page_draw(qc_doc *d, int page, int pageWidth, int pageHeight, int left, int top, uint8_t *bgrx,
                        int width, int height, int stride, qc_should_cancel shouldCancel, void *context) {
-  if (!d || !rgbx || page < 0 || page >= d->pages || width <= 0 || height <= 0) return QC_ERR_ARGUMENT;
+  if (!d || !bgrx || page < 0 || page >= d->pages || width <= 0 || height <= 0) return QC_ERR_ARGUMENT;
   if (width > 32768 || height > 32768 || int64_t(width) * height > 100000000 || stride / 4 < width) return QC_ERR_ARGUMENT;
   // PDFium places the page with 32-bit numbers.
   constexpr int kMost = 1 << 20;
@@ -340,7 +340,7 @@ qc_status qc_page_draw(qc_doc *d, int page, int pageWidth, int pageHeight, int l
   if (left < 0 || top < 0 || left > pageWidth - width || top > pageHeight - height) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
     if (shouldCancel && shouldCancel(context)) return QC_ERR_CANCELLED;
-    switch (d->view->draw(page, pageWidth, pageHeight, left, top, rgbx, width, height, stride, shouldCancel, context, d->password)) {
+    switch (d->view->draw(page, pageWidth, pageHeight, left, top, bgrx, width, height, stride, shouldCancel, context, d->password)) {
       case View::Done: return QC_OK;
       case View::Cancelled: return QC_ERR_CANCELLED;
       default: d->note("This page can't be drawn."); return QC_ERR_FILE;

@@ -155,10 +155,10 @@ View::Drawn View::draw(int page, int pageW, int pageH, int left, int top, uint8_
     return me->ask && me->ask(me->context);
   };
   const int state = FPDF_RenderPageBitmap_Start(bmp, p, -left, -top, pageW, pageH, 0,
-                                                FPDF_REVERSE_BYTE_ORDER | FPDF_ANNOT, &pause);
+                                                FPDF_ANNOT, &pause);
   FPDF_RenderPage_Close(p);
   if (state == FPDF_RENDER_DONE && fields)
-    FPDF_FFLDraw(fields->handle, bmp, p, -left, -top, pageW, pageH, 0, FPDF_REVERSE_BYTE_ORDER | FPDF_ANNOT);
+    FPDF_FFLDraw(fields->handle, bmp, p, -left, -top, pageW, pageH, 0, FPDF_ANNOT);
   FPDFBitmap_Destroy(bmp);
   if (state == FPDF_RENDER_TOBECONTINUED) return Cancelled;
   if (state != FPDF_RENDER_DONE) return Failed;

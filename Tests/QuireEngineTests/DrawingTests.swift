@@ -24,6 +24,23 @@ final class DrawingTests: EngineTestCase {
         }
     }
 
+    func testColours() async throws {
+        let document = try await open("obstacle.pdf")
+        let pixels = try await document.renderPage(0, pixelWidth: 612).pixels
+        let place = ((792 - 645) * 612 + 250) * 4
+        XCTAssertEqual(Array(pixels[place..<place + 3]), [153, 153, 230], "pink, blue first")
+        #if canImport(CoreGraphics)
+        let image = try await document.renderPage(0, pixelWidth: 612)
+        var seen = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &seen, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: -250, y: -645, width: 612, height: 792))
+        XCTAssertTrue(seen[0] > 220 && (140...165).contains(seen[1]) && (140...165).contains(seen[2]), "red first here: \(seen)")
+        #endif
+    }
+
     func testLimitsTheSizeOfAPage() async throws {
         let document = try await open("letter.pdf")
         let image = try await document.renderPage(0, pixelWidth: 1_000_000)

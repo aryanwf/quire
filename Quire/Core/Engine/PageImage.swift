@@ -1,12 +1,34 @@
 import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics
-#endif
 
-/// Pixels the engine draws into: 4 bytes each, red, green, blue and one unused.
+/// Pixels the engine draws into. They belong to a Core Graphics context in the screen's own format: from any other
+/// one, Core Animation makes a converted copy of every picture it shows, and keeps it as long as the picture.
 final class PixelBuffer {
     let width: Int, height: Int
-    private(set) var bytes: UnsafeMutablePointer<UInt8>?
+    private let context: CGContext
+
+    var bytes: UnsafeMutablePointer<UInt8>? { context.data?.assumingMemoryBound(to: UInt8.self) }
+    var bytesPerRow: Int { context.bytesPerRow }
+
+    init(width: Int, height: Int) throws {
+        self.width = width
+        self.height = height
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                  data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                  bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+              ), context.data != nil else { throw EngineError.internalError("out of memory") }
+        self.context = context
+    }
+
+    /// Shares the pixels. Don't draw into the buffer afterwards.
+    func makeImage() -> CGImage? { context.makeImage() }
+}
+#else
+final class PixelBuffer {
+    let width: Int, height: Int
+    let bytes: UnsafeMutablePointer<UInt8>?
 
     var bytesPerRow: Int { width * 4 }
 
@@ -19,22 +41,8 @@ final class PixelBuffer {
 
     deinit { free(bytes) }
 
-    /// Hands the pixels over without copying them. The buffer is empty afterwards.
     func makeImage() -> CGImage? {
-        guard let bytes else { return nil }
-        #if canImport(CoreGraphics)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let provider = CGDataProvider(dataInfo: nil, data: bytes, size: bytesPerRow * height, releaseData: { _, data, _ in
-                  free(UnsafeMutableRawPointer(mutating: data))
-              }) else { return nil }
-        self.bytes = nil
-        return CGImage(
-            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow, space: space,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
-            decode: nil, shouldInterpolate: true, intent: .defaultIntent
-        )
-        #else
-        return CGImage(width: width, height: height, bytes: Array(UnsafeBufferPointer(start: bytes, count: bytesPerRow * height)))
-        #endif
+        CGImage(width: width, height: height, bytes: Array(UnsafeBufferPointer(start: bytes, count: bytesPerRow * height)))
     }
 }
+#endif

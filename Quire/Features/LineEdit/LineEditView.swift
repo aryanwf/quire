@@ -88,11 +88,14 @@ struct LineEditView: View {
                     .buttonStyle(.word)
             }
         }
-        Picker("Keep in place", selection: $options.anchor) {
-            Text("Automatic").tag(LineAnchor.automatic)
-            Text("Left edge").tag(LineAnchor.left)
-            Text("Centre").tag(LineAnchor.center)
-            Text("Right edge").tag(LineAnchor.right)
+        LabeledContent("Stays in place") {
+            Picker("Stays in place", selection: $options.anchor) {
+                Text("Automatic").tag(LineAnchor.automatic)
+                Text("Left edge").tag(LineAnchor.left)
+                Text("Centre").tag(LineAnchor.center)
+                Text("Right edge").tag(LineAnchor.right)
+            }
+            .labelsHidden()
         }
         .font(AppFont.callout)
         Button(editing.isStoring ? "Saving…" : "Apply") {

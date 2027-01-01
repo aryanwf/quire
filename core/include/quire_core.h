@@ -203,12 +203,12 @@ QC_API qc_status qc_page_render(qc_doc *doc, int page, double scale, uint8_t *rg
 typedef int (*qc_should_cancel)(void *context);
 /*
  * Draws the part (left, top, width, height) of a page that is page_width by page_height pixels large,
- * straight into the caller's 4-byte RGBX rows. Same limits as qc_page_render, for the part. Parts of
+ * straight into the caller's rows of 4 bytes per pixel: blue, green, red and 255, the order screens use. Same limits as qc_page_render, for the part. Parts of
  * the same page size fit together, except that a letter cut by an edge can be smoothed differently:
  * draw a margin and crop it. should_cancel may be NULL; QC_ERR_CANCELLED leaves the rows half drawn.
  */
 QC_API qc_status qc_page_draw(qc_doc *doc, int page, int page_width, int page_height, int left, int top,
-                              uint8_t *rgbx, int width, int height, int stride,
+                              uint8_t *bgrx, int width, int height, int stride,
                               qc_should_cancel should_cancel, void *context);
 /* Converts user space to displayed points with a top-left origin, and back. */
 QC_API qc_status qc_page_to_view(qc_doc *doc, int page, double x, double y, double *vx, double *vy);

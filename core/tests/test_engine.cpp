@@ -1102,6 +1102,13 @@ TEST(api_draw) {
   }
 }
 
+TEST(api_draw_colours) {
+  Doc d(read(dir + "/colour.pdf"));
+  uint8_t dot[16];
+  CHECK(d.status == QC_OK && qc_page_draw(d.d, 0, 612, 792, 300, 792 - 300, dot, 2, 2, 8, nullptr, nullptr) == QC_OK);
+  CHECK_MSG(dot[0] == 0 && dot[1] == 128 && dot[2] == 255 && dot[3] == 255, "blue, green, red, 255");
+}
+
 TEST(api_draw_form) {
   Doc d(read(dir + "/form_field.pdf"));
   std::vector<uint8_t> px(612 * 792 * 4);

@@ -147,9 +147,6 @@ done
 echo "The Inbox was taken in"
 
 # These change the library, so they come last.
-shot 3 light-library-deleted -screenshot deleted
-shot 3 light-recently-deleted -screenshot recently-deleted
-
 shot 6 light-edited -document "Invoice 2041" -screenshot edited -line "2041" -text "1042"
 shot 5 light-edited-reopened -document "Invoice 2041"
 folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Invoice 2041.pdf")")/.."
@@ -164,6 +161,9 @@ folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original
 grep -q /Encrypt "$folder/Original/Bank Statement.pdf"
 if grep -q /Encrypt "$folder/Working/Bank Statement.pdf"; then echo "The working copy is still locked"; exit 1; fi
 echo "The locked document was unlocked"
+
+shot 3 light-library-deleted -screenshot deleted
+shot 3 light-recently-deleted -screenshot recently-deleted
 
 test "$before" = "$(cat "$work"/samples/*/* | shasum -a 256)" || { echo "An opened file was changed"; exit 1; }
 xcrun simctl shutdown "$device"
