@@ -77,12 +77,11 @@ final class FontTests: EngineTestCase {
         XCTAssertNoThrow(try library.data(for: added[0]))
     }
 
-    func testReadsCollections() throws {
-        let fonts = try ["InstrumentSans-Regular.ttf", "InstrumentSerif-Regular.ttf"].map { try Data(contentsOf: appFontFile($0)) }
+    private func collection(of fonts: [Data]) -> Data {
         func number(_ value: Int) -> [UInt8] { [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> $0) } }
-        var collection = Data("ttcf".utf8) + Data(number(0x10000) + number(2)), at = 20
+        var collection = Data("ttcf".utf8) + Data(number(0x10000) + number(fonts.count)), at = 12 + 4 * fonts.count
         for font in fonts { collection += number(at); at += font.count }
-        at = 20
+        at = 12 + 4 * fonts.count
         for font in fonts {
             var moved = font
             for index in 0..<Int(font[5]) {
@@ -93,6 +92,11 @@ final class FontTests: EngineTestCase {
             collection += moved
             at += font.count
         }
+        return collection
+    }
+
+    func testReadsCollections() throws {
+        let collection = collection(of: try ["InstrumentSans-Regular.ttf", "InstrumentSerif-Regular.ttf"].map { try Data(contentsOf: appFontFile($0)) })
         let found = try FontFile.all(in: collection)
         XCTAssertEqual(try found.map { try $0.face(origin: .imported).postScriptName }, ["InstrumentSans-Regular", "InstrumentSerif-Regular"])
 
@@ -101,6 +105,149 @@ final class FontTests: EngineTestCase {
         _ = try library.imported.add(file)
         _ = try library.imported.add(appFontFile("InstrumentSans-Regular.ttf"))
         XCTAssertEqual(library.faces().map(\.postScriptName).sorted(), ["InstrumentSans-Regular", "InstrumentSerif-Regular"])
+        // The sans is now the newer file's, so only the serif is left of the collection.
+        XCTAssertEqual(library.imported.facesByFile().map { $0.map(\.postScriptName) }, [["InstrumentSans-Regular"], ["InstrumentSerif-Regular"]])
+    }
+
+    // MARK: Licences
+
+    /// Where a table's record is in the file, and where the table itself is.
+    private func table(_ tag: String, in font: Data) throws -> (record: Int, start: Int) {
+        let record = try XCTUnwrap((0..<Int(font[5])).map { 12 + $0 * 16 }.first { font[$0..<$0 + 4] == Data(tag.utf8) })
+        return (record, font[record + 8..<record + 12].reduce(0) { $0 << 8 | Int($1) })
+    }
+
+    private func font(_ name: String = "InstrumentSans-Regular.ttf", allowing type: Int) throws -> Data {
+        var font = try Data(contentsOf: appFontFile(name))
+        let start = try table("OS/2", in: font).start
+        font.replaceSubrange(start + 8..<start + 10, with: [UInt8(type >> 8), UInt8(type & 0xFF)])
+        return font
+    }
+
+    /// Hands its font to the engine without asking about the licence.
+    private struct Unchecked: FontProvider {
+        let font: Data
+
+        func faces() -> [FontFace] { (try? FontFile.all(in: font).map { try $0.face(origin: .bundled) }) ?? [] }
+        func data(for face: FontFace) throws -> Data { font }
+    }
+
+    func testTheLicenceRuleIsTheEngines() async throws {
+        let url = try fixture("letter.pdf")
+        func engineAllows(_ font: Data) async throws -> Bool {
+            let library = FontLibrary(imported: FontFolder(folder.appendingPathComponent("none"), origin: .imported), others: [Unchecked(font: font)])
+            let document = try await QuireEngine(fonts: library).openDocument(url)
+            return try await document.plan(line("Invoice total 120", in: document), text: "Invoice sum 120").step == .completed
+        }
+        var allowed = 0
+        // Every usage, alone and with "no subsetting", "bitmaps only" and bits without a meaning.
+        for type in (0..<16).flatMap({ usage in [0, 0x100, 0x200, 0x300, 0x10, 0x8000].map { usage | $0 } }) {
+            let font = try font(allowing: type)
+            let mine = try XCTUnwrap(FontFile.all(in: font).first).isEmbeddable
+            let engine = try await engineAllows(font)
+            XCTAssertEqual(mine, engine, "fsType \(String(type, radix: 16))")
+            if mine { allowed += 1 }
+        }
+        XCTAssertEqual(allowed, 9 * 4)
+
+        // No statement at all: no table, or one of no known version.
+        var unnamed = try font(allowing: 2), unknown = unnamed
+        let (record, start) = try table("OS/2", in: unnamed)
+        unnamed.replaceSubrange(record..<record + 4, with: Data("OS/3".utf8))
+        unknown.replaceSubrange(start..<start + 2, with: [0xFF, 0xFF])
+        for font in [unnamed, unknown] {
+            XCTAssertTrue(try XCTUnwrap(FontFile.all(in: font).first).isEmbeddable)
+            let engine = try await engineAllows(font)
+            XCTAssertTrue(engine)
+        }
+    }
+
+    private func refusal(_ content: Data, _ name: String = "Picked.ttf", file: StaticString = #filePath, line: UInt = #line) throws -> String {
+        let library = try appFonts(), url = folder.appendingPathComponent(name)
+        try content.write(to: url)
+        defer { XCTAssertEqual(library.faces(), [], file: file, line: line) }
+        do {
+            _ = try library.imported.add(url)
+            XCTFail("It was imported", file: file, line: line)
+            return ""
+        } catch {
+            guard case EngineError.unusableFont(let message) = error else {
+                XCTFail("\(error)", file: file, line: line)
+                return ""
+            }
+            XCTAssertFalse(message.contains("fsType") || message.contains("bits"), message, file: file, line: line)
+            return message
+        }
+    }
+
+    func testSaysWhyAFontCantBeImported() throws {
+        let font = try Data(contentsOf: appFontFile("InstrumentSans-Regular.ttf"))
+        let forbidden = try refusal(self.font(allowing: 2))
+        XCTAssertTrue(forbidden.hasPrefix("The maker of Instrument Sans"), forbidden)
+        XCTAssertEqual(try refusal(self.font(allowing: 4)), forbidden)
+        XCTAssertTrue(try refusal(Data()).contains("empty"))
+        XCTAssertTrue(try refusal(Data("wOF2".utf8) + font).contains("websites"))
+        XCTAssertTrue(try refusal(Data("%PDF-1.7".utf8), "Letter.pdf").contains(".otf"))
+        XCTAssertTrue(try refusal(font.prefix(font.count / 2)).contains("damaged"))
+
+        func renaming(_ tag: String, to other: String) throws -> Data {
+            var changed = font
+            let record = try table(tag, in: font).record
+            changed.replaceSubrange(record..<record + 4, with: Data(other.utf8))
+            return changed
+        }
+        XCTAssertTrue(try refusal(renaming("GPOS", to: "fvar")).contains("variable"))
+        XCTAssertTrue(try refusal(renaming("glyf", to: "none")).contains("letter shapes"))
+        XCTAssertTrue(try refusal(renaming("name", to: "none")).contains("no name"))
+
+        let large = folder.appendingPathComponent("Large.ttf")
+        try Data().write(to: large)
+        let handle = try FileHandle(forWritingTo: large)
+        try handle.truncate(atOffset: UInt64(FontFolder.largestFile + 1))
+        try handle.close()
+        XCTAssertThrowsError(try appFonts().imported.add(large)) { XCTAssertTrue($0.localizedDescription.contains("60 MB"), "\($0)") }
+        for missing in [folder.appendingPathComponent("Nothing.ttf"), folder!] {
+            XCTAssertThrowsError(try appFonts().imported.add(missing)) { XCTAssertTrue($0.localizedDescription.contains("couldn't be read"), "\($0)") }
+        }
+    }
+
+    func testKeepsTheAllowedFontsOfACollection() throws {
+        let library = try appFonts(), file = folder.appendingPathComponent("Some.ttc")
+        try collection(of: [font(allowing: 2), font("InstrumentSerif-Regular.ttf", allowing: 8), font("InstrumentSerif-Italic.ttf", allowing: 0)]).write(to: file)
+        let (faces, leftOut) = try library.imported.addFile(file)
+        XCTAssertEqual(faces.map(\.postScriptName), ["InstrumentSerif-Regular", "InstrumentSerif-Italic"])
+        XCTAssertEqual(leftOut.count, 1)
+        XCTAssertEqual(library.faces(), faces)
+        XCTAssertEqual(library.imported.facesByFile(), [faces])
+        XCTAssertNoThrow(try library.data(for: faces[1]))
+
+        let family = try XCTUnwrap(FontFamily.all(in: library.imported.facesByFile()).first)
+        XCTAssertEqual(family.name, "Instrument Serif")
+        XCTAssertEqual(family.files.map(\.styles), ["Regular, Italic"])
+        XCTAssertEqual(family.files[0].removalQuestion, "Remove all 2 fonts in this file?")
+        try library.imported.remove(faces[0])
+        XCTAssertEqual(library.faces(), [])
+
+        try collection(of: [font(allowing: 2), font("InstrumentSerif-Regular.ttf", allowing: 1)]).write(to: file)
+        XCTAssertThrowsError(try library.imported.add(file))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.imported.folder.path), [])
+    }
+
+    func testGroupsFontsByFamily() {
+        func face(_ family: String, _ full: String, weight: Int = 400, italic: Bool = false) -> FontFace {
+            FontFace(origin: .imported, postScriptName: full.replacingOccurrences(of: " ", with: ""), familyName: family, fullName: full,
+                     weight: weight, isItalic: italic, isMonospaced: false, style: .serif)
+        }
+        let bold = face("Garamond Pro", "GaramondPro-BoldIt", weight: 700, italic: true), regular = face("Garamond Pro", "Garamond Pro")
+        let condensed = face("avenir", "avenir Condensed Bold", weight: 700), stray = face("Garamond Pro", "GaramondPro-It", italic: true)
+        let families = FontFamily.all(in: [[bold], [stray, condensed], [regular]])
+        XCTAssertEqual(families.map(\.name), ["avenir", "Garamond Pro"])
+        XCTAssertEqual(families[0].files.map(\.styles), ["Condensed Bold"])
+        XCTAssertEqual(families[1].files.map(\.styles), ["Regular", "Italic", "Bold italic"])
+        XCTAssertEqual(families[1].files[2].removalQuestion, "Remove “Garamond Pro Bold italic”?")
+        XCTAssertTrue(families[0].files[0].removalNote.contains("Garamond Pro Italic"), "it goes with the other family's font")
+        XCTAssertEqual(face("Odd", "Strange", weight: 1000).styleName, "Black")
+        XCTAssertEqual(face("Odd", "Strange", weight: 1).styleName, "Thin")
     }
 
     func testDamagedFontsAreRefused() throws {
