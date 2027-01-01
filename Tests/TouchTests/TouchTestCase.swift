@@ -24,6 +24,7 @@ class TouchTestCase: XCTestCase {
     // MARK: Starting
 
     /// Starts the app with an empty library, or with these documents already on the shelf, the last one first.
+    /// `arguments` are those of ScreenshotScenario, for a state that no finger can hold still.
     func start(with samples: [String] = [], opening document: String? = nil, arguments: [String] = []) throws {
         app.launchArguments = ["-fresh", "YES"] + arguments
         if !samples.isEmpty {

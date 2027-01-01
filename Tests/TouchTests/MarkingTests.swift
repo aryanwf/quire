@@ -109,14 +109,21 @@ final class MarkingTests: TouchTestCase {
         drag(corner, at: CGVector(dx: 0.5, dy: 0.5), by: CGVector(dx: 40, dy: 30))
         wait("the box is larger") { box.frame.width > moved.width + 25 && box.frame.height > moved.height + 15 && abs(box.frame.minX - moved.minX) < 3 }
         tap(app.buttons["Blue"], "Blue")
-        tap(app.buttons["Done"], "Done")
-        wait("nothing is selected") { !corner.exists }
+        wait("the box is blue") { self.app.buttons["Blue"].isSelected }
+        let width = app.buttons["Width"]
+        wait("the width in a word") { width.exists && width.value as? String == "Medium" }
+        tap(width, "the width")
+        wait("the next width") { width.value as? String == "Thick" }
         let last = box.frame
+        tap(page(1, of: 1), at: CGVector(dx: 0.12, dy: 0.5), "the page beside the box")
+        wait("nothing is selected") { !corner.exists && self.app.buttons["Pen"].exists }
 
-        for _ in 0..<3 { tap(app.buttons["Undo"], "Undo") }
+        // Moved, resized, coloured and made thicker. All four taps count, however quick they are.
+        let undo = app.buttons["Undo"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        for _ in 0..<4 { undo.tap() }
         wait("the box is where it was drawn") { self.isSame(box.frame, first) }
-        for _ in 0..<3 { tap(app.buttons["Redo"], "Redo") }
-        wait("the box is where it was moved") { self.isSame(box.frame, last) }
+        for _ in 0..<4 { tap(app.buttons["Redo"], "Redo") }
+        wait("the box is where it was moved") { self.isSame(box.frame, last) && !self.app.buttons["Redo"].isEnabled }
         restart()
         seeReader(Sample.invoice, pages: 1)
         see(box, "the box after a restart")
@@ -150,12 +157,12 @@ final class MarkingTests: TouchTestCase {
         try openInvoice()
         draw(from: CGVector(dx: 0.25, dy: 0.62), to: CGVector(dx: 0.7, dy: 0.62))
         draw(from: CGVector(dx: 0.25, dy: 0.72), to: CGVector(dx: 0.7, dy: 0.72))
-        wait("the strokes are there") { self.marks("ink").count > 0 }
+        wait("the strokes are there") { self.strokes == 2 }
         tap(app.buttons["Erase"], "Erase")
         draw(from: CGVector(dx: 0.45, dy: 0.58), to: CGVector(dx: 0.45, dy: 0.76))
-        wait("both are gone") { self.marks("ink").count == 0 }
+        wait("both are gone") { self.strokes == 0 }
         tap(app.buttons["Undo"], "Undo")
-        wait("both are back") { self.marks("ink").count > 0 }
+        wait("both are back with one tap") { self.strokes == 2 }
     }
 
     func testAStampIsPlacedAndDeleted() throws {
@@ -228,54 +235,97 @@ final class MarkingTests: TouchTestCase {
         see(drawing, "the stroke again")
     }
 
+    func testQuickTapsGoThroughTheStoredHistory() throws {
+        try openInvoice()
+        for height in [0.6, 0.68, 0.76] { draw(from: CGVector(dx: 0.25, dy: height), to: CGVector(dx: 0.7, dy: height)) }
+        wait("three strokes") { self.strokes == 3 }
+        restart()
+        seeReader(Sample.invoice, pages: 1)
+        wait("three strokes from the file") { self.strokes == 3 }
+        tap(app.buttons["Mark"], "Mark")
+        see(app.buttons["Undo"], "Undo")
+        let undo = app.buttons["Undo"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        for _ in 0..<3 { undo.tap() }
+        wait("all three are gone", for: 40) { self.strokes == 0 }
+    }
+
     func testMarksLinesAndPagesAreUndoneInTheirOrder() throws {
+        let address = "14 Alder Street, second floor"
         try start(with: [Sample.lease], opening: Sample.lease)
         seeReader(Sample.lease, pages: 12)
         tap(app.buttons["Mark"], "Mark")
         draw(from: CGVector(dx: 0.3, dy: 0.05), to: CGVector(dx: 0.7, dy: 0.07), of: 12)
         see(drawing, "the stroke")
 
-        tap(app.buttons["Edit"], "Edit")
-        tap(page(1, of: 12), at: CGVector(dx: 190.0 / 595, dy: 145.0 / 842), "the address")
-        let line = app.textViews["Line"]
-        see(line, "the line")
-        app.typeText("x\n")
-        wait("the line is part of the page again") { !line.exists && self.app.buttons["Library"].exists }
+        go(to: "Edit")
+        openAddress(of: 12)
+        XCTAssertEqual(line.value as? String, address)
+        app.typeText("x")
+        wait("a letter more") { (self.line.value as? String)?.count == address.count + 1 }
+        app.typeText("\n")
+        wait("the line is part of the page again") { !self.line.exists && self.app.buttons["Library"].exists }
 
-        tap(app.buttons["Pages"], "Pages")
+        go(to: "Pages")
         see(app.buttons["Add"], "that the pages can be changed")
-        tap(app.descendants(matching: .any)["Page 3"].firstMatch, "page 3")
+        tap(sheet(3), "page 3")
         tap(app.buttons["Delete"], "Delete")
-        tap(app.buttons["Mark"], "Mark")
+        go(to: "Mark", for: 40)
         wait("a page less", for: 40) { self.page(1, of: 11).exists && self.app.buttons["Undo"].exists }
         see(drawing, "the stroke, still on its page")
 
         tap(app.buttons["Undo"], "Undo")
         wait("the page is back", for: 40) { self.page(1, of: 12).exists && self.app.buttons["Undo"].exists }
         see(drawing, "the stroke")
+
         tap(app.buttons["Undo"], "Undo")
-        wait("the line is as it was") { self.app.buttons["Redo"].isEnabled && self.app.buttons["Undo"].isEnabled }
-        see(drawing, "the stroke")
+        go(to: "Edit", for: 40)
+        openAddress(of: 12)
+        XCTAssertEqual(line.value as? String, address, "The line is as it was")
+        app.typeText("\n")
+        wait("the line is closed") { !self.line.exists && self.app.buttons["Library"].exists }
+
+        go(to: "Mark")
+        see(drawing, "the stroke, which came first")
         tap(app.buttons["Undo"], "Undo")
         wait("the stroke is gone") { self.marks("ink").count == 0 }
     }
 
+    /// The page itself is moved and deleted, and not a copy of it. Its bookmark says where it is.
     func testMarksFollowTheirPage() throws {
         try start(with: [Sample.lease], opening: Sample.lease)
         seeReader(Sample.lease, pages: 12)
+        tap(app.buttons["Bookmark"], "Bookmark")
         tap(app.buttons["Mark"], "Mark")
         draw(from: CGVector(dx: 0.3, dy: 0.05), to: CGVector(dx: 0.7, dy: 0.07), of: 12)
-        tap(app.buttons["Pages"], "Pages")
+        see(drawing, "the stroke")
+        go(to: "Pages")
         see(app.buttons["Add"], "that the pages can be changed")
-        let second = app.descendants(matching: .any)["Page 2"].firstMatch
-        tap(app.descendants(matching: .any)["Page 1"].firstMatch, "page 1")
-        tap(app.buttons["More"], "More")
-        tap(app.buttons["Duplicate"], "Duplicate")
-        wait("the copy is there") { second.isSelected }
+        wait("the first page is bookmarked") { self.isBookmarked(1) }
+        let start = sheet(1).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.9, thenDragTo: sheet(6).coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.6)
+        wait("the page is somewhere else") { (3...6).contains { self.isBookmarked($0) } }
+        let place = (3...6).first { isBookmarked($0) } ?? 0
+
+        go(to: "Read", for: 40)
+        travel(to: 1)
+        wait("the first page is another one, without the stroke") { self.page(1, of: 12).exists && self.marks("ink").count == 0 }
+        travel(to: place)
+        wait("the stroke went along") { self.drawing.exists && self.page(place, of: 12).frame.contains(self.drawing.frame) }
+        restart()
+        seeReader(Sample.lease, pages: 12)
+        travel(to: place)
+        wait("the stroke is there after a restart") { self.drawing.exists && self.page(place, of: 12).frame.contains(self.drawing.frame) }
+
+        go(to: "Pages")
+        see(sheet(place), "the page")
+        tap(sheet(place), "the page")
         tap(app.buttons["Delete"], "Delete")
-        tap(app.buttons["Read"], "Read")
-        wait("the first page is in sight", for: 40) { self.page(1, of: 12).exists && self.pageTab.exists }
-        see(drawing, "the stroke on its page")
+        go(to: "Read", for: 40)
+        wait("a page less", for: 40) { self.pageTab.exists && (self.pageTab.value as? String)?.hasSuffix("of 11") == true }
+        for number in [place, max(place - 2, 1), 1] {
+            travel(to: number)
+            wait("no stroke near page \(number)") { self.page(number, of: 11).exists && self.marks("ink").count == 0 }
+        }
     }
 
     // MARK: Questions
@@ -299,7 +349,100 @@ final class MarkingTests: TouchTestCase {
         XCTAssertFalse(question.waitForExistence(timeout: 2), "It asks only once")
     }
 
+    func testTheQuestionIsAskedWhileReadingToo() throws {
+        let title = "Agreement"
+        try start(with: [title], opening: title)
+        seeReader(title, pages: 1)
+        // "The fee is 400 a year."
+        page(1, of: 1).coordinate(withNormalizedOffset: CGVector(dx: 103.0 / 595, dy: 176.0 / 842)).press(forDuration: 0.8)
+        tap(menuItem("Highlight"), "Highlight in the menu")
+        let question = app.staticTexts["This mark makes the digital signature invalid."]
+        see(question, "the question, without going to Mark")
+        tap(app.buttons["Export"], "Export")
+        XCTAssertFalse(app.buttons["Save"].waitForExistence(timeout: 2), "Nothing goes on before it is answered")
+        tap(app.buttons["Cancel"], "Cancel")
+        wait("the tools are back") { self.app.buttons["Contents"].exists && self.marks("highlight").count == 0 }
+    }
+
+    // MARK: Looks
+
+    /// The words below a highlight that isn't in the file yet show through it. That is up to a property of layers that Apple
+    /// doesn't promise, so this looks at the pixels.
+    func testWordsStayReadableBelowAnUnsavedHighlight() throws {
+        try start(with: [Sample.letter], opening: Sample.letter, arguments: ["-page", "1", "-screenshot", "mark-blend"])
+        let colors = try colorsOfHighlight()
+        XCTAssertLessThan(colors.darkest, 90, "The letters are still dark")
+        XCTAssertGreaterThan(colors.ground.red, 220, "The paper is yellow")
+        XCTAssertLessThan(colors.ground.blue, 190, "The paper is yellow")
+    }
+
+    func testWordsStayReadableBelowAnUnsavedHighlightAtNight() throws {
+        try start(with: [Sample.letter], opening: Sample.letter, arguments: ["-page", "1", "-screenshot", "mark-blend", "-night", "YES"])
+        let colors = try colorsOfHighlight()
+        XCTAssertGreaterThan(colors.lightest, 150, "The letters are still light")
+        XCTAssertLessThan(colors.ground.red, 110, "The paper is still dark")
+    }
+
+    private func colorsOfHighlight(file: StaticString = #filePath, line: UInt = #line) throws -> (darkest: Int, lightest: Int, ground: (red: Int, blue: Int)) {
+        let mark = marks("highlight").firstMatch
+        see(mark, "the highlight", file: file, line: line)
+        wait("the page is drawn", file: file, line: line) { self.darkness() > 0.003 }
+        // Until the page rests and its picture is there.
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 2))
+        let screen = XCUIScreen.main.screenshot().image, scale = screen.scale, area = mark.frame.insetBy(dx: 2, dy: 1)
+        let image = try XCTUnwrap(screen.cgImage?.cropping(to: CGRect(x: area.minX * scale, y: area.minY * scale, width: area.width * scale, height: area.height * scale)))
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = CGContext(data: &pixels, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        var lights: [Int] = [], counts: [Int: Int] = [:]
+        for start in stride(from: 0, to: pixels.count, by: 4) {
+            let red = Int(pixels[start]), green = Int(pixels[start + 1]), blue = Int(pixels[start + 2])
+            lights.append((red * 3 + green * 6 + blue) / 10)
+            counts[red << 8 | blue, default: 0] += 1
+        }
+        let ground = counts.max { $0.value < $1.value }?.key ?? 0
+        return (lights.min() ?? 0, lights.max() ?? 0, (ground >> 8, ground & 0xFF))
+    }
+
     // MARK: Doing
+
+    /// In all pen drawings near the screen, as VoiceOver says it.
+    private var strokes: Int {
+        marks("ink").allElementsBoundByIndex.reduce(0) { $0 + ((($1.value as? String)?.split(separator: " ").first).flatMap { Int($0) } ?? 0) }
+    }
+
+    private var line: XCUIElement { app.textViews["Line"] }
+
+    private func sheet(_ number: Int) -> XCUIElement { app.descendants(matching: .any)["Page \(number)"].firstMatch }
+
+    private func isBookmarked(_ number: Int) -> Bool { sheet(number).exists && (sheet(number).value as? String)?.contains("Bookmarked") == true }
+
+    /// The line below the title of the lease.
+    private func openAddress(of pages: Int) {
+        tap(page(1, of: pages), at: CGVector(dx: 190.0 / 595, dy: 145.0 / 842), "the address")
+        see(line, "the line")
+    }
+
+    /// While something is being stored the modes don't answer, and a person would touch them again.
+    private func go(to mode: String, for seconds: TimeInterval = 20) {
+        let button = app.buttons[mode]
+        wait("\(mode) is chosen", for: seconds) {
+            if button.exists, button.isSelected { return true }
+            if button.exists, button.isHittable, button.isEnabled { button.tap() }
+            return button.exists && button.isSelected
+        }
+    }
+
+    private func travel(to number: Int) {
+        tap(pageTab, "the page tab")
+        let question = app.alerts["Go to page"]
+        see(question, "the question")
+        question.textFields.firstMatch.typeText("\(number)")
+        question.buttons["Go"].tap()
+        wait("page \(number)") { self.pageTab.exists && self.currentPage == number }
+    }
 
     private var drawing: XCUIElement { mark("ink", "Pen drawing") }
     private var words: XCUIElement { app.descendants(matching: .any).matching(identifier: "note words").firstMatch }
