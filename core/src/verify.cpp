@@ -352,6 +352,8 @@ class Checker {
           spots_[&s] = {c.origin, index};
         }
       if (fresh) {
+        if (seen.size() > text.size() && seen.find(text) != std::u32string::npos)
+          return fail(quoted(text) + " would be mixed up with the letters that are already there.");
         if (!sameLetter(seen, text))
           return fail("PDFium reads " + (seen.empty() ? std::string("nothing") : quoted(seen)) + " where " +
                       quoted(text) + " was typed.");
@@ -463,9 +465,9 @@ class Checker {
     for (auto &l : letters) {
       auto hidden = [&](bool all) {
         if (l.fresh || plan_.restyled())
-          return fail(quoted(l.text) + (all ? plan_.recolor ? " isn't visible on the saved page. It may be covered or cut off, or its background has the same colour."
-                                                            : " isn't visible on the saved page. It may be covered or cut off."
-                                            : " isn't drawn completely on the saved page."));
+          return fail(quoted(l.text) + (all ? plan_.recolor ? " couldn't be seen there. It would be covered, cut off, or have the colour of its background."
+                                                            : " couldn't be seen there. It would be covered or cut off."
+                                            : " would be partly covered or cut off there."));
         return fail("The edit moves " + quoted(l.text) + " to a place where it is covered or cut off.");
       };
       const Matrix m = l.shape * pixels;
