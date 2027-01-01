@@ -1167,7 +1167,7 @@ TEST(size_consequences) {
   CHECK_MSG(!(plan("size_in_box", 26).flags & QC_FLAG_COLLISION), "still on its background");
   r = plan("color_on_blue", 0, BLUE);
   CHECK_MSG(r.status == QC_ERR_VERIFY || r.status == QC_ERR_REFUSED, "the colour of the background");
-  CHECK(contains(r.message, "background has the same colour"));
+  CHECK(contains(r.message, "colour of its background"));
   Doc d(read(dir + "/decoration.pdf"));
   for (bool size : {true, false}) {
     o.size = size ? 11 : 0, o.color = size ? -1 : BLUE;
