@@ -36,7 +36,7 @@ struct UpdateSettingsSection: View {
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Label("Update to \(manifest.displayVersion)", systemImage: "arrow.down.circle.fill")
+                            Text("Update to \(manifest.displayVersion)")
                                 .foregroundStyle(AppColor.accent)
                             if let preview = manifest.notesPreview {
                                 Text(preview)
@@ -55,7 +55,7 @@ struct UpdateSettingsSection: View {
                 Button {
                     isUpdateSheetPresented = true
                 } label: {
-                    Label("Installed – restart LiveContainer to finish", systemImage: "checkmark.circle.fill")
+                    Text("Installed. Restart LiveContainer to finish.")
                         .foregroundStyle(AppColor.accent)
                 }
             }
@@ -78,7 +78,7 @@ struct UpdateSettingsSection: View {
                 set: { updater.setAutoCheck($0) }
             ))
         } header: {
-            Text("Updates").foregroundStyle(AppColor.inkSoft)
+            SettingsHead("This version")
         } footer: {
             Text(UpdateConfig.feed.isPublic
                 ? "\(AppInfo.name) checks \(UpdateConfig.feed.slug) at launch, at most every \(Int(UpdateConfig.autoCheckInterval / 3600)) hours. No account needed."
@@ -92,7 +92,7 @@ struct UpdateSettingsSection: View {
         Section {
             tokenRows(updater)
         } header: {
-            Text("GitHub token").foregroundStyle(AppColor.inkSoft)
+            SettingsHead("GitHub token")
         } footer: {
             Text(UpdateConfig.feed.isPublic
                 ? "Not needed. A token only sends checks through the GitHub API, which has a higher rate limit. It's kept in the Keychain and only sent to api.github.com."
@@ -105,11 +105,9 @@ struct UpdateSettingsSection: View {
             if updater.environment.status != .notDetected {
                 ValueRow("App folder", updater.environment.location == .sharedApps ? "Shared" : (updater.environment.location == .privateApps ? "Private" : "Unknown"))
             }
-            NavigationLink {
-                UpdateLogView()
-            } label: {
-                Label("View update log", systemImage: "list.bullet.rectangle")
-            }
+            NavigationLink("Update log") { UpdateLogView() }
+        } header: {
+            SettingsHead("Installing")
         } footer: {
             Text(environmentFooter(updater.environment.status))
             .foregroundStyle(AppColor.inkSoft)
@@ -118,20 +116,16 @@ struct UpdateSettingsSection: View {
 
     // MARK: Rows
 
-    @ViewBuilder
     private func statusRow(_ updater: UpdateManager) -> some View {
-        HStack(alignment: .top, spacing: Spacing.sm) {
-            Image(systemName: statusIcon(updater.checkStatus))
-                .foregroundStyle(statusColor(updater.checkStatus))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(updater.statusText)
-                if case .failed(let error) = updater.checkStatus {
-                    Text(error.message)
-                        .font(AppFont.footnote)
-                        .foregroundStyle(AppColor.inkSoft)
-                }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(updater.statusText)
+            if case .failed(let error) = updater.checkStatus {
+                Text(error.message)
+                    .font(AppFont.footnote)
+                    .foregroundStyle(AppColor.inkSoft)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -202,9 +196,9 @@ struct UpdateSettingsSection: View {
             }
         }
         if let tokenMessage {
-            Label(tokenMessage, systemImage: tokenMessageIsError ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+            Text(tokenMessage)
                 .font(AppFont.footnote)
-                .foregroundStyle(tokenMessageIsError ? AppColor.accent : AppColor.accent)
+                .foregroundStyle(tokenMessageIsError ? AppColor.accent : AppColor.inkSoft)
         }
     }
 
@@ -232,28 +226,6 @@ struct UpdateSettingsSection: View {
         tokenMessage = message
         tokenMessageIsError = !ok
         if ok { Haptics.success() } else { Haptics.error() }
-    }
-
-    // MARK: Styling
-
-    private func statusIcon(_ status: UpdateCheckStatus) -> String {
-        switch status {
-        case .idle: return "clock"
-        case .checking: return "arrow.triangle.2.circlepath"
-        case .upToDate: return "checkmark.circle.fill"
-        case .available: return "arrow.down.circle.fill"
-        case .failed(.feedUnreadable): return "lock"
-        case .failed: return "exclamationmark.triangle.fill"
-        }
-    }
-
-    private func statusColor(_ status: UpdateCheckStatus) -> Color {
-        switch status {
-        case .upToDate, .available: return AppColor.accent
-        case .failed(.feedUnreadable): return AppColor.inkSoft
-        case .failed: return AppColor.accent
-        default: return AppColor.inkSoft
-        }
     }
 
     private func environmentFooter(_ status: LiveContainerStatus) -> String {

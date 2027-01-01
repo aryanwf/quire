@@ -14,4 +14,10 @@ enum Spacing {
 enum Radius {
     static let sm: CGFloat = 6
     static let md: CGFloat = 10
+    static let floating: CGFloat = 16
+    /// A cover has the corners of a book.
+    static let cover: CGFloat = 2
 }
+
+/// The smallest area a finger hits reliably.
+let minimumTarget: CGFloat = 44
