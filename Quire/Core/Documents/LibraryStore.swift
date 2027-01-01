@@ -90,8 +90,7 @@ struct LibraryStore: Sendable {
     /// Bytes a document takes up. An unedited working copy shares its storage with the original, so it counts once.
     func storageUsed(by record: DocumentRecord) -> Int64 {
         guard let copy = files.workingCopy(id: record.id) else { return 0 }
-        let versions = VersionStore(copy: copy).list().reduce(0) { $0 + $1.size }
-        return size(of: copy.original) + (record.editedAt == nil ? 0 : size(of: copy.working)) + versions
+        return size(of: copy.original) + (record.editedAt == nil ? 0 : size(of: copy.working)) + VersionStore(copy: copy).storageUsed()
     }
 
     func workingSize(of record: DocumentRecord) -> Int64 {
