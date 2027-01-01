@@ -576,6 +576,9 @@ TEST(moved_under_cover) {
 // Raised and lowered letters belong to the line and move with it.
 CASE(logo, "Use LATEX now", "I use LATEX now", Done)
 CASE(subscripts, "Use a1 and b2 now", "Use a1 b2 now", Done)
+CASE(long_subscripts, "Now An120x Bnov12x", "Go An120x Bnov12x", Done)
+CASE(loose_accent, "Universit`a now", "I Universit`a now", Done)
+TEST(accent_cant_be_split) { CHECK(fixture("loose_accent", "Universit`a now", "Universit`e now", NotDone).status == QC_ERR_REFUSED); }
 // A smaller word on the same baseline isn't a superscript: new text takes its size.
 CASE(two_sizes, "Auto for each one", "Auto for all one", Done)
 TEST(centred) {
@@ -1024,6 +1027,14 @@ TEST(insertion_order) {
   CHECK(p.apply() == QC_OK);
   const std::string text = poppler(d.bytes());
   CHECK_MSG(text.empty() || contains(text, "Invoice sum total 120"), text);
+}
+TEST(spaces_move_with_their_words) {
+  Doc d(read(dir + "/wide_gap.pdf"));
+  Plan p(d.d, "Invoice sum: total for all", "Invoice sum: one total for all");
+  CHECK(p.apply() == QC_OK);
+  // A space left behind would be read between the letters that moved over it.
+  const std::string text = poppler(d.bytes(), "-raw -nopgbrk");
+  CHECK_MSG(text.empty() || contains(text, "Invoice sum: one total for all") || contains(text, "Invoice sum: one  total for all"), text);
 }
 TEST(order_after_a_raised_letter) {
   Doc d(read(dir + "/dagger.pdf"));

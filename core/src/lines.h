@@ -15,6 +15,7 @@ struct Item {
   double pos = 0, end = 0;  // distance along the line, user space units
   // Set when this letter must not be replaced on its own.
   bool locked = false;
+  double lead = 0;  // for an accent: where it starts relative to the letter after it
   std::u32string seen;  // what PDFium reads here; empty if nothing
   int seenIndex = -1;
   bool isGap() const { return glyph < 0; }

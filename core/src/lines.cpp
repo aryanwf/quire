@@ -185,11 +185,45 @@ struct Builder {
       }
       std::vector<Item> rest;
       for (auto &g : groups) {
-        while (!g.empty() && g.back().isSpace() && groups.size() > 1) g.pop_back();
-        if (g.empty() || ((groups.size() > 1 && g.size() > 4) || !attach(lines, s, g))) rest.insert(rest.end(), g.begin(), g.end());
+        const auto letters = std::count_if(g.begin(), g.end(), [](const Item &i) { return !i.isSpace(); });
+        if (letters == 0 || (groups.size() > 1 && letters > 12) || !attach(lines, s, g)) rest.insert(rest.end(), g.begin(), g.end());
       }
+      if (std::all_of(rest.begin(), rest.end(), [](const Item &i) { return i.isSpace(); })) rest.clear();
       s.items = std::move(rest);
     }
+    for (auto &s : lines) {
+      // An accent drawn apart from its letter, above it or below.
+      if (!s.items.empty() && std::all_of(s.items.begin(), s.items.end(), [](const Item &i) { return i.isSpace() || isSpacingAccent(i.text); })) {
+        std::vector<Item> rest;
+        for (auto &i : s.items)
+          if (i.isSpace() || !attachAccent(lines, s, i)) rest.push_back(i);
+        if (std::all_of(rest.begin(), rest.end(), [](const Item &i) { return i.isSpace(); })) rest.clear();
+        s.items = std::move(rest);
+      }
+    }
+  }
+
+  // The accent and its letter stay together: neither can be edited alone.
+  bool attachAccent(std::vector<Line> &lines, const Line &s, Item accent) {
+    const Glyph &g = page.content.glyphs[accent.glyph];
+    for (auto &m : lines) {
+      if (&m == &s || m.items.empty() || std::fabs(m.ux - s.ux) > 2e-3 || std::fabs(m.uy - s.uy) > 2e-3) continue;
+      const double a = m.along(g.origin), b = m.along(g.end);
+      for (size_t k = 0; k < m.items.size(); k++) {
+        Item &i = m.items[k];
+        if (i.isSpace() || isSpacingAccent(i.text)) continue;
+        const Glyph &h = page.content.glyphs[i.glyph];
+        const double size = std::hypot(h.trm.c, h.trm.d), up = m.above(g.origin) - m.above(h.origin);
+        if (std::fabs(up) > 0.6 * size || std::min(b, i.end) - std::max(a, i.pos) < 0.5 * (b - a)) continue;
+        accent.pos = a;
+        accent.end = b;
+        accent.lead = a - i.pos;
+        accent.locked = i.locked = true;
+        m.items.insert(m.items.begin() + long(k), accent);
+        return true;
+      }
+    }
+    return false;
   }
 
   static double lastEnd(const std::vector<Item> &items) {
@@ -215,7 +249,7 @@ struct Builder {
       while (k < m.items.size() && m.items[k].pos < from) k++;
       if (k == 0) continue;
       // The raised "A" of the LaTeX logo reaches far over the "L".
-      const double reach = up > 0.1 * m.size ? 0.42 : full ? 0.25 : 0.15;
+      const double reach = up > 0.1 * m.size ? 0.42 : 0.25;
       if (from < m.items[k - 1].end - reach * m.size) continue;
       if (k < m.items.size() && to > m.items[k].pos + (full || up > 0.1 * m.size ? 0.2 : 0.1) * m.size) continue;
       if (full && (k == m.items.size() || from > m.items[k - 1].end + 0.1 * m.size || to < m.items[k].pos - 0.1 * m.size ||
@@ -231,6 +265,7 @@ struct Builder {
       i.end = best->along(g.end);
     }
     best->items.insert(best->items.begin() + long(at), group.begin(), group.end());
+    std::stable_sort(best->items.begin(), best->items.end(), [](const Item &a, const Item &b) { return a.pos < b.pos; });
     return true;
   }
 

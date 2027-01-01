@@ -128,7 +128,7 @@ class Planner {
   std::map<std::pair<const PdfFont *, uint32_t>, int> usedOnPage_, usedOnLine_;
   std::map<std::pair<const PdfFont *, size_t>, std::pair<bool, std::string>> same_;
   std::map<std::pair<const PdfFont *, size_t>, Comparison> compared_;
-  double tracking_ = 0;     // usual gap between letters of this line, in em
+  std::map<const PdfFont *, double> tracking_;  // usual gap between letters, in em
   double spaceWidth_ = -1;  // usual word gap, in em; -1 when unknown
 };
 
@@ -294,7 +294,8 @@ void Planner::chooseStyles() {
 }
 
 void Planner::learnSpacing() {
-  std::vector<double> usual, spaces, pageSpaces;
+  std::vector<double> spaces, pageSpaces;
+  std::map<const PdfFont *, std::vector<double>> usual, usualOnPage;
   for (auto &l : page_.lines) {
     const bool mine = &l == &line_;
     for (size_t k = 0; k < l.items.size(); k++) {
@@ -311,7 +312,7 @@ void Planner::learnSpacing() {
         double r = (i.pos - q.end) / e;
         if (h.font == g.font && std::fabs(r) < 0.25 && std::fabs(em(q.glyph) - e) < 0.01 * e) {
           pairs_[{g.font, h.code.value, g.code.value}].push_back(r);
-          if (mine) usual.push_back(r);
+          (mine ? usual : usualOnPage)[g.font].push_back(r);
         }
       }
       if (!i.isSpace() && q.isSpace() && k >= 2 && !l.items[k - 2].isSpace()) {
@@ -320,10 +321,13 @@ void Planner::learnSpacing() {
       }
     }
   }
-  if (usual.size() >= 3) tracking_ = medianOf(usual);
-  if (std::fabs(tracking_) < 0.004) tracking_ = 0;
+  for (auto *known : {&usualOnPage, &usual})
+    for (auto &u : *known)
+      if (u.second.size() >= 3) tracking_[u.first] = medianOf(u.second);
+  for (auto &t : tracking_)
+    if (std::fabs(t.second) < 0.004) t.second = 0;
   for (auto &p : pairs_)
-    if (std::fabs(medianOf(p.second) - tracking_) > 0.004) kernedPairs_[std::get<0>(p.first)]++;
+    if (std::fabs(medianOf(p.second) - tracking_[std::get<0>(p.first)]) > 0.004) kernedPairs_[std::get<0>(p.first)]++;
   // One or two wide gaps are more likely a table or a form than the usual space.
   if (!spaces.empty() && (spaces.size() >= 3 || medianOf(spaces) < 0.45)) {
     spaceWidth_ = medianOf(spaces);
@@ -579,7 +583,9 @@ double Planner::kerning(const Slot &a, const Slot &b) const {
   };
   auto textOf = [&](const Slot &s) { return s.kept >= 0 ? line_.items[s.kept].text : s.fresh.text; };
   const PdfFont *f = fontOf(a);
-  if (f != fontOf(b)) return tracking_;
+  const auto known = tracking_.find(f);
+  const double usual = known == tracking_.end() ? 0 : known->second;
+  if (f != fontOf(b)) return usual;
   uint32_t ca, cb;
   if (codeOf(a, ca) && codeOf(b, cb)) {
     auto it = pairs_.find({f, ca, cb});
@@ -587,16 +593,16 @@ double Planner::kerning(const Slot &a, const Slot &b) const {
   }
   // Kern unseen pairs only where the document kerns at all.
   auto k = kernedPairs_.find(f);
-  if (k == kernedPairs_.end() || k->second < 3) return tracking_;
+  if (k == kernedPairs_.end() || k->second < 3) return usual;
   const Face *face = f->face.get();
   if (a.kept < 0 && a.fresh.source == NewLetter::Supplied) face = a.fresh.face;
   if (b.kept < 0 && b.fresh.source == NewLetter::Supplied) face = b.fresh.face;
   std::u32string ta = textOf(a), tb = textOf(b);
-  if (!face || !FT_IS_SFNT(face->ft()) || ta.size() != 1 || tb.size() != 1) return tracking_;
+  if (!face || !FT_IS_SFNT(face->ft()) || ta.size() != 1 || tb.size() != 1) return usual;
   int ga = face->gidForUnicode(ta[0]), gb = face->gidForUnicode(tb[0]);
-  if (ga <= 0 || gb <= 0) return tracking_;
+  if (ga <= 0 || gb <= 0) return usual;
   double v = fontKerning(*face, ga, gb) / 1000;
-  return tracking_ + (std::fabs(v) < 0.2 ? v : 0);
+  return usual + (std::fabs(v) < 0.2 ? v : 0);
 }
 
 // Distance between two neighbours of the new line, in user space.
@@ -606,15 +612,17 @@ double Planner::between(size_t ia, size_t ib) const {
   if (a.kept >= 0 && b.kept == a.kept + 1) return items[b.kept].pos - items[a.kept].end;
   auto space = [&](const Slot &s) { return s.kept >= 0 ? items[s.kept].isSpace() : s.fresh.isSpace(); };
   if (space(a)) {
-    if (a.kept >= 0 && a.kept + 1 < int(items.size())) return items[a.kept + 1].pos - items[a.kept].end;
-    return 0;
+    const double lead = b.kept >= 0 ? items[b.kept].lead : 0;
+    if (a.kept >= 0 && a.kept + 1 < int(items.size()))
+      return items[a.kept + 1].pos - items[a.kept + 1].lead - items[a.kept].end + lead;
+    return lead;
   }
   if (space(b)) {
     if (b.kept > 0) return items[b.kept].pos - items[b.kept - 1].end;
     return 0;
   }
   int g = a.kept >= 0 ? items[a.kept].glyph : a.fresh.style;
-  return kerning(a, b) * em(g);
+  return kerning(a, b) * em(g) + (b.kept >= 0 ? items[b.kept].lead : 0);
 }
 
 void Planner::place() {

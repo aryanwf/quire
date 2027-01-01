@@ -814,12 +814,20 @@ def files():
         x, o = 72, ""
         for t, size, up in parts:
             o += "BT /F1 %d Tf %.3f %.3f Td %s Tj ET\n" % (size, x, y + up, lit(t))
-            x += w(t, size)
+            x += w(t, size) - (0.2 * size if t.endswith("A") else 0)  # an index reaches under a slanted letter
         return o
     def both(name, old, new):
         pages(name, lambda t: FIRST + (new if t == NEW else old) + LAST)
     both("subscripts", runs(600, ("Use a", 24, 0), ("1", 15, -5), (" and b", 24, 0), ("2", 15, -5), (" now", 24, 0)),
          runs(600, ("Use a", 24, 0), ("1", 15, -5), (" b", 24, 0), ("2", 15, -5), (" now", 24, 0)))
+    both("long_subscripts", runs(600, ("Now A", 24, 0), ("n120", 15, -5), ("x B", 24, 0), ("nov12", 15, -5), ("x", 24, 0)),
+         runs(600, ("Go A", 24, 0), ("n120", 15, -5), ("x B", 24, 0), ("nov12", 15, -5), ("x", 24, 0)))
+    def accented(before):  # the accent is set by itself, a little above its letter
+        x = 72 + w(before + "Universit", 24)
+        return at(72, 600, lit(before + "Universita now")) + "BT /F1 24 Tf %.3f 604 Td %s Tj ET\n" % (x + (w("a", 24) - w("`", 24)) / 2, lit("`"))
+    both("loose_accent", accented(""), accented("I "))
+    both("wide_gap", "BT /F1 24 Tf 72 600 Td [(Invoice sum: )-700(total for all)] TJ ET\n",
+         "BT /F1 24 Tf 72 600 Td [(Invoice sum: one )-700(total for all)] TJ ET\n")
     both("two_sizes", runs(600, ("Auto ", 24, 0), ("for each one", 17, 0)), runs(600, ("Auto ", 24, 0), ("for all one", 17, 0)))
     both("dagger", runs(600, ("Invoice", 24, 0), ("1", 15, 9)), runs(600, ("Invoice", 24, 0), ("1", 15, 9), (" sum", 24, 0)))
     mid = lambda t, size, y: "BT /F1 %d Tf %.3f %d Td %s Tj ET\n" % (size, 300 - w(t, size) / 2, y, lit(t))
