@@ -294,7 +294,10 @@ enum DocumentImporter {
     }
 
     static func inboxFiles() -> [URL] {
-        (try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        // Names that start with a dot count too: "...And Justice.pdf" is somebody's document.
+        ((try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: [.isDirectoryKey])) ?? []).filter {
+            $0.lastPathComponent != ".DS_Store" && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true
+        }
     }
 
     /// "Open in" by copy leaves a file in the Inbox that belongs to this app. It may be the only one there is, so

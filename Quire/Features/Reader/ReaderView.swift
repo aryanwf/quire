@@ -10,6 +10,7 @@ struct ReaderView: View {
     let library: LibraryModel
     @State private var isContentsPresented = false
     @State private var isExportPresented = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var title: String { library.record(session.id)?.title ?? "" }
 
@@ -100,10 +101,13 @@ struct ReaderView: View {
     }
 
     private var dock: some View {
-        VStack(spacing: 0) {
+        // On its side the phone is short, so everything goes in one row.
+        let isShort = verticalSizeClass == .compact
+        let layout = isShort ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
             if session.mode == .read {
                 ReaderTools(session: session, isContentsPresented: $isContentsPresented)
-                Hairline().padding(.horizontal, Spacing.md)
+                if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             }
             HStack(spacing: 0) {
                 ForEach(ReaderMode.available) { mode in
@@ -114,8 +118,9 @@ struct ReaderView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Modes")
+            .frame(maxWidth: isShort ? 200 : .infinity)
         }
-        .frame(maxWidth: 480)
+        .frame(maxWidth: isShort ? 660 : 480)
         .floatingSurface()
         .padding(.horizontal, Spacing.md)
         .padding(.bottom, Spacing.xxs)

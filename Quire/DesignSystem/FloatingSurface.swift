@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The material of controls that float over a page: Liquid Glass from iOS 26, plain paper before that and for people
-/// who reduce transparency. The glass is tinted so words stay readable over any page, and small
+/// who reduce transparency. The glass is mostly paper, so words stay readable over any page, and small
 /// controls stay solid, because small glass switches between light and dark with the page under it.
 private struct FloatingSurface<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -13,7 +13,9 @@ private struct FloatingSurface<S: InsettableShape>: ViewModifier {
         if #available(iOS 26, *), !reduceTransparency, !isSolid {
             content
                 .environment(\.colorScheme, colorScheme)
-                .glassEffect(.regular.tint(AppColor.surface.opacity(0.88)), in: shape)
+                // Not the glass's own tint, which turns Paper yellow over dark pages.
+                .background { shape.fill(AppColor.surface.opacity(0.84)) }
+                .glassEffect(.regular, in: shape)
         } else {
             content
                 .background {

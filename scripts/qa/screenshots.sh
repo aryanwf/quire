@@ -141,12 +141,14 @@ data="$(xcrun simctl get_app_container "$device" "$bundle" data)"
 xcrun simctl terminate "$device" "$bundle"
 mkdir -p "$data/Documents/Inbox"
 for name in "Bank Statement" "Old Scan" "Invoice 2041"; do
-  { cat "$work"/samples/*/"$name.pdf"; echo "% another copy"; } > "$data/Documents/Inbox/...$name, inbox.pdf"
+  { cat "$work"/samples/*/"$name.pdf"; echo "% another copy"; } > "$data/Documents/Inbox/$name, inbox.pdf"
 done
+cp "$work"/samples/*/"Floor Plan.pdf" "$data/Documents/Inbox/...And a name with dots.pdf"
+echo "% another copy" >> "$data/Documents/Inbox/...And a name with dots.pdf"
 shot 5 light-library-inbox -screenshot library
-test -z "$(ls -A "$data/Documents/Inbox")" || { echo "Files are still in the Inbox"; exit 1; }
-for name in "Bank Statement" "Old Scan" "Invoice 2041"; do
-  ls "$data/Library/Application Support/Documents"/*/Original/"...$name, inbox.pdf" >/dev/null
+test -z "$(ls -A "$data/Documents/Inbox")" || { echo "Still in the Inbox:"; ls -A "$data/Documents/Inbox"; exit 1; }
+for name in "Bank Statement, inbox" "Old Scan, inbox" "Invoice 2041, inbox" "...And a name with dots"; do
+  ls "$data/Library/Application Support/Documents"/*/Original/"$name.pdf" >/dev/null
 done
 echo "The Inbox was taken in"
 
