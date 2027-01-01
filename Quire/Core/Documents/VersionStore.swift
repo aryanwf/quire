@@ -11,6 +11,9 @@ struct DocumentVersion: Codable, Identifiable, Equatable, Sendable {
     /// What was changed after this state, see `TextChange`.
     var change: String?
 
+    /// Which page is which in this state, see `PageOrder`. nil as long as they are the pages of the original.
+    var order: [Int]?
+
     /// Whether the change after this state was made to a line of text, which leaves the pages as they are.
     var isBeforeLineEdit: Bool { label.hasPrefix(Self.lineEdit) }
 
@@ -69,6 +72,21 @@ struct VersionStore: Sendable {
         return list().reduce(0) { $0 + storage(of: $1, seen: &seen) }
     }
 
+    /// Which page is which now.
+    func pageOrder() -> [Int]? { current().order }
+
+    /// The same for a file of this store: a version or the original.
+    func pageOrder(of file: URL) -> [Int]? {
+        list().first { self.file(of: $0) == file }?.order
+    }
+
+    /// For a copy of a document, which has no versions yet but can have other pages than its original.
+    func begin(with order: [Int]?) throws {
+        guard order != nil else { return }
+        try changeDisk { try fileManager.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try write(Journal(steps: Steps(order: order)))
+    }
+
     // MARK: Undo and redo
 
     /// Reads one small file.
@@ -90,6 +108,7 @@ struct VersionStore: Sendable {
             steps.undo.removeLast()
             steps.redo.append(present.id)
             steps.present = target
+            steps.order = pageOrder(of: file(of: target))
             return nil
         }
         return true
@@ -104,6 +123,7 @@ struct VersionStore: Sendable {
             steps.redo.removeLast()
             steps.undo.append(present.id)
             steps.present = target
+            steps.order = pageOrder(of: file(of: target))
             return nil
         }
         return true
@@ -128,10 +148,10 @@ struct VersionStore: Sendable {
     }
 
     /// Makes a finished file the working copy and keeps the previous state as a version. That is one step for `undo`,
-    /// unless `isUndoable` is false: then undo and redo start again with the new file.
+    /// unless `isUndoable` is false: then undo and redo start again with the new file. Pass `order` if the pages changed.
     @discardableResult
     func commit(
-        fileAt newFile: URL, label: String, page: Int? = nil, change: String? = nil, isUndoable: Bool = true, now: Date = Date()
+        fileAt newFile: URL, label: String, page: Int? = nil, change: String? = nil, order: [Int]? = nil, isUndoable: Bool = true, now: Date = Date()
     ) throws -> DocumentVersion {
         guard WorkingCopyStore.looksLikePDF(newFile) else { throw DocumentError.notAPDF }
         if isUndoable, fileManager.contentsEqual(atPath: newFile.path, andPath: copy.working.path) {
@@ -141,7 +161,7 @@ struct VersionStore: Sendable {
         try replaceWorkingCopy(with: newFile, now: now) { steps in
             let (version, isDescribed) = try keepForUndo(steps, label: label, page: page, change: change, now: now)
             previous = version
-            steps = Steps(undo: isUndoable ? steps.undo + [version.id] : [])
+            steps = Steps(undo: isUndoable ? steps.undo + [version.id] : [], order: order ?? steps.order)
             return isDescribed ? nil : version
         }
         guard let previous else { throw DocumentError.cannotStore("its earlier state is missing") }
@@ -167,7 +187,7 @@ struct VersionStore: Sendable {
         if fileManager.contentsEqual(atPath: source.path, andPath: copy.working.path) { return }
         try replaceWorkingCopy(with: source, now: now) { steps in
             let (version, isDescribed) = try keepForUndo(steps, label: label, page: nil, change: nil, now: now)
-            steps = Steps(undo: steps.undo + [version.id], present: present)
+            steps = Steps(undo: steps.undo + [version.id], present: present, order: pageOrder(of: source))
             return isDescribed ? nil : version
         }
     }
@@ -180,6 +200,8 @@ struct VersionStore: Sendable {
         var redo: [UUID] = []
         /// The version that the working copy was made from, if any.
         var present: UUID?
+        /// Of the working copy, as in `DocumentVersion.order`.
+        var order: [Int]?
     }
 
     private struct Journal: Codable {
@@ -224,7 +246,7 @@ struct VersionStore: Sendable {
         }
         return Steps(
             undo: steps.undo.reversed().prefix(while: exists).reversed(), redo: steps.redo.reversed().prefix(while: exists).reversed(),
-            present: steps.present.flatMap { exists($0) ? $0 : nil }
+            present: steps.present.flatMap { exists($0) ? $0 : nil }, order: steps.order
         )
     }
 
@@ -271,7 +293,7 @@ struct VersionStore: Sendable {
         let free = same.filter { !steps.undo.contains($0.id) }
         if let version = free.first(where: { $0.id == steps.present }) ?? free.first {
             let date = nextDate(now)
-            return (DocumentVersion(id: version.id, createdAt: date, label: label, size: version.size, page: page, change: change), false)
+            return (DocumentVersion(id: version.id, createdAt: date, label: label, size: version.size, page: page, change: change, order: version.order), false)
         }
         return (try store(label: label, page: page, change: change, now: now, sharing: same.first), true)
     }
@@ -279,7 +301,7 @@ struct VersionStore: Sendable {
     private func store(label: String, page: Int?, change: String?, now: Date, sharing same: DocumentVersion?) throws -> DocumentVersion {
         try changeDisk { try fileManager.createDirectory(at: folder, withIntermediateDirectories: true) }
         removeIncomplete()
-        let version = DocumentVersion(id: UUID(), createdAt: nextDate(now), label: label, size: size(of: copy.working), page: page, change: change)
+        let version = DocumentVersion(id: UUID(), createdAt: nextDate(now), label: label, size: size(of: copy.working), page: page, change: change, order: pageOrder())
         do {
             try changeDisk {
                 if let same, (try? fileManager.linkItem(at: file(of: same), to: file(of: version))) != nil { return }

@@ -38,9 +38,9 @@ struct WorkingCopyStore: Sendable {
     let root: URL
     private var fileManager: FileManager { .default }
 
-    func importDocument(at source: URL) throws -> WorkingCopy {
+    func importDocument(at source: URL, named name: String? = nil) throws -> WorkingCopy {
         try requireFile(source)
-        return try store(original: source, working: source, fileName: Self.fileName(for: source))
+        return try store(original: source, working: source, fileName: name ?? Self.fileName(for: source))
     }
 
     func duplicate(_ copy: WorkingCopy) throws -> WorkingCopy {

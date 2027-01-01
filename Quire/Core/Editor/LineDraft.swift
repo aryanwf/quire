@@ -6,7 +6,9 @@ import CoreGraphics
 /// A line that was being typed. Kept on the disk until it is stored or given up, so that a call or a crash doesn't
 /// cost any words.
 struct LineDraft: Codable, Equatable, Sendable {
-    let page: Int
+    var page: Int
+    /// Which page is which in the state that `page` belongs to, see `PageOrder`.
+    var order: [Int]?
     /// The line as it is in the document, and where it starts.
     let line: String
     let x: Double, y: Double
@@ -41,7 +43,12 @@ struct LineDraftStore: Sendable {
     /// The unfinished line, if the page still has it. One that is gone is forgotten; if the page can't be read, the
     /// draft stays for another time.
     func resume(with editor: any LineEditor) async throws -> (draft: LineDraft, line: EditableLine, lines: [EditableLine])? {
-        guard let draft = load() else { return nil }
+        guard var draft = load() else { return nil }
+        let order = VersionStore(copy: copy).pageOrder()
+        // Its page may have moved. If it was deleted, the draft waits: undo can bring the page back.
+        guard let page = PageOrder(order).place(of: PageOrder(draft.order).number(at: draft.page)) else { return nil }
+        draft.page = page
+        draft.order = order
         let lines = try await editor.page(draft.page).lines
         guard let line = draft.find(in: lines) else {
             clear()
@@ -57,6 +64,8 @@ struct LineDraftStore: Sendable {
     }
 
     func save(_ draft: LineDraft) {
+        var draft = draft
+        draft.order = VersionStore(copy: copy).pageOrder()
         guard let data = try? JSONEncoder().encode(draft) else { return }
         try? AtomicFile.write(data, to: file)
     }

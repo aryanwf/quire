@@ -121,7 +121,7 @@ final class PasswordBuffer: @unchecked Sendable {
 /// Makes a copy that opens without a password. It takes the right password; nothing is guessed or worked around.
 enum PDFUnlocker {
     static func protection(of url: URL) async throws -> PDFProtection {
-        try await onOwnThread { _ in
+        try await onEngineThread(named: "unlock") { _ in
             var protection = qc_protection()
             let status = url.withUnsafeFileSystemRepresentation { path in
                 path.map { qc_protection_read($0, &protection) } ?? QC_ERR_FILE
@@ -139,20 +139,14 @@ enum PDFUnlocker {
         _ url: URL, to output: URL, password: PasswordBuffer, progress: @escaping @Sendable (_ pagesDone: Int, _ pageCount: Int) -> Void = { _, _ in }
     ) async throws -> UnlockReceipt {
         defer { password.wipe() }
-        return try await onOwnThread { flag in
-            let watcher = Watcher(flag: flag, progress: progress)
+        return try await onEngineThread(named: "unlock") { flag in
+            let watcher = ProgressWatcher(flag: flag, progress: progress)
             var result = qc_unlock_result()
             let status = password.withBytes { bytes in
                 url.withUnsafeFileSystemRepresentation { path in
                     output.withUnsafeFileSystemRepresentation { outputPath in
                         withExtendedLifetime(watcher) {
-                            qc_unlock_file(path, outputPath, bytes.baseAddress, bytes.count, { context, done, count in
-                                guard let context else { return 0 }
-                                let watcher = Unmanaged<Watcher>.fromOpaque(context).takeUnretainedValue()
-                                if watcher.flag.isCancelled { return 1 }
-                                watcher.progress(Int(done), Int(count))
-                                return 0
-                            }, Unmanaged.passUnretained(watcher).toOpaque(), &result)
+                            qc_unlock_file(path, outputPath, bytes.baseAddress, bytes.count, ProgressWatcher.callback, Unmanaged.passUnretained(watcher).toOpaque(), &result)
                         }
                     }
                 }
@@ -179,33 +173,10 @@ enum PDFUnlocker {
     static func removeLeftovers(in folder: URL, from launch: Date) {
         let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
         while let file = files?.nextObject() as? URL {
-            guard file.lastPathComponent.range(of: "^\\.quire-(unlock-[0-9a-f]{16}|save-[A-Za-z0-9]{6}|edit-[0-9A-F-]{36})$", options: .regularExpression) != nil,
+            guard file.lastPathComponent.range(of: "^\\.quire-((unlock|pages)-[0-9a-f]{16}|save-[A-Za-z0-9]{6}|edit-[0-9A-F-]{36})$", options: .regularExpression) != nil,
                   let changed = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   changed < launch else { continue }
             try? FileManager.default.removeItem(at: file)
-        }
-    }
-
-    private final class Watcher {
-        let flag: CancelFlag
-        let progress: @Sendable (Int, Int) -> Void
-
-        init(flag: CancelFlag, progress: @escaping @Sendable (Int, Int) -> Void) {
-            self.flag = flag
-            self.progress = progress
-        }
-    }
-
-    /// Unlocking takes long and gives way after every page, so it has a thread of its own and drawing goes on.
-    private static func onOwnThread<T: Sendable>(_ work: @escaping @Sendable (CancelFlag) throws -> T) async throws -> T {
-        let flag = CancelFlag()
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            return try await withCheckedThrowingContinuation { continuation in
-                Thread.startEngineThread(named: "unlock") { continuation.resume(with: Result { try work(flag) }) }
-            }
-        } onCancel: {
-            flag.cancel()
         }
     }
 }
@@ -229,7 +200,7 @@ private extension PDFProtection {
     }
 }
 
-private extension String {
+extension String {
     /// A C array of characters, which Swift sees as a tuple.
     init<Characters>(fixed characters: Characters) {
         self = withUnsafeBytes(of: characters) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }

@@ -33,6 +33,10 @@ struct DocumentRecord: Codable, Identifiable, Equatable, Sendable {
     var coverAspect: Double?
     var position = ReadingPosition()
     var bookmarks: [Int] = []
+    /// Which page is which in the state that the bookmarks and the position belong to, see `PageOrder`.
+    var order: [Int]?
+    /// On pages that were deleted, by their numbers in `PageOrder`. They come back with the page.
+    var lostBookmarks: [Int] = []
 
     var lastUsedAt: Date { max(openedAt ?? addedAt, addedAt) }
 
@@ -57,6 +61,28 @@ struct DocumentRecord: Codable, Identifiable, Equatable, Sendable {
         coverAspect = try values.decodeIfPresent(Double.self, forKey: .coverAspect)
         position = try values.decodeIfPresent(ReadingPosition.self, forKey: .position) ?? ReadingPosition()
         bookmarks = try values.decodeIfPresent([Int].self, forKey: .bookmarks) ?? []
+        order = try values.decodeIfPresent([Int].self, forKey: .order)
+        lostBookmarks = try values.decodeIfPresent([Int].self, forKey: .lostBookmarks) ?? []
+    }
+
+    /// Takes bookmarks and the place in the book along when the pages have changed.
+    mutating func pagesMoved(to: [Int]?) {
+        let from = order
+        guard from != to else { return }
+        self.order = to
+        let old = PageOrder(from), new = PageOrder(to)
+        let marked = Set(bookmarks.map(old.number) + lostBookmarks)
+        bookmarks = marked.compactMap(new.place).sorted()
+        lostBookmarks = marked.filter { new.place(of: $0) == nil }.sorted()
+        if let page = new.place(of: old.number(at: position.page)) {
+            position.page = page
+        } else {
+            // On to the next page that is still there, or back to the last one before.
+            let count = from?.count ?? pageCount ?? 0
+            let later = (position.page + 1..<max(count, position.page + 1)).lazy.compactMap { new.place(of: old.number(at: $0)) }.first
+            let earlier = (0..<max(position.page, 0)).reversed().lazy.compactMap { new.place(of: old.number(at: $0)) }.first
+            position = ReadingPosition(page: later ?? earlier ?? 0)
+        }
     }
 
     mutating func toggleBookmark(_ page: Int) {
