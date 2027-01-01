@@ -116,11 +116,13 @@ final class ReaderTests: TouchTestCase {
     func testPagesShowsAndOpensAPage() throws {
         try read()
         tap(app.buttons["Pages"], "Pages")
-        tap(app.buttons["Page 17"], "page 17")
+        let sheet = app.descendants(matching: .any)["Page 17"].firstMatch
+        see(sheet, "page 17")
+        sheet.doubleTap()
         wait("page 17") { self.pageTab.exists && self.currentPage == 17 }
 
         tap(app.buttons["Pages"], "Pages")
-        see(app.buttons["Page 17"], "the pages around the current one")
+        see(sheet, "the pages around the current one")
         tap(app.buttons["Read"], "Read")
         wait("still page 17") { self.pageTab.exists && self.currentPage == 17 }
     }
