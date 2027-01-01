@@ -9,6 +9,8 @@ protocol PageRegionRendering: AnyObject {
     func renderRegion(_ region: CGRect, ofPage index: Int, pixelWidth: Int) async throws -> CGImage
 }
 
+extension QuireDocument: PageRegionRendering {}
+
 /// Draws pages for the screen, off the main thread, and remembers the recent ones.
 final class PagePictures: @unchecked Sendable {
     /// 64 MB for a whole page, so zooming far into one can't exhaust the memory. Beyond it pages get softer, not blank.

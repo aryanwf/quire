@@ -2,10 +2,12 @@
 //   test_engine FIXTURES [NAME...]
 //   test_engine FIXTURES --fuzz ROUNDS [--seed N] [--only ROUND] [FILE.pdf...]
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1052,13 +1054,203 @@ TEST(api_two_documents) {
   CHECK(q.apply() == QC_OK);
   CHECK(qc_doc_undo(a.d) == QC_OK && b.info().can_undo);
 }
+TEST(api_draw) {
+  for (const char *name : {"plain", "rotate90"}) {
+    const std::string file = dir + "/" + name + ".pdf";
+    if (!exists(file)) continue;
+    Doc d(read(file));
+    double w = 0, h = 0;
+    CHECK(qc_page_size(d.d, 0, &w, &h, nullptr) == QC_OK);
+    const int W = int(std::lround(w * 2)), H = int(std::lround(h * 2));
+    std::vector<uint8_t> whole(size_t(W) * H * 4), parts(whole.size()), other(whole.size());
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, whole.data(), W, H, W * 4, nullptr, nullptr) == QC_OK);
+    size_t dark = 0;
+    for (size_t i = 0; i < whole.size(); i += 4) dark += whole[i] < 128;
+    CHECK(dark > 100);
+    for (int y = 0; y < H; y += 200)
+      for (int x = 0; x < W; x += 300)
+        CHECK(qc_page_draw(d.d, 0, W, H, x, y, &parts[(size_t(y) * W + x) * 4], std::min(300, W - x),
+                           std::min(200, H - y), W * 4, nullptr, nullptr) == QC_OK);
+    // Only letters cut by an edge may be smoothed differently.
+    size_t uneven = 0;
+    for (int y = 0; y < H; y++)
+      for (int x = 0; x < W; x++) {
+        const size_t at = (size_t(y) * W + x) * 4;
+        const bool edge = std::min(x % 300, 300 - x % 300) <= 40 || std::min(y % 200, 200 - y % 200) <= 40;
+        uneven += !edge && memcmp(&whole[at], &parts[at], 4) != 0;
+      }
+    CHECK_MSG(uneven == 0, "the parts of a page fit together: " + std::to_string(uneven));
+    CHECK(qc_page_render(d.d, 0, 2, other.data(), W, H, W * 4) == QC_OK);
+    size_t different = 0;
+    for (size_t i = 0; i < whole.size(); i++) different += std::abs(int(whole[i]) - int(other[i])) > 64;
+    CHECK_MSG(different * 200 < dark, "both ways of drawing agree: " + std::to_string(different));
+
+    int asked = 0;
+    auto later = [](void *n) { return int(++*static_cast<int *>(n) > 1); };
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, parts.data(), W, H, W * 4, later, &asked) == QC_ERR_CANCELLED);
+    CHECK(asked == 2);
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, parts.data(), W, H, W * 4, nullptr, nullptr) == QC_OK);
+    CHECK_MSG(parts == whole, "drawing works as before after stopping");
+
+    uint8_t px[64];
+    CHECK(qc_page_draw(d.d, 0, W, H, W - 3, 0, px, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 0, W, H, -1, 0, px, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, px, 4, 4, 15, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 0, 1 << 30, H, 0, 0, px, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 99, W, H, 0, 0, px, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+    CHECK(qc_page_draw(d.d, 0, W, H, 0, 0, nullptr, 4, 4, 16, nullptr, nullptr) == QC_ERR_ARGUMENT);
+  }
+}
+
+TEST(api_draw_colours) {
+  Doc d(read(dir + "/colour.pdf"));
+  uint8_t dot[16];
+  CHECK(d.status == QC_OK && qc_page_draw(d.d, 0, 612, 792, 300, 792 - 300, dot, 2, 2, 8, nullptr, nullptr) == QC_OK);
+  CHECK_MSG(dot[0] == 0 && dot[1] == 128 && dot[2] == 255 && dot[3] == 255, "blue, green, red, 255");
+}
+
+TEST(api_draw_form) {
+  Doc d(read(dir + "/form_field.pdf"));
+  std::vector<uint8_t> px(612 * 792 * 4);
+  auto drawn = [&] {
+    CHECK(qc_page_draw(d.d, 0, 612, 792, 0, 0, px.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+    return px[((792 - 350) * 612 + 350) * 4] == 0 && px[((792 - 450) * 612 + 350) * 4] == 255;
+  };
+  CHECK_MSG(drawn(), "a filled field is visible");
+  uint8_t dot[16];
+  CHECK(qc_page_draw(d.d, 0, 612, 792, 350, 792 - 350, dot, 2, 2, 8, nullptr, nullptr) == QC_OK);
+  CHECK_MSG(dot[0] == 0, "also in a part of the page");
+  CHECK(Plan(d.d, OLD, NEW).apply() == QC_OK);
+  CHECK_MSG(drawn(), "and after an edit");
+  CHECK(qc_doc_undo(d.d) == QC_OK && drawn());
+}
+
+TEST(api_odd_rotation) {
+  Doc d(read(dir + "/rotate_odd.pdf"));
+  double w = 0, h = 0, x = 0, y = 0;
+  int turned = 0;
+  CHECK(qc_page_size(d.d, 0, &w, &h, &turned) == QC_OK && w == 792 && h == 612 && turned == 90);
+  CHECK(qc_page_to_view(d.d, 0, 72, 600, &x, &y) == QC_OK && x == 600 && y == 72);
+  CHECK(Plan(d.d, OLD, NEW).apply() == QC_OK);
+}
+
+TEST(api_field_in_the_way) {
+  Doc d(read(dir + "/loose_field.pdf"));
+  std::vector<uint8_t> px(612 * 792 * 4);
+  CHECK(qc_page_draw(d.d, 0, 612, 792, 0, 0, px.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+  CHECK_MSG(px[((792 - 610) * 612 + 420) * 4] == 0, "a field that no form lists is drawn");
+  Plan p(d.d, OLD, "Invoice total 120 120 120");
+  qc_plan_info info;
+  CHECK(qc_plan_get_info(p.plan, &info) == QC_OK && info.can_apply);
+  CHECK_MSG(info.needs_consent == QC_ALLOW_COLLISION && p.apply() == QC_ERR_NEEDS_CONSENT, "text under a field");
+  Plan shorter(d.d, OLD, "Invoice 120");
+  CHECK_MSG(shorter.apply() == QC_OK, "no consent needed when it stays clear");
+}
+
+TEST(api_huge_text) {
+  Doc d(read(dir + "/huge_text.pdf"));
+  const auto start = std::chrono::steady_clock::now();
+  qc_page *p = nullptr;
+  CHECK(qc_page_open(d.d, 0, &p) == QC_OK);
+  qc_page_free(p);
+  CHECK_MSG(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "enormous letters don't stop the engine");
+}
+
+TEST(api_open_to_view) {
+  // The page tree claims one page more than there is.
+  std::string bytes = read(dir + "/plain.pdf");
+  const std::string from = "/Type /Pages /Count 1";
+  const size_t at = bytes.find(from);
+  CHECK(at != std::string::npos);
+  if (at == std::string::npos) return;
+  bytes[at + from.size() - 1] = '2';
+  const std::string path = "/tmp/quire-view-" + std::to_string(getpid()) + ".pdf";
+  std::ofstream(path, std::ios::binary) << bytes;
+  qc_doc *strict = nullptr, *d = nullptr;
+  const qc_status status = qc_doc_open_file(path.c_str(), nullptr, &strict);
+  CHECK(qc_doc_open_to_view(path.c_str(), nullptr, 0, &d) == QC_OK && d);
+  qc_doc_info info{};
+  CHECK(qc_doc_get_info(d, &info) == QC_OK && info.page_count > 0);
+  if (status != QC_OK) {
+    CHECK(info.view_only && !info.can_edit && !strict);
+    double w = 0, h = 0, x = 0, y = 0;
+    int turned = 7;
+    CHECK(qc_page_size(d, 0, &w, &h, &turned) == QC_OK && w == 612 && turned == 0);
+    std::vector<uint8_t> px(612 * 792 * 4);
+    CHECK(qc_page_draw(d, 0, 612, 792, 0, 0, px.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+    CHECK(std::count(px.begin(), px.end(), 0) > 100);
+    qc_page *p = nullptr;
+    CHECK(qc_page_open(d, 0, &p) == QC_ERR_REFUSED && !p && *qc_doc_last_error(d));
+    CHECK(qc_page_to_view(d, 0, 1, 1, &x, &y) != QC_OK && qc_view_to_page(d, 0, 1, 1, &x, &y) != QC_OK);
+    CHECK(qc_doc_undo(d) == QC_ERR_ARGUMENT && qc_doc_save_file(d, path.c_str()) == QC_OK && read(path) == bytes);
+  } else {
+    CHECK_MSG(false, "the file was meant to be too damaged");
+  }
+  qc_doc_free(strict);
+  qc_doc_free(d);
+  Doc ok(read(dir + "/plain.pdf"));
+  CHECK(!ok.info().view_only);
+  for (const char *bad : {"", "hello", "%PDF-1.7\n"}) {
+    std::ofstream(path, std::ios::binary) << bad;
+    CHECK(qc_doc_open_to_view(path.c_str(), nullptr, 0, &d) == QC_ERR_FILE && !d && qc_doc_open_to_view(path.c_str(), nullptr, 1, &d) == QC_ERR_FILE && !d);
+  }
+  for (int fromDisk : {0, 1}) {
+    CHECK(qc_doc_open_to_view("/tmp", nullptr, fromDisk, &d) == QC_ERR_FILE);
+    CHECK(qc_doc_open_to_view((dir + "/enc_rc4.pdf").c_str(), nullptr, fromDisk, &d) == QC_ERR_PASSWORD && !d);
+  }
+  CHECK(qc_doc_open_to_view((dir + "/form_field.pdf").c_str(), nullptr, 1, &d) == QC_OK && d);
+  std::vector<uint8_t> shown(612 * 792 * 4), usual(shown.size());
+  CHECK(qc_page_draw(d, 0, 612, 792, 0, 0, shown.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+  Doc loaded(read(dir + "/form_field.pdf"));
+  CHECK(qc_page_draw(loaded.d, 0, 612, 792, 0, 0, usual.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+  CHECK_MSG(shown == usual, "the same picture from the disk");
+  const uint8_t *data = nullptr;
+  size_t size = 0;
+  CHECK(qc_doc_get_info(d, &info) == QC_OK && info.view_only && qc_doc_get_bytes(d, &data, &size) == QC_ERR_REFUSED);
+  CHECK(qc_doc_save_file(d, path.c_str()) == QC_ERR_REFUSED);
+  qc_doc_free(d);
+  unlink(path.c_str());
+}
+
+TEST(api_endless_page) {
+  rlimit old{}, tight{};
+  getrlimit(RLIMIT_AS, &old);
+  tight = {rlim_t(2) << 30, old.rlim_max};
+  setrlimit(RLIMIT_AS, &tight);
+  {
+    Doc d(read(dir + "/endless_page.pdf"));
+    CHECK(d.status == QC_OK);
+    qc_page *p = nullptr;
+    CHECK_MSG(qc_page_open(d.d, 0, &p) == QC_OK, "without gigabytes of memory");
+    qc_page_free(p);
+  }
+  setrlimit(RLIMIT_AS, &old);
+}
+
+TEST(api_clear_fonts) {
+  Doc d(read(dir + "/missing_q.pdf"));
+  CHECK(d.font("regular") == 0);
+  Plan kept(d.d, "Hamburgefonstiv 120", "Hamburgefonstiv Q");
+  qc_plan_info info;
+  CHECK(qc_plan_get_info(kept.plan, &info) == QC_OK && info.can_apply && info.flags & QC_FLAG_FONT_CHANGED);
+  CHECK(qc_doc_clear_fonts(d.d) == QC_OK && qc_doc_clear_fonts(nullptr) == QC_ERR_ARGUMENT);
+  CHECK_MSG(kept.apply() == QC_OK, "a plan keeps the fonts it was made with");
+  CHECK_MSG(d.font("sans") == 0, "ids start again");
+}
+
 TEST(api_save_file) {
   Doc d(read(dir + "/plain.pdf"));
   CHECK(Plan(d.d, OLD, NEW).apply() == QC_OK);
-  const std::string path = "/tmp/quire-test-" + std::to_string(getpid()) + ".pdf";
-  CHECK(qc_doc_save_file(d.d, path.c_str()) == QC_OK);
-  CHECK(read(path) == d.bytes() && !exists(path + ".partial"));
-  unlink(path.c_str());
+  const std::string folder = "/tmp/quire-test-" + std::to_string(getpid());
+  std::filesystem::create_directory(folder);
+  const std::string path = folder + "/" + std::string(251, 'x') + ".pdf";
+  for (int round = 0; round < 2; round++) {
+    CHECK(qc_doc_save_file(d.d, path.c_str()) == QC_OK);
+    CHECK(read(path) == d.bytes());
+  }
+  const auto files = std::filesystem::directory_iterator(folder);
+  CHECK_MSG(std::distance(begin(files), end(files)) == 1, "nothing else is left");
+  std::filesystem::remove_all(folder);
 }
 TEST(api_threads) {
   const std::string bytes = read(dir + "/plain.pdf");

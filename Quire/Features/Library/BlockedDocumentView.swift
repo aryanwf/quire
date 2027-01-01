@@ -25,7 +25,7 @@ struct BlockedDocumentView: View {
                         .font(AppFont.headline)
                         .foregroundStyle(AppColor.ink)
                     if isLocked {
-                        LockedNote()
+                        LockedNote(library: library, id: record.id)
                     } else {
                         Text(record.problem ?? "The file is damaged or incomplete.")
                             .font(AppFont.body)
@@ -71,11 +71,55 @@ struct BlockedDocumentView: View {
     }
 }
 
-/// The place for the password field. Until the engine can open locked files, it says so.
+/// Plain for now: the password, and what came of it.
 private struct LockedNote: View {
+    let library: LibraryModel
+    let id: UUID
+    @State private var password = ""
+    @State private var problem: String?
+    @State private var isUnlocking = false
+
     var body: some View {
-        Text("It opens only with its password. This version of \(AppInfo.name) can't ask for one yet.")
-            .font(AppFont.body)
-            .foregroundStyle(AppColor.ink)
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            Text("Enter its password to work on an unlocked copy. The original stays locked, and the password isn't stored.")
+                .font(AppFont.body)
+                .foregroundStyle(AppColor.ink)
+            SecureField("Password", text: $password)
+                .font(AppFont.body)
+                .submitLabel(.go)
+                .onSubmit(unlock)
+                .frame(minHeight: minimumTarget)
+            Hairline()
+            if let problem {
+                Text(problem).font(AppFont.callout).foregroundStyle(AppColor.accent)
+            }
+            Button(isUnlocking ? "Unlocking…" : "Unlock", action: unlock)
+                .buttonStyle(.accentWord)
+                .disabled(password.isEmpty || isUnlocking)
+        }
+        #if targetEnvironment(simulator)
+        .task {
+            guard let word = UserDefaults.standard.string(forKey: "password") else { return }
+            password = word
+            unlock()
+        }
+        #endif
+    }
+
+    private func unlock() {
+        guard !password.isEmpty, !isUnlocking else { return }
+        let buffer = PasswordBuffer(password)
+        password = ""
+        problem = nil
+        isUnlocking = true
+        Task {
+            defer { isUnlocking = false }
+            do {
+                try await library.unlock(id, password: buffer)
+            } catch {
+                problem = error.localizedDescription
+                UIAccessibility.post(notification: .announcement, argument: error.localizedDescription)
+            }
+        }
     }
 }

@@ -39,7 +39,8 @@ typedef enum qc_status {
   QC_ERR_NEEDS_CONSENT = 6, /* possible, but the caller must accept a listed consequence */
   QC_ERR_STALE = 7,         /* the document changed since this page or plan was made */
   QC_ERR_VERIFY = 8,        /* the check of the saved file failed; the edit was undone */
-  QC_ERR_INTERNAL = 9
+  QC_ERR_INTERNAL = 9,
+  QC_ERR_CANCELLED = 10     /* the caller stopped it */
 } qc_status;
 
 /* Why a line can't be edited. */
@@ -119,6 +120,7 @@ typedef struct qc_doc_info {
   int revision;          /* grows with every edit, undo or redo */
   int can_undo;
   int can_redo;
+  int view_only;         /* from qc_doc_open_to_view: can't be edited */
 } qc_doc_info;
 
 typedef struct qc_line_info {
@@ -186,6 +188,12 @@ QC_API const char *qc_status_text(qc_status status);
 QC_API qc_status qc_doc_open_file(const char *path, const char *password, qc_doc **out);
 QC_API qc_status qc_doc_open_bytes(const uint8_t *data, size_t size, const char *password,
                                    qc_doc **out);
+/*
+ * Also opens files that are too damaged to edit, as long as their pages can be drawn. Then view_only is set, and only
+ * the calls for information, page sizes and drawing work. With from_disk that is always so, and the file isn't loaded
+ * into memory: for very large ones. It may be replaced in the meantime, but not written to.
+ */
+QC_API qc_status qc_doc_open_to_view(const char *path, const char *password, int from_disk, qc_doc **out);
 QC_API void qc_doc_free(qc_doc *doc);
 QC_API qc_status qc_doc_get_info(qc_doc *doc, qc_doc_info *out);
 QC_API const char *qc_doc_last_error(qc_doc *doc);
@@ -194,6 +202,17 @@ QC_API const char *qc_doc_last_error(qc_doc *doc);
 QC_API qc_status qc_page_size(qc_doc *doc, int page, double *width, double *height, int *rotation);
 QC_API qc_status qc_page_render(qc_doc *doc, int page, double scale, uint8_t *rgba, int width,
                                 int height, int stride);
+/* Return nonzero to stop. Called often, on the calling thread, while the engine's lock is held. */
+typedef int (*qc_should_cancel)(void *context);
+/*
+ * Draws the part (left, top, width, height) of a page that is page_width by page_height pixels large,
+ * straight into the caller's rows of 4 bytes per pixel: blue, green, red and 255, the order screens use. Same limits as qc_page_render, for the part. Parts of
+ * the same page size fit together, except that a letter cut by an edge can be smoothed differently:
+ * draw a margin and crop it. should_cancel may be NULL; QC_ERR_CANCELLED leaves the rows half drawn.
+ */
+QC_API qc_status qc_page_draw(qc_doc *doc, int page, int page_width, int page_height, int left, int top,
+                              uint8_t *bgrx, int width, int height, int stride,
+                              qc_should_cancel should_cancel, void *context);
 /* Converts user space to displayed points with a top-left origin, and back. */
 QC_API qc_status qc_page_to_view(qc_doc *doc, int page, double x, double y, double *vx, double *vy);
 QC_API qc_status qc_view_to_page(qc_doc *doc, int page, double vx, double vy, double *x, double *y);
@@ -212,6 +231,8 @@ QC_API int qc_page_line_at(const qc_page *page, double x, double y);
  * TrueType or OpenType bytes, copied. Returns a font id, or -1 if unreadable.
  */
 QC_API int qc_doc_add_font(qc_doc *doc, const uint8_t *data, size_t size, int face_index);
+/* Forgets them; ids start at 0 again. Plans made before keep the fonts they were made with. */
+QC_API qc_status qc_doc_clear_fonts(qc_doc *doc);
 
 /* Plans an edit without changing anything. options may be NULL. */
 QC_API qc_status qc_plan_edit(const qc_page *page, int line, const char *new_text,
@@ -234,6 +255,8 @@ QC_API qc_status qc_doc_redo(qc_doc *doc);
 
 /* The current, already checked file. data stays valid until the next edit, undo, redo or free. */
 QC_API qc_status qc_doc_get_bytes(qc_doc *doc, const uint8_t **data, size_t *size);
+/* Writes a hidden file next to path (.quire-save- and 6 characters), flushes it and renames it to path. Only if the
+ * process is killed in between does the hidden file stay. */
 QC_API qc_status qc_doc_save_file(qc_doc *doc, const char *path);
 
 #ifdef __cplusplus

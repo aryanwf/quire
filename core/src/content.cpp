@@ -475,7 +475,7 @@ PageContent readPage(QPDF &pdf, QPDFPageObjectHelper page, FontCache &fonts) {
     out.crop = {std::max(crop.x0, media.x0), std::max(crop.y0, media.y0),
                 std::min(crop.x1, media.x1), std::min(crop.y1, media.y1)};
   auto rot = page.getAttribute("/Rotate", false);
-  if (rot.isNumber()) out.rotate = ((int(rot.getNumericValue()) % 360) + 360) % 360;
+  if (rot.isNumber()) out.rotate = quarterTurns(rot.getNumericValue());
 
   Context c;
   c.resources = page.getAttribute("/Resources", false);

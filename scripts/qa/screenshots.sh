@@ -12,15 +12,7 @@ out="$(cd "$2" && pwd)"
 here="$(cd "$(dirname "$0")" && pwd)"
 bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
 
-device="$(xcrun simctl list devices available --json | python3 -c '
-import json, sys
-runtimes = json.load(sys.stdin)["devices"]
-ios = sorted((r for r in runtimes if ".iOS-" in r and runtimes[r]), key=lambda r: [int(n) for n in r.rsplit("iOS-", 1)[1].split("-")])
-phones = [d for d in runtimes[ios[-1]] if d["name"].startswith("iPhone")]
-pick = next((d for d in phones if d["name"] == "iPhone 17"), phones[0])
-print(pick["udid"]); print(pick["name"], ios[-1], file=sys.stderr)')"
-xcrun simctl boot "$device"
-xcrun simctl bootstatus "$device" -b >/dev/null
+device="$("$here/simulator.sh")"
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100
 
 # Otherwise the keyboard first explains itself.
@@ -79,10 +71,12 @@ for mode in light dark; do
   shot 6 "$mode-search-hit" -document "$novel" -screenshot search-hit -words "garden"
   shot 4 "$mode-export" -document "Lease, 14 Alder Street" -screenshot export
   shot 3 "$mode-settings" -screenshot settings
+  shot 5 "$mode-edit" -document "Invoice 2041" -screenshot edit -line "2041" -text "1042"
   shot 3 "$mode-locked" -document "Bank Statement" -screenshot locked
 done
 
 xcrun simctl ui "$device" appearance light
+shot 5 light-edit-mode -document "$novel" -page 15 -screenshot edit
 shot 3 light-library-no-result -screenshot library -query "zebra"
 shot 5 light-reader-first-page -document "$novel" -page 1 -screenshot reader
 shot 5 light-reader-bookmark -document "$novel" -page 22 -screenshot bookmark
@@ -134,6 +128,8 @@ for _ in $(seq 40); do
   if [ "$now" -gt "$peak" ]; then peak="$now"; fi
 done
 echo "Memory during the walk: at most $((peak / 1024)) MB, at the end $((now / 1024)) MB"
+# What a phone would count, without the system's own code, and the largest parts of it.
+footprint "$pid" | grep -E "phys_footprint|^ *[0-9]+ MB" | sort -u || true
 xcrun simctl io "$device" screenshot "$out/light-reader-after-walk.png" >/dev/null 2>&1
 
 # Files that "Open in" left behind, one of them locked and one damaged, belong to the library after a launch.
@@ -153,6 +149,21 @@ done
 echo "The Inbox was taken in"
 
 # These change the library, so they come last.
+shot 6 light-edited -document "Invoice 2041" -screenshot edited -line "2041" -text "1042"
+shot 5 light-edited-reopened -document "Invoice 2041"
+folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Invoice 2041.pdf")")/.."
+cmp -s "$folder/Original/Invoice 2041.pdf" "$folder/Working/Invoice 2041.pdf" && { echo "The edit wasn't stored"; exit 1; }
+cmp "$folder/Original/Invoice 2041.pdf" "$work"/samples/*/"Invoice 2041.pdf"
+cmp "$folder/Original/Invoice 2041.pdf" "$folder"/Versions/*.pdf
+echo "The edit was stored, with the state before it"
+
+shot 5 light-unlock-wrong-password -document "Bank Statement" -password "simple"
+shot 6 light-unlocked -document "Bank Statement" -password "sample"
+folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Bank Statement.pdf")")/.."
+grep -q /Encrypt "$folder/Original/Bank Statement.pdf"
+if grep -q /Encrypt "$folder/Working/Bank Statement.pdf"; then echo "The working copy is still locked"; exit 1; fi
+echo "The locked document was unlocked"
+
 shot 3 light-library-deleted -screenshot deleted
 shot 3 light-recently-deleted -screenshot recently-deleted
 

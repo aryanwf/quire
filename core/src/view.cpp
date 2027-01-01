@@ -1,13 +1,88 @@
 #include "view.h"
 
+#include <fpdf_annot.h>
 #include <fpdf_edit.h>
+#include <fpdf_formfill.h>
+#include <fpdf_progressive.h>
 #include <fpdf_text.h>
 #include <fpdfview.h>
 
 namespace qc {
 
+struct View::Form {
+  FPDF_FORMFILLINFO info{};
+  FPDF_DOCUMENT doc = nullptr;
+  FPDF_FORMHANDLE handle = nullptr;
+  FPDF_PAGE page = nullptr;
+  int index = -1;
+
+  Form(const char *data, size_t size, const std::string &password) {
+    doc = FPDF_LoadMemDocument64(data, size, password.empty() ? nullptr : password.c_str());
+    if (!doc) return;
+    // Nobody fills anything in here, so the callbacks have nothing to do.
+    info.version = 1;
+    info.FFI_Invalidate = [](FPDF_FORMFILLINFO *, FPDF_PAGE, double, double, double, double) {};
+    info.FFI_SetCursor = [](FPDF_FORMFILLINFO *, int) {};
+    info.FFI_SetTimer = [](FPDF_FORMFILLINFO *, int, TimerCallback) { return 0; };
+    info.FFI_KillTimer = [](FPDF_FORMFILLINFO *, int) {};
+    info.FFI_GetLocalTime = [](FPDF_FORMFILLINFO *) { return FPDF_SYSTEMTIME{}; };
+    info.FFI_GetPage = [](FPDF_FORMFILLINFO *, FPDF_DOCUMENT, int) -> FPDF_PAGE { return nullptr; };
+    info.FFI_GetCurrentPage = [](FPDF_FORMFILLINFO *, FPDF_DOCUMENT) -> FPDF_PAGE { return nullptr; };
+    info.FFI_GetRotation = [](FPDF_FORMFILLINFO *, FPDF_PAGE) { return 0; };
+    info.FFI_ExecuteNamedAction = [](FPDF_FORMFILLINFO *, FPDF_BYTESTRING) {};
+    handle = FPDFDOC_InitFormFillEnvironment(doc, &info);
+    if (handle) FPDF_SetFormFieldHighlightAlpha(handle, 0);
+  }
+  ~Form() {
+    close();
+    if (handle) FPDFDOC_ExitFormFillEnvironment(handle);
+    if (doc) FPDF_CloseDocument(doc);
+  }
+  void close() {
+    if (!page) return;
+    FORM_OnBeforeClosePage(page, handle);
+    FPDF_ClosePage(page);
+    page = nullptr;
+    index = -1;
+  }
+  FPDF_PAGE load(int n) {
+    if (page && index == n) return page;
+    close();
+    page = FPDF_LoadPage(doc, n);
+    if (!page) return nullptr;
+    index = n;
+    FORM_OnAfterLoadPage(page, handle);
+    return page;
+  }
+};
+
+template <class F>
+static void eachAnnotation(FPDF_PAGE page, F &&f) {
+  for (int i = 0, n = page ? FPDFPage_GetAnnotCount(page) : 0; i < n; i++)
+    if (FPDF_ANNOTATION a = FPDFPage_GetAnnot(page, i)) {
+      f(a);
+      FPDFPage_CloseAnnot(a);
+    }
+}
+
+View::Form *View::form(const std::string &password, int page) {
+  if (!formTried_) {
+    bool needed = doc_ && FPDF_GetFormType(doc_) != FORMTYPE_NONE;
+    // Some files have fields but no form that lists them.
+    if (!needed) eachAnnotation(load(page), [&](FPDF_ANNOTATION a) { needed |= FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_WIDGET; });
+    if (!needed) return nullptr;
+    form_ = std::make_unique<Form>(data_, size_, password);
+    if (!form_->handle) form_.reset();
+    formTried_ = true;
+  }
+  return form_.get();
+}
+
 View::View(std::shared_ptr<const std::string> bytes, const std::string &password)
-    : bytes_(std::move(bytes)) {
+    : View(bytes, bytes->data(), bytes->size(), password) {}
+
+View::View(std::shared_ptr<const void> owner, const char *data, size_t size, const std::string &password)
+    : owner_(std::move(owner)), data_(data), size_(size) {
   static bool once = [] {
     FPDF_LIBRARY_CONFIG c{};
     c.version = 2;
@@ -15,12 +90,13 @@ View::View(std::shared_ptr<const std::string> bytes, const std::string &password
     return true;
   }();
   (void)once;
-  doc_ = FPDF_LoadMemDocument64(bytes_->data(), bytes_->size(),
+  doc_ = FPDF_LoadMemDocument64(data_, size_,
                                 password.empty() ? nullptr : password.c_str());
   if (!doc_) error_ = FPDF_GetLastError();
 }
 
 View::~View() {
+  form_.reset();
   if (text_) FPDFText_ClosePage(text_);
   if (page_) FPDF_ClosePage(page_);
   if (doc_) FPDF_CloseDocument(doc_);
@@ -54,10 +130,50 @@ bool View::pageSize(int page, double &w, double &h) {
   return true;
 }
 
+bool View::pageExtent(int page, double &w, double &h) {
+  FS_SIZEF size{};
+  if (!doc_ || page < 0 || page >= pageCount() || !FPDF_GetPageSizeByIndexF(doc_, page, &size)) return false;
+  w = size.width;
+  h = size.height;
+  return true;
+}
+
+View::Drawn View::draw(int page, int pageW, int pageH, int left, int top, uint8_t *px, int w, int h, int stride,
+                       int (*shouldCancel)(void *), void *context, const std::string &password) {
+  Form *fields = form(password, page);
+  auto *p = fields ? fields->load(page) : load(page);
+  if (!p) return Failed;
+  FPDF_BITMAP bmp = FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRx, px, stride);
+  if (!bmp) return Failed;
+  FPDFBitmap_FillRect(bmp, 0, 0, w, h, 0xFFFFFFFF);
+  struct Pause : IFSDK_PAUSE {
+    int (*ask)(void *);
+    void *context;
+  } pause{};
+  pause.version = 1;
+  pause.ask = shouldCancel;
+  pause.context = context;
+  pause.NeedToPauseNow = [](IFSDK_PAUSE *self) -> FPDF_BOOL {
+    auto *me = static_cast<Pause *>(self);
+    return me->ask && me->ask(me->context);
+  };
+  const int state = FPDF_RenderPageBitmap_Start(bmp, p, -left, -top, pageW, pageH, 0,
+                                                FPDF_ANNOT, &pause);
+  FPDF_RenderPage_Close(p);
+  if (state == FPDF_RENDER_DONE && fields)
+    FPDF_FFLDraw(fields->handle, bmp, p, -left, -top, pageW, pageH, 0, FPDF_ANNOT);
+  FPDFBitmap_Destroy(bmp);
+  if (state == FPDF_RENDER_TOBECONTINUED) return Cancelled;
+  if (state != FPDF_RENDER_DONE) return Failed;
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) px[size_t(y) * stride + size_t(x) * 4 + 3] = 255;
+  return Done;
+}
+
 Image View::render(int page, double scale, double left, double top, int w, int h, bool annotations) {
   Image img;
   auto *p = load(page);
-  if (!p || w <= 0 || h <= 0) return img;
+  if (!p || w <= 0 || h <= 0 || w > 32768 || h > 32768 || int64_t(w) * h > 100000000) return img;
   img.w = w;
   img.h = h;
   img.px.assign(size_t(w) * h * 4, 255);
@@ -155,6 +271,23 @@ std::vector<ViewObject> View::objects(int page) {
   if (!p) return out;
   int n = FPDFPage_CountObjects(p);
   for (int i = 0; i < n; i++) collect(FPDFPage_GetObject(p, i), Matrix(), 0, out);
+  return out;
+}
+
+std::vector<Rect> View::overlays(int page) {
+  std::vector<Rect> out;
+  eachAnnotation(load(page), [&](FPDF_ANNOTATION a) {
+    switch (FPDFAnnot_GetSubtype(a)) {
+      case FPDF_ANNOT_LINK: case FPDF_ANNOT_POPUP: case FPDF_ANNOT_HIGHLIGHT: case FPDF_ANNOT_UNDERLINE:
+      case FPDF_ANNOT_SQUIGGLY: case FPDF_ANNOT_STRIKEOUT: return;
+    }
+    FS_RECTF r;
+    if (FPDFAnnot_GetFlags(a) & (FPDF_ANNOT_FLAG_HIDDEN | FPDF_ANNOT_FLAG_NOVIEW) || !FPDFAnnot_GetRect(a, &r)) return;
+    Rect box;
+    box.add(Point{r.left, r.bottom});
+    box.add(Point{r.right, r.top});
+    out.push_back(box);
+  });
   return out;
 }
 

@@ -2,11 +2,9 @@ import Foundation
 import Observation
 import UIKit
 
-/// What can be done with an open document. Only modes that work are offered; the others join this list when they do.
+/// What can be done with an open document. Only modes that work are offered; the others join `ReaderSession.modes` when they do.
 enum ReaderMode: String, CaseIterable, Identifiable {
     case read, edit, mark, sign, pages
-
-    static let available: [ReaderMode] = [.read, .pages]
 
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
@@ -20,6 +18,9 @@ final class ReaderSession: Identifiable {
     let document: any OpenDocument
     let copy: WorkingCopy
     let search: ReaderSearch
+    /// nil when the engine can't change this document.
+    let editing: LineEditing?
+    let modes: [ReaderMode]
 
     var mode = ReaderMode.read
     private(set) var currentPage: Int
@@ -42,12 +43,15 @@ final class ReaderSession: Identifiable {
     @ObservationIgnored private var isDrawn = false
     @ObservationIgnored private var isPrepared = false
     @ObservationIgnored private var hidePageTab: Task<Void, Never>?
+    /// Counts reads of the file, so that a slow one can't replace a later one.
+    @ObservationIgnored private var reads = 0
     private static let nightKey = "reader.night"
 
     var pageCount: Int { document.pageSizes.count }
     var isBookmarked: Bool { bookmarks.contains(currentPage) }
 
-    init(record: DocumentRecord, copy: WorkingCopy, document: any OpenDocument) {
+    /// `onEdit` is called for every stored edit, even one that is finished after the session has ended.
+    init(record: DocumentRecord, copy: WorkingCopy, document: any OpenDocument, gate: WriteGate, onEdit: @escaping () -> Void) {
         id = record.id
         self.copy = copy
         self.document = document
@@ -57,21 +61,37 @@ final class ReaderSession: Identifiable {
         bookmarks = record.bookmarks.filter { (0...last).contains($0) }
         isNight = UserDefaults.standard.bool(forKey: Self.nightKey)
         search = ReaderSearch(pageCount: document.pageSizes.count)
+        editing = document.lineEditor.map { LineEditing(editor: $0, copy: copy, gate: gate, onStored: onEdit) }
+        modes = editing == nil ? [.read, .pages] : [.read, .edit, .pages]
+        editing?.onChange = { [weak self] in await self?.documentChanged() }
     }
 
     /// Search, outline and links come after the first page, so they never delay it.
     func prepare() async {
         guard navigator == nil else { return }
-        let url = copy.working
-        let found = await Task.detached(priority: .utility) { PDFKitNavigator(url: url) }.value
-        if let found {
-            navigator = found
-            search.navigator = found
-            canvas?.readText()
-            outline = await found.outline()
-        }
+        await loadNavigator()
         isPrepared = true
         reportReady()
+    }
+
+    private func loadNavigator() async {
+        let url = copy.working
+        reads += 1
+        let read = reads
+        let found = await Task.detached(priority: .utility) { PDFKitNavigator(url: url) }.value
+        guard let found, read == reads else { return }
+        navigator = found
+        search.navigator = found
+        canvas?.readText()
+        let items = await found.outline()
+        if read == reads { outline = items }
+    }
+
+    private func documentChanged() async {
+        canvas?.reload()
+        // Hits from before the edit could point to the wrong place.
+        search.close()
+        await loadNavigator()
     }
 
     func firstPageDrawn() {
@@ -134,6 +154,10 @@ final class ReaderSession: Identifiable {
     // MARK: From the canvas
 
     func tapped(page: Int, at point: CGPoint) {
+        if mode == .edit, let editing {
+            let size = document.pageSizes[page]
+            return editing.tapped(page: page, at: CGPoint(x: point.x * size.width, y: point.y * size.height))
+        }
         guard let navigator else { return toggleControls() }
         Task {
             let links = await navigator.links(onPage: page)

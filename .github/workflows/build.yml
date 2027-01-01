@@ -1,18 +1,17 @@
 name: App
 
-# macOS minutes are scarce, so: only changes to the app run this, a branch with a pull request builds once,
-# the Mac starts only after the Linux checks pass, and screenshots are taken only on request (a manual run, or
-# a push to a pull request labelled "screenshots").
+# macOS minutes are scarce, so: a branch with a pull request builds once, the Mac starts only after the Linux
+# checks pass and only for changes that reach the app, its simulator tests don't run again on main, and
+# screenshots are taken only on request (a manual run, or a push to a pull request labelled "screenshots").
 on:
   push:
     branches: [main]
     paths: &app
+      - "core/**"
       - "Quire/**"
       - "Config/**"
       - "Tests/**"
-      - "scripts/next-version.py"
-      - "scripts/release/**"
-      - "scripts/qa/**"
+      - "scripts/**"
       - "project.yml"
       - "Package.swift"
       - "VERSION"
@@ -43,10 +42,24 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      engine: ${{ steps.changes.outputs.engine }}
+      app: ${{ steps.changes.outputs.app }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: See what changed
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          # Without a base to compare with, everything counts as changed.
+          files="$(git diff --name-only "$BASE...HEAD" 2>/dev/null || echo core/src .github/workflows/build.yml)"
+          has() { grep -qE "$1" <<< "$files" && echo true || echo false; }
+          echo "engine=$(has '^(core|Quire/Core|Tests)/|^Package.swift|^scripts/test-engine.sh|^\.github/')" | tee -a "$GITHUB_OUTPUT"
+          echo "app=$(grep -qvE '^core/(tests|tools)/|^scripts/test-engine.sh' <<< "$files" && echo true || echo false)" | tee -a "$GITHUB_OUTPUT"
 
       - name: Compute the version
         id: version
@@ -72,11 +85,53 @@ jobs:
       - name: Test the updater
         run: docker run --rm --user "$(id -u)" -e HOME=/tmp -v "$PWD:/src" -w /src swift:6.3-noble swift test
 
+  engine:
+    name: Engine on Linux
+    needs: checks
+    if: needs.checks.outputs.engine == 'true'
+    # The engine's Linux build of PDFium is for arm64, like the iPhone.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the tools and the fonts of the tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends ninja-build qpdf python3-fonttools python3-brotli fonts-lato fonts-dejavu-core fonts-dejavu-extra fonts-urw-base35
+
+      - uses: actions/cache@v6
+        id: libraries
+        with:
+          path: third_party/linux
+          key: engine-libraries-linux-${{ hashFiles('core/deps/**') }}
+
+      - name: Build the libraries
+        if: steps.libraries.outputs.cache-hit != 'true'
+        run: |
+          cmake -G Ninja -S core/deps -B third_party/build-linux -DCMAKE_INSTALL_PREFIX="$PWD/third_party/linux"
+          cmake --build third_party/build-linux
+
+      - name: Build the engine
+        run: |
+          cmake -G Ninja -S core -B core/build
+          cmake --build core/build
+
+      - name: Test the engine
+        run: |
+          set -o pipefail
+          ctest --test-dir core/build --output-on-failure -j "$(nproc)" --no-tests=error | tee ctest.log
+          if grep -q '\*\*\*Skipped' ctest.log; then echo "::error::Some tests were skipped"; exit 1; fi
+
+      - name: Test its Swift side
+        run: scripts/test-engine.sh core/build third_party/linux
+
   build:
     name: Unsigned IPA
-    needs: checks
+    needs: [checks, engine]
+    if: ${{ !cancelled() && !failure() && needs.checks.outputs.app == 'true' }}
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       VERSION: ${{ needs.checks.outputs.version }}
       BUILD: ${{ github.run_number }}
@@ -84,6 +139,28 @@ jobs:
       XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/cache/restore@v6
+        id: libraries
+        with:
+          path: |
+            third_party/iphoneos
+            third_party/iphonesimulator
+          key: engine-libraries-ios-${{ hashFiles('core/deps/**', 'scripts/build-ios-deps.sh') }}
+
+      - name: Build the engine's libraries
+        run: |
+          set -o pipefail
+          scripts/build-ios-deps.sh > libraries.log 2>&1 || { tail -n 80 libraries.log; exit 1; }
+
+      # Saved right away, so a failure further down doesn't throw the work away.
+      - uses: actions/cache/save@v6
+        if: steps.libraries.outputs.cache-hit != 'true'
+        with:
+          path: |
+            third_party/iphoneos
+            third_party/iphonesimulator
+          key: ${{ steps.libraries.outputs.cache-primary-key }}
 
       - name: Generate the Xcode project
         run: |
@@ -127,8 +204,9 @@ jobs:
           for file in InstrumentSerif-Regular.ttf InstrumentSans-Regular.ttf OFL-InstrumentSerif.txt OFL-InstrumentSans.txt; do
             test -f "Payload/Quire.app/$file"
           done
+          python3 scripts/release/check_app.py Payload/Quire.app
           zip -qry app.ipa Payload
-          ls -l app.ipa
+          { echo "App: $(du -sk Payload/Quire.app | cut -f1) KB, IPA: $(($(stat -f %z app.ipa) / 1024)) KB"; } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -142,6 +220,29 @@ jobs:
         with:
           name: build-log
           path: build.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Test the engine in the simulator
+        if: github.event_name != 'push'
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install -q fonttools==4.60.1
+          "$RUNNER_TEMP/python/bin/python" Tests/QuireEngineTests/make_fixtures.py "$RUNNER_TEMP/fixtures"
+          device="$(scripts/qa/simulator.sh)"
+          TEST_RUNNER_QUIRE_FIXTURES="$RUNNER_TEMP/fixtures" xcodebuild test -project Quire.xcodeproj -scheme Quire \
+            -destination "id=$device" -derivedDataPath build -resultBundlePath tests.xcresult ARCHS=arm64 \
+            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -collect-test-diagnostics never \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log | xcbeautify --renderer github-actions
+          grep -ho 'MEASURED.*' test.log | sort -u | sed 's/^MEASURED/Simulator:/' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: failure() || cancelled()
+        with:
+          name: test-log
+          path: test.log
           if-no-files-found: ignore
           retention-days: 3
 
@@ -169,7 +270,7 @@ jobs:
 
   publish:
     name: Publish
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: [checks, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10

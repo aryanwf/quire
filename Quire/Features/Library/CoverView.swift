@@ -20,7 +20,7 @@ struct CoverView: View {
         .aspectRatio(1 / aspect, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: Radius.cover, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: Radius.cover, style: .continuous).strokeBorder(AppColor.hairline, lineWidth: 1) }
-        .task(id: record.editedAt) {
+        .task(id: "\(record.status) \(record.editedAt?.timeIntervalSince1970 ?? 0)") {
             guard record.status == .new || record.status == .ready else { return }
             let cover = await library.covers.cover(of: record, in: library.store)
             if !Task.isCancelled { image = cover }

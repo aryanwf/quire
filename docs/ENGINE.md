@@ -76,7 +76,7 @@ cmake --build core/build
 ctest --test-dir core/build --output-on-failure
 ```
 
-The tests need `python3` with fontTools, and the DejaVu, Lato and URW fonts. `core/tests/corpus_run.py` tries thousands of edits on the PDFs in `corpus/` and checks each saved file with poppler, MuPDF, qpdf and Chromium. Its glyph checks are strict and also flag correct results, so look at the pictures it saves.
+The tests need `python3` with fontTools, `qpdf`, and the DejaVu, Lato and URW fonts. `core/tests/corpus_run.py` tries thousands of edits on the PDFs in `corpus/` and checks each saved file with poppler, MuPDF, qpdf and Chromium. Its glyph checks are strict and also flag correct results, so look at the pictures it saves.
 
 `core/deps/CMakeLists.txt` pins every version and SHA-256. PDFium is a shared library; the others are static.
 
@@ -91,19 +91,54 @@ The tests need `python3` with fontTools, and the DejaVu, Lato and URW fonts. `co
 
 ### iOS
 
-**Untested until it has been built on macOS.** For the simulator, use `iphonesimulator` and another prefix.
+On a Mac with Xcode, CMake and Ninja:
 
 ```sh
-IOS="-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_SYSROOT=iphoneos \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0"
-cmake -G Ninja -S core/deps -B third_party/build-ios -DCMAKE_INSTALL_PREFIX=$PWD/third_party/ios $IOS
-cmake --build third_party/build-ios
-cmake -G Ninja -S core -B core/build-ios $IOS -DQUIRE_DEPS=$PWD/third_party/ios \
-  -DQUIRE_BUILD_TOOLS=OFF -DQUIRE_BUILD_TESTS=OFF
-cmake --build core/build-ios
+scripts/build-ios-deps.sh   # once, and after changing core/deps: fills third_party/
+xcodegen
 ```
 
-Link the app with `libquire_core.a`, `libqpdf.a`, `libharfbuzz-subset.a`, `libharfbuzz.a`, `libfreetype.a`, `libjpeg.a`, `libz.a` and `libc++`. Embed and sign `pdfium/lib/pdfium.framework`.
+`project.yml` compiles `core/src` as a static library and links the static libraries of `third_party/<platform>/lib`. CI caches `third_party` by the hash of `core/deps`.
+
+PDFium stays a framework, `Quire.app/Frameworks/pdfium.framework`. The pinned release has no static build, and building PDFium ourselves would take a toolchain of several gigabytes. The IPA is unsigned, which suits both ways to install it: SideStore signs the nested frameworks together with the app, and LiveContainer signs every arm64 Mach-O file it finds in the bundle. LiveContainer also loads the app as a library and redirects `@executable_path` to it; the extra `@loader_path/Frameworks` search path works even without that redirection. `scripts/release/check_app.py` checks the packaged app for what both need. This comes from reading their source code; it hasn't been tried on an iPhone.
+
+The licences of all libraries are collected in `ThirdPartyLicences.txt` in the app.
+
+## In the app
+
+`Quire/Core/Engine` wraps the C interface. `QuireEngine` opens a file, `LineEditor` is the editing model and `PDFUnlocker` makes unlocked copies.
+
+- One thread with an 8 MB stack makes all calls. Edits go ahead of drawing, and cancelled work is dropped before it starts; a drawing also stops halfway.
+- A page is drawn with at most 16 megapixels. To zoom further, draw regions.
+- Pages and plans keep their document alive, and all handles are freed on the engine's thread.
+- Files over 150 MB open for reading only, straight from the disk, and can't be unlocked: an edit takes about six times the size of the file in memory, unlocking eight times. Files that are too damaged to edit but can still be drawn open for reading only, too.
+- `EditSaver` applies an edit and stores it as the new working copy, with the state before it as a version. `WriteGate` keeps readers of the file waiting until that is done.
+- The undo history is in memory and ends when the document is closed. `save(to:)` writes a new file, flushes it and renames it over the old one.
+
+```swift
+let document = try await QuireEngine().open(file)
+guard let editor = document.lineEditor, let line = try await editor.line(at: point, onPage: 0) else { return }
+let plan = try await editor.plan(line, text: "New text", options: EditOptions())
+if plan.canApply { _ = try await editor.apply(plan, accepting: plan.requiredConsent) }  // after asking the user
+try await editor.save(to: file)
+```
+
+### Fonts
+
+To complete or match a font, the engine gets the fonts the user imported, then the iPhone's, then the app's own.
+
+- iOS lists only its built-in fonts. Their data is read table by table through Core Text, not from their files.
+- A font installed with a configuration profile isn't listed, but reports say it can be had by its exact PostScript name, so the engine asks for the name in the PDF. Not tried on an iPhone.
+- Fonts from font apps need the `com.apple.developer.user-fonts` entitlement, and inside LiveContainer the host's entitlements count, so these have to be imported as files.
+- Variable fonts are skipped: their tables describe only the default style.
+
+### Tests
+
+```sh
+scripts/test-engine.sh core/build third_party/linux   # Linux, with Docker
+```
+
+CI runs the same tests in the simulator.
 
 ## Try it
 

@@ -1,5 +1,12 @@
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -18,7 +25,7 @@ namespace {
 std::recursive_mutex gLock;
 using Guard = std::lock_guard<std::recursive_mutex>;
 constexpr size_t kMaxHistory = 50;
-constexpr size_t kMaxHistoryBytes = 256u << 20;
+constexpr size_t kMaxHistoryBytes = 128u << 20;
 
 }  // namespace
 
@@ -106,6 +113,7 @@ struct qc_plan {
   int revision;
   std::shared_ptr<const PageText> page;
   EditRequest request;
+  SuppliedFonts supplied;  // as they were when planning; the plan points into them
   Plan plan;
   uint32_t flags = 0, consent = 0;
   std::vector<std::string> letterText;
@@ -141,6 +149,7 @@ qc_status guarded(qc_doc *d, F &&f) noexcept {
 }
 
 bool pageGeometry(qc_doc *d, int page, Matrix &m) {
+  if (!d->pdf) return false;
   auto pages = QPDFPageDocumentHelper(*d->pdf).getAllPages();
   if (page < 0 || page >= int(pages.size())) return false;
   auto box = [&](const char *key) {
@@ -160,7 +169,7 @@ bool pageGeometry(qc_doc *d, int page, Matrix &m) {
   if (!crop.empty() && crop.intersects(media))
     use = {std::max(crop.x0, media.x0), std::max(crop.y0, media.y0), std::min(crop.x1, media.x1), std::min(crop.y1, media.y1)};
   auto rot = pages[page].getAttribute("/Rotate", false);
-  int r = rot.isNumber() ? ((int(rot.getNumericValue()) % 360) + 360) % 360 : 0;
+  int r = rot.isNumber() ? quarterTurns(rot.getNumericValue()) : 0;
   m = viewMatrix(use, r);
   return true;
 }
@@ -175,7 +184,7 @@ void rehearse(qc_plan *p) {
     openPdf(copy, *d->bytes, d->password);
     FontCache fonts;
     PageText text = readLines(copy, p->request.page, fonts, *d->view);
-    Plan plan = planEdit(text, p->request, d->supplied, *d->view);
+    Plan plan = planEdit(text, p->request, p->supplied, *d->view);
     if (!plan.possible || plan.slots.size() != p->plan.slots.size())
       throw std::runtime_error("the plan couldn't be repeated");
     applyPlan(copy, text, p->request, plan, omitNew);
@@ -220,48 +229,89 @@ const char *qc_status_text(qc_status s) {
     case QC_ERR_STALE: return "The document has changed since this was read.";
     case QC_ERR_VERIFY: return "The saved file failed its check, so the edit was undone.";
     case QC_ERR_INTERNAL: return "Internal error.";
+    case QC_ERR_CANCELLED: return "Cancelled.";
   }
   return "Unknown.";
+}
+
+static qc_status openShared(std::shared_ptr<const std::string> bytes, const char *password, bool evenIfDamaged, qc_doc **out) {
+  auto d = std::make_unique<qc_doc>();
+  d->password = password ? password : "";
+  bool complete = false;
+  try {
+    static_cast<State &>(*d) = State::open(bytes, d->password);
+    complete = d->pages > 0 && d->view->pageCount() == d->pages;
+  } catch (WrongPassword &) {
+    return QC_ERR_PASSWORD;
+  } catch (std::bad_alloc &) {
+    throw;
+  } catch (std::exception &) {
+  }
+  if (!complete) {
+    // In a damaged file qpdf may trip over encrypted data before it gets to
+    // the password.
+    auto view = std::make_unique<View>(bytes, d->password);
+    if (view->needsPassword()) return QC_ERR_PASSWORD;
+    if (!evenIfDamaged || !view->ok() || view->pageCount() <= 0) return QC_ERR_FILE;
+    State only;
+    only.pages = view->pageCount();
+    only.view = std::move(view);
+    only.bytes = std::move(bytes);
+    only.canEdit = false;
+    static_cast<State &>(*d) = std::move(only);
+  }
+  *out = d.release();
+  return QC_OK;
 }
 
 qc_status qc_doc_open_bytes(const uint8_t *data, size_t size, const char *password, qc_doc **out) {
   if (!data || !size || !out) return QC_ERR_ARGUMENT;
   *out = nullptr;
   return guarded(nullptr, [&] {
-    auto bytes = std::make_shared<const std::string>(reinterpret_cast<const char *>(data), size);
-    auto d = std::make_unique<qc_doc>();
-    d->password = password ? password : "";
-    try {
-      static_cast<State &>(*d) = State::open(bytes, d->password);
-    } catch (WrongPassword &) {
-      return QC_ERR_PASSWORD;
-    } catch (std::bad_alloc &) {
-      throw;
-    } catch (std::exception &) {
-      // In a damaged file qpdf may trip over encrypted data before it gets to
-      // the password.
-      return View(bytes, d->password).needsPassword() ? QC_ERR_PASSWORD : QC_ERR_FILE;
-    }
-    if (d->pages == 0 || d->view->pageCount() != d->pages) return QC_ERR_FILE;
-    *out = d.release();
-    return QC_OK;
+    return openShared(std::make_shared<const std::string>(reinterpret_cast<const char *>(data), size), password, false, out);
   });
 }
 
-qc_status qc_doc_open_file(const char *path, const char *password, qc_doc **out) {
+static qc_status openFile(const char *path, const char *password, bool evenIfDamaged, qc_doc **out) {
   if (!path || !out) return QC_ERR_ARGUMENT;
   *out = nullptr;
   return guarded(nullptr, [&] {
     std::ifstream f(path, std::ios::binary);
-    if (!f) return QC_ERR_FILE;
-    std::string s;
-    try {
-      s.assign(std::istreambuf_iterator<char>(f), {});
-    } catch (std::ios_base::failure &) {  // a folder, for example
-      return QC_ERR_FILE;
-    }
-    if (s.empty()) return QC_ERR_FILE;
-    return qc_doc_open_bytes(reinterpret_cast<const uint8_t *>(s.data()), s.size(), password, out);
+    struct stat info {};
+    if (!f || stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) return QC_ERR_FILE;
+    // Read once into its final place: these files can be large.
+    auto bytes = std::make_shared<std::string>(size_t(info.st_size), '\0');
+    f.read(bytes->data(), std::streamsize(bytes->size()));
+    if (size_t(f.gcount()) != bytes->size()) return QC_ERR_FILE;
+    return openShared(std::move(bytes), password, evenIfDamaged, out);
+  });
+}
+
+qc_status qc_doc_open_file(const char *path, const char *password, qc_doc **out) { return openFile(path, password, false, out); }
+
+qc_status qc_doc_open_to_view(const char *path, const char *password, int from_disk, qc_doc **out) {
+  if (!from_disk) return openFile(path, password, true, out);
+  if (!path || !out) return QC_ERR_ARGUMENT;
+  *out = nullptr;
+  return guarded(nullptr, [&] {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return QC_ERR_FILE;
+    struct stat info {};
+    const bool usable = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0;
+    const size_t size = usable ? size_t(info.st_size) : 0;
+    void *data = usable ? mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    close(fd);
+    if (data == MAP_FAILED) return QC_ERR_FILE;
+    std::shared_ptr<const void> owner(data, [size](const void *p) { munmap(const_cast<void *>(p), size); });
+    auto d = std::make_unique<qc_doc>();
+    d->password = password ? password : "";
+    d->view = std::make_unique<View>(owner, static_cast<const char *>(data), size, d->password);
+    if (d->view->needsPassword()) return QC_ERR_PASSWORD;
+    d->pages = d->view->pageCount();
+    if (d->pages <= 0) return QC_ERR_FILE;
+    d->canEdit = false;
+    *out = d.release();
+    return QC_OK;
   });
 }
 
@@ -277,7 +327,7 @@ const char *qc_doc_last_error(qc_doc *doc) { return doc ? doc->error.c_str() : "
 qc_status qc_doc_get_info(qc_doc *d, qc_doc_info *out) {
   if (!d || !out) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
-    *out = {d->pages, d->encrypted, d->canEdit, d->isSigned, d->revision, !d->undo.empty(), !d->redo.empty()};
+    *out = {d->pages, d->encrypted, d->canEdit, d->isSigned, d->revision, !d->undo.empty(), !d->redo.empty(), !d->pdf};
     return QC_OK;
   });
 }
@@ -285,10 +335,11 @@ qc_status qc_doc_get_info(qc_doc *d, qc_doc_info *out) {
 qc_status qc_page_size(qc_doc *d, int page, double *w, double *h, int *rotation) {
   if (!d || !w || !h) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
-    if (!d->view->pageSize(page, *w, *h)) return QC_ERR_ARGUMENT;
-    if (rotation) {
+    if (!d->view->pageExtent(page, *w, *h)) return QC_ERR_ARGUMENT;
+    if (rotation) *rotation = 0;
+    if (rotation && d->pdf) {
       auto r = QPDFPageDocumentHelper(*d->pdf).getAllPages().at(page).getAttribute("/Rotate", false);
-      *rotation = r.isNumber() ? ((int(r.getNumericValue()) % 360) + 360) % 360 : 0;
+      *rotation = r.isNumber() ? quarterTurns(r.getNumericValue()) : 0;
     }
     return QC_OK;
   });
@@ -302,6 +353,24 @@ qc_status qc_page_render(qc_doc *d, int page, double scale, uint8_t *rgba, int w
     if (i.px.empty()) return QC_ERR_ARGUMENT;
     for (int y = 0; y < height; y++) memcpy(rgba + size_t(y) * stride, i.at(0, y), size_t(width) * 4);
     return QC_OK;
+  });
+}
+
+qc_status qc_page_draw(qc_doc *d, int page, int pageWidth, int pageHeight, int left, int top, uint8_t *bgrx,
+                       int width, int height, int stride, qc_should_cancel shouldCancel, void *context) {
+  if (!d || !bgrx || page < 0 || page >= d->pages || width <= 0 || height <= 0) return QC_ERR_ARGUMENT;
+  if (width > 32768 || height > 32768 || int64_t(width) * height > 100000000 || stride / 4 < width) return QC_ERR_ARGUMENT;
+  // PDFium places the page with 32-bit numbers.
+  constexpr int kMost = 1 << 20;
+  if (pageWidth <= 0 || pageHeight <= 0 || pageWidth > kMost || pageHeight > kMost) return QC_ERR_ARGUMENT;
+  if (left < 0 || top < 0 || left > pageWidth - width || top > pageHeight - height) return QC_ERR_ARGUMENT;
+  return guarded(d, [&] {
+    if (shouldCancel && shouldCancel(context)) return QC_ERR_CANCELLED;
+    switch (d->view->draw(page, pageWidth, pageHeight, left, top, bgrx, width, height, stride, shouldCancel, context, d->password)) {
+      case View::Done: return QC_OK;
+      case View::Cancelled: return QC_ERR_CANCELLED;
+      default: d->note("This page can't be drawn."); return QC_ERR_FILE;
+    }
   });
 }
 
@@ -333,6 +402,10 @@ qc_status qc_page_open(qc_doc *d, int page, qc_page **out) {
   if (!d || !out || page < 0 || page >= d->pages) return QC_ERR_ARGUMENT;
   *out = nullptr;
   return guarded(d, [&] {
+    if (!d->pdf) {
+      d->note("This file can only be read.");
+      return QC_ERR_REFUSED;
+    }
     auto p = std::make_unique<qc_page>();
     p->doc = d;
     p->index = page;
@@ -408,6 +481,14 @@ int qc_doc_add_font(qc_doc *d, const uint8_t *data, size_t size, int face) {
   });
 }
 
+qc_status qc_doc_clear_fonts(qc_doc *d) {
+  if (!d) return QC_ERR_ARGUMENT;
+  return guarded(d, [&] {
+    d->supplied.clear();
+    return QC_OK;
+  });
+}
+
 qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc_edit_options *options, qc_plan **out) {
   if (!page || !text || !out || line < 0 || line >= int(page->text->lines.size())) return QC_ERR_ARGUMENT;
   *out = nullptr;
@@ -418,6 +499,7 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     p->doc = d;
     p->revision = d->revision;
     p->page = page->text;
+    p->supplied = d->supplied;
     p->request.page = page->index;
     p->request.line = line;
     if (options) {
@@ -428,7 +510,7 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     if (!normalizeInput(text, p->request.text, why)) {
       p->plan.message = why;
     } else {
-      p->plan = planEdit(*page->text, p->request, d->supplied, *d->view);
+      p->plan = planEdit(*page->text, p->request, p->supplied, *d->view);
     }
     // Don't ask for consent to something that then turns out to be impossible.
     if (p->plan.possible && p->plan.changes && p->plan.flags & QC_FLAG_COLLISION) {
@@ -561,6 +643,7 @@ qc_status qc_doc_redo(qc_doc *d) { return d ? step(d, d->redo, d->undo) : QC_ERR
 qc_status qc_doc_get_bytes(qc_doc *d, const uint8_t **data, size_t *size) {
   if (!d || !data || !size) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
+    if (!d->bytes) return QC_ERR_REFUSED;
     *data = reinterpret_cast<const uint8_t *>(d->bytes->data());
     *size = d->bytes->size();
     return QC_OK;
@@ -570,16 +653,25 @@ qc_status qc_doc_get_bytes(qc_doc *d, const uint8_t **data, size_t *size) {
 qc_status qc_doc_save_file(qc_doc *d, const char *path) {
   if (!d || !path) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
-    const std::string tmp = std::string(path) + ".partial";
-    {
-      std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-      f.write(d->bytes->data(), std::streamsize(d->bytes->size()));
-      f.close();
-      if (!f) {
-        std::remove(tmp.c_str());
-        d->error = "The file couldn't be written.";
-        return QC_ERR_FILE;
-      }
+    if (!d->bytes) return QC_ERR_REFUSED;
+    // A short name of its own: the file's name may be as long as a name can be, and nothing may be overwritten.
+    const char *slash = strrchr(path, '/');
+    std::string tmp = (slash ? std::string(path, size_t(slash + 1 - path)) : std::string()) + ".quire-save-XXXXXX";
+    // Without fsync, a power cut after the rename could leave an empty file in place of the old one.
+    const int fd = mkstemp(tmp.data());
+    struct stat old {};
+    bool written = fd >= 0 && fchmod(fd, stat(path, &old) == 0 ? old.st_mode & 0777 : 0644) == 0;
+    for (size_t at = 0; written && at < d->bytes->size();) {
+      const ssize_t n = write(fd, d->bytes->data() + at, std::min<size_t>(d->bytes->size() - at, 1u << 30));
+      if (n > 0) at += size_t(n);
+      else if (n == 0 || errno != EINTR) written = false;
+    }
+    written = written && fsync(fd) == 0;
+    if (fd >= 0) written = close(fd) == 0 && written;
+    if (!written) {
+      if (fd >= 0) std::remove(tmp.c_str());
+      d->error = "The file couldn't be written.";
+      return QC_ERR_FILE;
     }
     if (std::rename(tmp.c_str(), path) != 0) {
       std::remove(tmp.c_str());
