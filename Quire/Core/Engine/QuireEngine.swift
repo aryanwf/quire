@@ -74,6 +74,8 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         return try await draw(index, page: page, left: 0, top: 0, width: page.width, height: page.height)
     }
 
+    /// Draws only `region` of a page that is `pixelWidth` pixels wide, for zooming in. The region is in those
+    /// pixels, from the top left, and is cut at the edges of the page.
     func renderRegion(_ region: CGRect, ofPage index: Int, pixelWidth: Int) async throws -> CGImage {
         let size = try pageSize(index)
         let failure = DocumentError.unreadable("this part of page \(index + 1) couldn't be drawn")

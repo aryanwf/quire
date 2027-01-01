@@ -134,6 +134,10 @@ final class LibraryModel {
                     $0.bookmarks = session.bookmarks
                 }
             }
+            session.onEdit = { [weak self] session in
+                self?.update(session.id) { $0.editedAt = Date() }
+                self?.measureStorage()
+            }
             // Drawing can go wrong too, so the document is trusted only once its first page is on the screen.
             session.onReady = { [weak self] session in
                 guard let self, self.reader === session else { return }
@@ -152,6 +156,16 @@ final class LibraryModel {
             }
             withAppAnimation { blocked = id }
         }
+    }
+
+    /// Makes the working copy one that opens without a password, and opens it. The original stays locked. Throws
+    /// `UnlockError`, for example when the password is wrong. The password is wiped.
+    func unlock(_ id: UUID, password: PasswordBuffer) async throws {
+        guard let record = record(id) else { return }
+        let receipt = try await PDFUnlocker.unlock(store.copy(of: record), password: password)
+        measureStorage()
+        if !receipt.warnings.isEmpty { message = receipt.message }
+        await open(id)
     }
 
     func closeReader() {

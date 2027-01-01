@@ -22,7 +22,7 @@ struct ReaderView: View {
                     bookmarks: session.bookmarks, highlights: session.search.highlights
                 )
                     .ignoresSafeArea()
-                    .accessibilityHidden(session.mode != .read || session.search.phase == .list)
+                    .accessibilityHidden(session.mode == .pages || session.search.phase == .list)
                 if session.mode == .pages {
                     PagesView(session: session)
                         .transition(.opacity)
@@ -47,6 +47,9 @@ struct ReaderView: View {
         .task { await session.prepare() }
         .sheet(isPresented: $isContentsPresented) { ContentsView(session: session) }
         .sheet(isPresented: $isExportPresented) { ExportView(library: library, id: session.id) }
+        .sheet(item: Binding(get: { session.editing?.line }, set: { session.editing?.line = $0 })) { line in
+            if let editing = session.editing { LineEditView(editing: editing, line: line) }
+        }
         .alert("Open this link?", isPresented: Binding(get: { session.pendingLink != nil }, set: { if !$0 { session.pendingLink = nil } }), presenting: session.pendingLink) { url in
             Button("Open") { UIApplication.shared.open(url) }
             Button("Cancel", role: .cancel) {}
@@ -108,9 +111,12 @@ struct ReaderView: View {
             if session.mode == .read {
                 ReaderTools(session: session, isContentsPresented: $isContentsPresented)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
+            } else if session.mode == .edit, let editing = session.editing {
+                LineEditingBar(editing: editing)
+                if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             }
             HStack(spacing: 0) {
-                ForEach(ReaderMode.available) { mode in
+                ForEach(session.modes) { mode in
                     ModeButton(mode: mode, isSelected: session.mode == mode) {
                         withAppAnimation { session.mode = mode }
                     }
@@ -118,7 +124,7 @@ struct ReaderView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Modes")
-            .frame(maxWidth: isShort ? 200 : .infinity)
+            .frame(maxWidth: isShort ? CGFloat(session.modes.count) * 90 : .infinity)
         }
         .frame(maxWidth: isShort ? 660 : 480)
         .floatingSurface()

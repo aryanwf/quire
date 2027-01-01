@@ -33,7 +33,9 @@ def rust_notices(page):
 
 def read(path):
     text = path.read_text(encoding="utf-8", errors="replace")
-    return rust_notices(text) if path.suffix == ".html" else text
+    text = rust_notices(text) if path.suffix == ".html" else text
+    # The app finds the licences by the long rules around their names, so rules inside a text are shortened.
+    return re.sub(r"^={41,}$", "=" * 40, text, flags=re.M)
 
 
 prefix = Path(sys.argv[1])
@@ -47,8 +49,10 @@ pdfium = sorted((prefix / "pdfium" / "licenses").iterdir())
 if not any(file.name == "pdfium.txt" for file in pdfium):
     sys.exit("no licence for PDFium")
 parts.append(("PDFium, prebuilt by pdfium-binaries", read(prefix / "pdfium" / "LICENSE")))
-parts += [("PDFium" if file.stem == "pdfium" else f"Part of PDFium: {file.stem}", read(file)) for file in pdfium]
+parts += [("PDFium" if file.stem == "pdfium" else f"Part of PDFium: {file.name.removesuffix('.txt').removesuffix('.html')}", read(file)) for file in pdfium]
 
+if len({title for title, _ in parts}) < len(parts):
+    sys.exit("two licences have the same name")
 rule = "=" * 72
 Path(sys.argv[2]).write_text(
     "This app contains the following software.\n\n" + "\n".join(f"  {title}" for title, _ in parts) + "\n"

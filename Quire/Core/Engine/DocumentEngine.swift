@@ -18,21 +18,9 @@ protocol OpenDocument: AnyObject, Sendable {
     /// Draws a page `pixelWidth` pixels wide.
     /// The image can be smaller than asked for, because a page isn't drawn with more pixels than `DrawingLimits` allows.
     func renderPage(_ index: Int, pixelWidth: Int) async throws -> CGImage
-
-    /// Draws only `region` of a page that is `pixelWidth` pixels wide, for zooming in. The region is in those
-    /// pixels, from the top left, and is cut at the edges of the page.
-    func renderRegion(_ region: CGRect, ofPage index: Int, pixelWidth: Int) async throws -> CGImage
 }
 
 extension OpenDocument {
-    func renderRegion(_ region: CGRect, ofPage index: Int, pixelWidth: Int) async throws -> CGImage {
-        let page = try await renderPage(index, pixelWidth: pixelWidth)
-        guard page.width == pixelWidth, let part = page.cropping(to: region.integral) else {
-            throw DocumentError.unreadable("this part of page \(index + 1) couldn't be drawn")
-        }
-        return part
-    }
-
     /// The full editing model, for engines that have one.
     var lineEditor: (any LineEditor)? { textEditor as? any LineEditor }
 }

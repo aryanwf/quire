@@ -140,6 +140,8 @@ final class PageTile: UIView {
         if failure == nil { addSubview(label) }
         failure = label
         accessibilityValue = label.text
+        // After an edit, the picture from before it would be wrong.
+        layer.contents = nil
         onPicture?()
     }
 

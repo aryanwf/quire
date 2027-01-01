@@ -1,4 +1,8 @@
 import XCTest
+#if canImport(PDFKit)
+import PDFKit
+import UIKit
+#endif
 #if canImport(QuireCore)
 @testable import QuireCore
 #else
@@ -136,6 +140,30 @@ final class DrawingTests: EngineTestCase {
                 applying.append(-start.timeIntervalSinceNow)
             }
         }
+        #if canImport(PDFKit)
+        // What the app used before, on the same page sizes.
+        var theirOpening: [Double] = [], theirDrawing: [Double] = []
+        for _ in 0..<5 {
+            func draw(_ page: PDFPage) {
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                _ = UIGraphicsImageRenderer(size: CGSize(width: 1206, height: 1561), format: format).image { context in
+                    context.cgContext.translateBy(x: 0, y: 1561)
+                    context.cgContext.scaleBy(x: 1206 / 612, y: -1206 / 612)
+                    page.draw(with: .cropBox, to: context.cgContext)
+                }.cgImage
+            }
+            var start = Date()
+            let document = try XCTUnwrap(PDFDocument(url: file))
+            _ = (0..<document.pageCount).map { document.page(at: $0)?.bounds(for: .cropBox) }
+            draw(try XCTUnwrap(document.page(at: 0)))
+            theirOpening.append(-start.timeIntervalSinceNow)
+            start = Date()
+            for page in 1...10 { draw(try XCTUnwrap(document.page(at: page))) }
+            theirDrawing.append(-start.timeIntervalSinceNow / 10)
+        }
+        print("MEASURED the same with PDFKit: open and draw the first \(median(theirOpening)); draw a page \(median(theirDrawing))")
+        #endif
         func median(_ values: [Double]) -> String {
             values.isEmpty ? "none" : String(format: "%.0f ms", values.sorted()[values.count / 2] * 1000)
         }

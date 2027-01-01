@@ -274,6 +274,13 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         tile.draw(with: pictures, pixelWidth: width, isNight: isNight, after: isScrubbing ? .milliseconds(90) : nil)
     }
 
+    /// The document has changed.
+    func reload() {
+        pictures.forgetAll()
+        redraw()
+        readText()
+    }
+
     private func redraw() {
         for tile in tiles.values { draw(tile) }
         sharpen()

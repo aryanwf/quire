@@ -9,6 +9,8 @@ import SwiftUI
 /// -document <title>    opens that one
 /// -page <number>       goes to that page
 /// -landscape YES       turns the phone
+/// -line <words>        with "edit": the line to change, and -text <words> what to change it to
+/// -password <word>     unlocks the document
 enum ScreenshotScenario {
     static var current: String? { UserDefaults.standard.string(forKey: "screenshot") }
 
@@ -83,6 +85,15 @@ enum ScreenshotScenario {
             reader.canvas?.zoomForScreenshot(page: reader.currentPage)
         case "pages":
             reader.mode = .pages
+        case "edit", "edited":
+            reader.mode = .edit
+            guard let editing = reader.editing, let words = defaults.string(forKey: "line"), let page = try? await editing.editor.page(reader.currentPage),
+                  let line = page.lines.first(where: { $0.text == words }) else { return }
+            guard current == "edited" else { return editing.line = line }
+            // As if the text was typed and applied.
+            if let text = defaults.string(forKey: "text"), let plan = try? await editing.editor.plan(line, text: text, options: EditOptions()) {
+                try? await editing.apply(plan, accepting: plan.requiredConsent)
+            }
         case "search", "search-hit":
             reader.search.open()
             reader.search.query = defaults.string(forKey: "words") ?? ""

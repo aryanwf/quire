@@ -71,10 +71,12 @@ for mode in light dark; do
   shot 6 "$mode-search-hit" -document "$novel" -screenshot search-hit -words "garden"
   shot 4 "$mode-export" -document "Lease, 14 Alder Street" -screenshot export
   shot 3 "$mode-settings" -screenshot settings
+  shot 5 "$mode-edit" -document "Invoice 2041" -screenshot edit -line "2041" -text "1042"
   shot 3 "$mode-locked" -document "Bank Statement" -screenshot locked
 done
 
 xcrun simctl ui "$device" appearance light
+shot 5 light-edit-mode -document "$novel" -page 15 -screenshot edit
 shot 3 light-library-no-result -screenshot library -query "zebra"
 shot 5 light-reader-first-page -document "$novel" -page 1 -screenshot reader
 shot 5 light-reader-bookmark -document "$novel" -page 22 -screenshot bookmark
@@ -147,6 +149,21 @@ echo "The Inbox was taken in"
 # These change the library, so they come last.
 shot 3 light-library-deleted -screenshot deleted
 shot 3 light-recently-deleted -screenshot recently-deleted
+
+shot 6 light-edited -document "Invoice 2041" -screenshot edited -line "2041" -text "1042"
+shot 5 light-edited-reopened -document "Invoice 2041"
+folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Invoice 2041.pdf")")/.."
+cmp -s "$folder/Original/Invoice 2041.pdf" "$folder/Working/Invoice 2041.pdf" && { echo "The edit wasn't stored"; exit 1; }
+cmp "$folder/Original/Invoice 2041.pdf" "$work"/samples/*/"Invoice 2041.pdf"
+cmp "$folder/Original/Invoice 2041.pdf" "$folder"/Versions/*.pdf
+echo "The edit was stored, with the state before it"
+
+shot 5 light-unlock-wrong-password -document "Bank Statement" -password "simple"
+shot 6 light-unlocked -document "Bank Statement" -password "sample"
+folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Bank Statement.pdf")")/.."
+grep -q /Encrypt "$folder/Original/Bank Statement.pdf"
+if grep -q /Encrypt "$folder/Working/Bank Statement.pdf"; then echo "The working copy is still locked"; exit 1; fi
+echo "The locked document was unlocked"
 
 test "$before" = "$(cat "$work"/samples/*/* | shasum -a 256)" || { echo "An opened file was changed"; exit 1; }
 xcrun simctl shutdown "$device"

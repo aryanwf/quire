@@ -179,7 +179,7 @@ enum PDFUnlocker {
     static func removeLeftovers(in folder: URL, from launch: Date) {
         let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
         while let file = files?.nextObject() as? URL {
-            guard file.lastPathComponent.range(of: "^\\.quire-(unlock-[0-9a-f]{16}|save-[A-Za-z0-9]{6})$", options: .regularExpression) != nil,
+            guard file.lastPathComponent.range(of: "^\\.quire-(unlock-[0-9a-f]{16}|save-[A-Za-z0-9]{6}|edit-[0-9A-F-]{36})$", options: .regularExpression) != nil,
                   let changed = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   changed < launch else { continue }
             try? FileManager.default.removeItem(at: file)
