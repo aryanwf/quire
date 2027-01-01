@@ -12,6 +12,8 @@ import SwiftUI
 /// -line <words>        with "edit": the line to change, and -text <words> what to change it to
 /// -password <word>     unlocks the document
 /// -fresh YES           first forgets every document and setting, like a new installation
+/// -typing YES          brings up the keyboard for a password
+/// -fonts <folder>      imports every font in it
 enum ScreenshotScenario {
     static var current: String? { UserDefaults.standard.string(forKey: "screenshot") }
 
@@ -46,6 +48,14 @@ enum ScreenshotScenario {
             }
             library.closeReader()
         }
+        if let folder = defaults.string(forKey: "fonts") {
+            for name in ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted() {
+                // The importer deletes what it's given.
+                let copy = URL.temporaryDirectory.appendingPathComponent(name)
+                try? FileManager.default.copyItem(at: URL(fileURLWithPath: folder).appendingPathComponent(name), to: copy)
+                _ = await FontImporter.shared.import(copyAt: copy)
+            }
+        }
         if let title = defaults.string(forKey: "document"), let record = library.records.first(where: { $0.title == title }) {
             await library.open(record.id)
             try? await Task.sleep(for: .seconds(1))
@@ -57,7 +67,12 @@ enum ScreenshotScenario {
             if let record = library.shelf.last { library.delete(record.id) }
         case "message":
             library.message = DocumentError.cannotStore("there is no space left on this iPhone").localizedDescription
-        case "settings", "updates", "acknowledgements":
+        case "owner-password":
+            if let reader = library.reader, let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+                let sheet = UIHostingController(rootView: OwnerPasswordView(library: library, id: reader.id))
+                scene.keyWindow?.rootViewController?.present(sheet, animated: false)
+            }
+        case "settings", "fonts", "updates", "acknowledgements":
             isSettingsPresented.wrappedValue = true
         case "update-check":
             await UpdateManager.shared.checkForUpdates(userInitiated: true)

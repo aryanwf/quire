@@ -167,5 +167,35 @@ echo "The locked document was unlocked"
 shot 3 light-library-deleted -screenshot deleted
 shot 3 light-recently-deleted -screenshot recently-deleted
 
+# Protected files and the user's own fonts.
+python3 "$here/sample_library.py" "$work/protected" protected
+mkdir "$work/fonts"
+cp "$here"/../../Quire/Resources/Fonts/Instrument{Sans-Regular,Sans-Bold,Serif-Italic}.ttf "$work/fonts/"
+fill "$work/protected" 8
+look() { # prefix of the names, a document to unlock
+  shot 4 "$1-locked-typing" -document "$2" -screenshot locked -typing YES
+  shot 5 "$1-wrong-password" -document "$2" -screenshot locked -password "simple"
+  shot 5 "$1-owner-password" -document "Board Minutes" -screenshot owner-password
+  shot 6 "$1-owner-password-wrong" -document "Board Minutes" -screenshot owner-password -password "simple"
+  shot 3 "$1-fonts-empty" -screenshot fonts
+  [[ "$1" != light ]] || shot 5 light-landscape-wrong-password -document "$2" -screenshot locked -password "simple" -landscape YES
+  shot 6 "$1-unlocked-with-warning" -document "$2" -screenshot locked -password "sample"
+}
+look light "Deed of Gift"
+shot 4 light-certificate -document "Staff Record" -screenshot locked
+xcrun simctl ui "$device" appearance dark
+look dark "Deed of Sale"
+xcrun simctl ui "$device" appearance light
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+look large "Partnership Deed"
+xcrun simctl launch --terminate-running-process "$device" "$bundle" -screenshot fonts -fonts "$work/fonts" >/dev/null
+sleep 5
+shot 3 large-fonts -screenshot fonts
+xcrun simctl ui "$device" content_size large
+shot 3 light-fonts -screenshot fonts
+xcrun simctl ui "$device" appearance dark
+shot 3 dark-fonts -screenshot fonts
+xcrun simctl ui "$device" appearance light
+
 test "$before" = "$(cat "$work"/samples/*/* | shasum -a 256)" || { echo "An opened file was changed"; exit 1; }
 xcrun simctl shutdown "$device"

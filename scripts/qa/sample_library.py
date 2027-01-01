@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Write a small library of made-up PDFs for screenshots: varied covers, sizes, lengths and problems.
 
-Usage: sample_library.py <folder>
+Usage: sample_library.py <folder> [protected]
+
+With "protected" it writes only files that are signed, restricted or locked, apart from the library.
 
 Everything is generated here: the texts are invented and the drawings are plain shapes. Fonts come from the app.
 """
@@ -95,7 +97,8 @@ class Page:
         return y + size * leading
 
 
-def write(path, pages, outline=(), password=None):
+def write(path, pages, outline=(), password=None, owner=None, permissions=-4, scheme="Standard", is_signed=False):
+    """An owner password alone makes a file that opens freely and can't be changed."""
     objects = [None, None]
 
     def add(body):
@@ -129,16 +132,19 @@ def write(path, pages, outline=(), password=None):
             around = (f"/Prev {root + index} 0 R " if index else "") + (f"/Next {root + index + 2} 0 R " if index + 1 < len(outline) else "")
             objects.append(f"<< /Title ({title}) /Parent {root} 0 R {around}/Dest [{kids[page]} 0 R /Fit] >>")
         links = f"/Outlines {root} 0 R"
+    if is_signed:
+        # Only the outside of a signature, which is enough to be told about it.
+        links += " /AcroForm << /SigFlags 3 /Fields [<< /FT /Sig /V << /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00> >> >>] >>"
     objects[0] = f"<< /Type /Catalog /Pages 2 0 R {links} >>"
 
     identity, key, encrypt = hashlib.md5(path.name.encode()).digest(), None, ""
-    if password:
+    if password or owner:
         # The oldest standard protection: 40-bit RC4. It is only there to make a file that needs a password.
         padding = bytes.fromhex("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A")
-        padded = (password.encode() + padding)[:32]
-        owner = rc4(hashlib.md5(padded).digest()[:5], padded)
-        key = hashlib.md5(padded + owner + struct.pack("<i", -4) + identity).digest()[:5]
-        encrypt = f"/Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <{owner.hex()}> /U <{rc4(key, padding).hex()}> >>"
+        padded = ((password or "").encode() + padding)[:32]
+        locked = rc4(hashlib.md5(((owner or password).encode() + padding)[:32]).digest()[:5], padded)
+        key = hashlib.md5(padded + locked + struct.pack("<i", permissions) + identity).digest()[:5]
+        encrypt = f"/Encrypt << /Filter /{scheme} /V 1 /R 2 /P {permissions} /O <{locked.hex()}> /U <{rc4(key, padding).hex()}> >>"
 
     out, offsets = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), []
     for number, body in enumerate(objects, 1):
@@ -388,9 +394,27 @@ def problems(folder):
     (folder / "Old Scan.pdf").write_bytes(b"%PDF-1.4\n" + random.Random(1).randbytes(20_000))
 
 
+def protected(folder):
+    def page(title, words):
+        page = Page(A4)
+        page.text(72, 120, title, "S", 38)
+        page.paragraph(72, 170, 451, words, "N", 12, 1.6)
+        return page
+
+    minutes = page("Board Minutes", "The board met on 9 June 2026. The chair opened the meeting at ten and closed it before noon.")
+    write(folder / "Board Minutes.pdf", [minutes], owner="sample", permissions=-60)
+    # Unlocking can be shown only once for each.
+    for title in ("Deed of Gift", "Deed of Sale", "Partnership Deed"):
+        write(folder / f"{title}.pdf", [page(title, "This deed is made between the parties named below, who have signed it.")], password="sample", is_signed=True)
+    write(folder / "Staff Record.pdf", [page("Staff Record", "For the personnel office.")], password="sample", scheme="Adobe.PubSec")
+
+
 if __name__ == "__main__":
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
+    if sys.argv[2:] == ["protected"]:
+        protected(target)
+        sys.exit()
     # Opened in this order of age, oldest first.
     for order, make in enumerate((mixed, problems, plan, atlas, paper, invoice, lease, novel)):
         folder = target / str(order)
