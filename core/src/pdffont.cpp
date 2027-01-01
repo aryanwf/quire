@@ -152,13 +152,19 @@ double Face::advance(int gid) const {
 
 void Face::loadUnicodeMap() const {
   if (mapLoaded_) return;
-  mapLoaded_ = true;
-  if (FT_Select_Charmap(face_, FT_ENCODING_UNICODE)) return;
-  FT_UInt gid;
+  // Memory may run out halfway. The next call starts over then.
+  byGid_.clear();
+  byUnicode_.clear();
+  FT_UInt gid = 0;
+  if (FT_Select_Charmap(face_, FT_ENCODING_UNICODE)) {
+    mapLoaded_ = true;
+    return;
+  }
   for (FT_ULong c = FT_Get_First_Char(face_, &gid); gid; c = FT_Get_Next_Char(face_, c, &gid)) {
     byGid_[gid].push_back(char32_t(c));
     byUnicode_.emplace(char32_t(c), int(gid));
   }
+  mapLoaded_ = true;
 }
 
 int Face::gidForUnicode(char32_t c) const {
@@ -661,7 +667,7 @@ const CodeInfo &PdfFont::info(uint32_t code) const {
 
 void PdfFont::indexCodes() const {
   if (indexed_) return;
-  indexed_ = true;
+  byText_.clear();
   std::set<std::pair<uint32_t, int>> codes;
   if (kind == Simple) {
     for (uint32_t c = 0; c < 256; c++) codes.insert({c, 1});
@@ -677,6 +683,7 @@ void PdfFont::indexCodes() const {
     const CodeInfo &i = info(c.first);
     if (!i.text.empty()) byText_[i.text].push_back({c.first, c.second});
   }
+  indexed_ = true;
 }
 
 std::vector<Code> PdfFont::codesFor(const std::u32string &text) const {
