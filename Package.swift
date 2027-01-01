@@ -41,6 +41,7 @@ let package = Package(
                 "App", "Features", "Resources",
                 "Core/Update/KeychainStore.swift", "Core/Update/LiveContainerRuntime.swift", "Core/Update/ReleaseNotes.swift",
                 "Core/Update/UpdateDiagnostics.swift", "Core/Update/UpdateManager.swift",
+                "Core/Signing/HostPermissions.swift", "Core/Signing/KeychainSignatureKeys.swift",
                 "DesignSystem/AppColor.swift", "DesignSystem/Appearance.swift", "DesignSystem/AppFont.swift", "DesignSystem/Components.swift",
                 "DesignSystem/FloatingSurface.swift",
                 "DesignSystem/Haptics.swift", "DesignSystem/Metrics.swift", "DesignSystem/Motion.swift"
@@ -49,6 +50,7 @@ let package = Package(
                 "Core/Support",
                 "Core/Documents",
                 "Core/Marks",
+                "Core/Signing",
                 "Core/Update/AppVersion.swift",
                 "Core/Update/AssetDownloader.swift",
                 "Core/Update/BundleInstaller.swift",
