@@ -76,7 +76,7 @@ cmake --build core/build
 ctest --test-dir core/build --output-on-failure
 ```
 
-The tests need `python3` with fontTools, and the DejaVu, Lato and URW fonts. `core/tests/corpus_run.py` tries thousands of edits on the PDFs in `corpus/` and checks each saved file with poppler, MuPDF, qpdf and Chromium. Its glyph checks are strict and also flag correct results, so look at the pictures it saves.
+The tests need `python3` with fontTools, `qpdf`, and the DejaVu, Lato and URW fonts. `core/tests/corpus_run.py` tries thousands of edits on the PDFs in `corpus/` and checks each saved file with poppler, MuPDF, qpdf and Chromium. Its glyph checks are strict and also flag correct results, so look at the pictures it saves.
 
 `core/deps/CMakeLists.txt` pins every version and SHA-256. PDFium is a shared library; the others are static.
 

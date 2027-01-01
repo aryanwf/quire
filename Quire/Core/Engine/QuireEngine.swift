@@ -24,7 +24,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     let pageSizes: [CGSize]
     /// nil if the file is too damaged to be changed, or so large that changing it could use up the memory.
     var textEditor: (any TextEditor)? { canEdit ? self : nil }
-    /// An edit needs about seven times the size of the file.
+    /// An edit needs about six times the size of the file.
     static let largestEditable = 150 << 20
 
     private let canEdit: Bool

@@ -98,7 +98,7 @@ jobs:
       - name: Install the tools and the fonts of the tests
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends ninja-build python3-fonttools python3-brotli fonts-lato fonts-dejavu-core fonts-dejavu-extra fonts-urw-base35
+          sudo apt-get install -qy --no-install-recommends ninja-build qpdf python3-fonttools python3-brotli fonts-lato fonts-dejavu-core fonts-dejavu-extra fonts-urw-base35
 
       - uses: actions/cache@v6
         id: libraries
@@ -118,7 +118,10 @@ jobs:
           cmake --build core/build
 
       - name: Test the engine
-        run: ctest --test-dir core/build --output-on-failure -j "$(nproc)" --no-tests=error
+        run: |
+          set -o pipefail
+          ctest --test-dir core/build --output-on-failure -j "$(nproc)" --no-tests=error | tee ctest.log
+          if grep -q '\*\*\*Skipped' ctest.log; then echo "::error::Some tests were skipped"; exit 1; fi
 
       - name: Test its Swift side
         run: scripts/test-engine.sh core/build third_party/linux
