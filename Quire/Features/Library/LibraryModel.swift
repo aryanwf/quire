@@ -23,7 +23,7 @@ final class LibraryModel {
     @ObservationIgnored private var isImporting = false
     /// What was taken in from the Inbox at launch. The same file can also arrive through `open`.
     @ObservationIgnored private var fromInbox: [String: UUID] = [:]
-    /// Copies the file picker made for this app. They are removed once the library has the file.
+    /// Copies the file picker made for this app.
     @ObservationIgnored private var pickedCopies: Set<String> = []
     /// Counts openings, so a slow one can't replace a later one.
     @ObservationIgnored private var opening = 0
@@ -52,6 +52,8 @@ final class LibraryModel {
         if let loading { return await loading.value }
         let task = Task {
             let store = store
+            // Copies that were shared or saved during the last run.
+            try? FileManager.default.removeItem(at: LibraryStore.exports)
             records = await Task.detached(priority: .userInitiated) { store.eraseExpired(store.load()) }.value
             await covers.keepOnly(Set(records.map(\.id)))
             isLoaded = true
@@ -194,10 +196,12 @@ final class LibraryModel {
     }
 
     private func takeIn(_ url: URL) async -> UUID? {
+        let isCopy = pickedCopies.remove(Self.key(url)) != nil
+        // Stored or refused, the picker's copy is done with. The chosen file is still where it was.
+        defer { if isCopy { try? FileManager.default.removeItem(at: url) } }
         do {
             let store = store
             let existing = records
-            let isCopy = pickedCopies.contains(Self.key(url))
             let record = try await Task.detached(priority: .userInitiated) {
                 try DocumentImporter.importDocument(at: url, isCopy: isCopy, into: store, existing: existing)
             }.value
@@ -209,10 +213,6 @@ final class LibraryModel {
             }
             // The library has the file now, whether it can be shown or not.
             DocumentImporter.removeFromInbox(url)
-            if isCopy {
-                pickedCopies.remove(Self.key(url))
-                try? FileManager.default.removeItem(at: url)
-            }
             return record.id
         } catch {
             message = error.localizedDescription
@@ -283,7 +283,7 @@ final class LibraryModel {
         do {
             let store = store
             return try await Task.detached(priority: .userInitiated) {
-                try store.exportCopy(of: record, named: name, in: FileManager.default.temporaryDirectory.appendingPathComponent("Export", isDirectory: true))
+                try store.exportCopy(of: record, named: name, in: LibraryStore.exports)
             }.value
         } catch {
             message = error.localizedDescription
@@ -317,6 +317,11 @@ extension LibraryStore {
     static var standard: LibraryStore {
         LibraryStore(root: URL.applicationSupportDirectory.appendingPathComponent("Documents", isDirectory: true))
     }
+
+    /// Where copies for sharing and saving wait. Inside LiveContainer all apps share one temporary folder, hence the name.
+    static var exports: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("\(UpdateConfig.bundleID).export", isDirectory: true)
+    }
 }
 
 enum DocumentImporter {
@@ -324,7 +329,7 @@ enum DocumentImporter {
     /// copy in this app's Inbox.
     static func importDocument(at url: URL, isCopy: Bool, into store: LibraryStore, existing: [DocumentRecord]) throws -> DocumentRecord {
         // Nobody else knows a copy of our own, so there is nothing to ask for or to coordinate with.
-        if isCopy { return try store.importDocument(at: url, existing: existing) }
+        if isCopy { return try store.importChosenCopy(at: url, existing: existing) }
 
         // false isn't an error: Inbox files, and files inside LiveContainer, need no permission.
         let scoped = url.startAccessingSecurityScopedResource()

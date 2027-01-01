@@ -6,6 +6,9 @@ struct QuireApp: App {
 
     init() {
         _ = Self.launch
+        #if targetEnvironment(simulator)
+        ScreenshotScenario.clearIfAsked()
+        #endif
         Appearance.useAppFonts()
     }
 

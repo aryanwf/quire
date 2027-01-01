@@ -90,7 +90,26 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).tests
 
+  TouchTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/TouchTests]
+    dependencies:
+      - target: Quire
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).touch
+
 schemes:
+  Touch:
+    build:
+      targets:
+        Quire: [test]
+        TouchTests: [test]
+    test:
+      config: Debug
+      targets: [TouchTests]
   Quire:
     build:
       targets:

@@ -1,7 +1,7 @@
 #if targetEnvironment(simulator)
 import SwiftUI
 
-/// Puts the app into a state for CI screenshots: `simctl launch <device> <bundle id> -screenshot settings`.
+/// Puts the app into a state for CI screenshots and touch tests: `simctl launch <device> <bundle id> -screenshot settings`.
 /// Simulator only, so it isn't part of the released app. The states are real: documents are imported and opened the
 /// normal way, and the update messages come from a real check and a real attempt.
 ///
@@ -11,8 +11,19 @@ import SwiftUI
 /// -landscape YES       turns the phone
 /// -line <words>        with "edit": the line to change, and -text <words> what to change it to
 /// -password <word>     unlocks the document
+/// -fresh YES           first forgets every document and setting, like a new installation
 enum ScreenshotScenario {
     static var current: String? { UserDefaults.standard.string(forKey: "screenshot") }
+
+    static func clearIfAsked() {
+        guard UserDefaults.standard.bool(forKey: "fresh") else { return }
+        for folder in [LibraryStore.standard.root, URL.documentsDirectory.appendingPathComponent("Inbox"), URL.cachesDirectory.appendingPathComponent("Covers")] {
+            try? FileManager.default.removeItem(at: folder)
+        }
+        if let domain = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: domain) }
+        // A new version in the feed would change what is on the screen.
+        UserDefaults.standard.set(false, forKey: UpdateConfig.Key.autoCheck)
+    }
 
     /// Returns whether the scenario decides what is on the screen.
     @MainActor

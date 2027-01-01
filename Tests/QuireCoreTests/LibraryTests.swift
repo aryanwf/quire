@@ -50,6 +50,17 @@ final class LibraryTests: TemporaryFolderTestCase {
         XCTAssertEqual(try Data(contentsOf: library.copy(of: record).original), Data("garbage".utf8))
     }
 
+    func testChosenFilesHaveToBePDFs() throws {
+        XCTAssertThrowsError(try library.importChosenCopy(at: file("letter.docx", "PK"))) { XCTAssertEqual($0 as? DocumentError, .notAPDF) }
+        try write("%PDF-1.7 text", to: "picked/Folder/inside.pdf")
+        XCTAssertThrowsError(try library.importChosenCopy(at: folder.appendingPathComponent("picked/Folder")))
+        try write("%PDF-1.7 text", to: "picked/Folder.pdf/inside.pdf")
+        XCTAssertThrowsError(try library.importChosenCopy(at: folder.appendingPathComponent("picked/Folder.pdf")))
+        XCTAssertEqual(library.load(), [])
+        XCTAssertEqual(try library.importChosenCopy(at: file("no ending")).title, "no ending")
+        XCTAssertEqual(try library.importChosenCopy(at: file("broken.pdf", "garbage")).status, .unreadable)
+    }
+
     func testTheSameFileIsNotStoredTwice() throws {
         let first = try library.importDocument(at: file("A.pdf"))
         XCTAssertEqual(try library.importDocument(at: file("Renamed.pdf"), existing: [first]), first)

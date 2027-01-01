@@ -161,6 +161,14 @@ final class InstallerTests: TemporaryFolderTestCase {
 
     // MARK: Environment
 
+    func testOnlySomeSettingsFixTheFilePicker() {
+        XCTAssertFalse(LiveContainerEnvironment.lacksFilePickerFix(nil))
+        XCTAssertTrue(LiveContainerEnvironment.lacksFilePickerFix([:]))
+        XCTAssertTrue(LiveContainerEnvironment.lacksFilePickerFix(["fixFilePickerNew": false, "doSymlinkInbox": true]))
+        XCTAssertFalse(LiveContainerEnvironment.lacksFilePickerFix(["fixFilePickerNew": true]))
+        XCTAssertFalse(LiveContainerEnvironment.lacksFilePickerFix(["doUseLCBundleId": true]))
+    }
+
     func testWhereUpdatesAreAllowed() throws {
         XCTAssertNoThrow(try environment().requireSelfUpdatable())
         assertUpdateError(try environment(home: "/elsewhere").requireSelfUpdatable(), {

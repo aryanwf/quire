@@ -1,0 +1,88 @@
+name: Touch
+
+# Uses the app in the simulator the way a person does. Apart from the build, so neither waits for the other.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "core/**"
+      - "Quire/**"
+      - "Config/**"
+      - "Tests/TouchTests/**"
+      - "scripts/build-ios-deps.sh"
+      - "scripts/qa/**"
+      - "project.yml"
+      - ".github/workflows/touch.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: touch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  touch:
+    name: ${{ matrix.part }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # In three parts, for time. What isn't named in the first two runs in the last one.
+        include:
+          - part: Open
+            tests: -only-testing:TouchTests/OpeningTests
+          - part: Keep and edit
+            tests: -only-testing:TouchTests/LibraryTests -only-testing:TouchTests/EditingTests
+          - part: Read and the rest
+            tests: -skip-testing:TouchTests/OpeningTests -skip-testing:TouchTests/LibraryTests -skip-testing:TouchTests/EditingTests
+    env:
+      # The newest one takes several minutes more for its first start.
+      IOS: "26-4"
+      XCODEGEN_VERSION: 2.49.1
+      XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+    steps:
+      - uses: actions/checkout@v7
+
+      # Made by the App workflow. Without them in the cache this job takes some minutes longer.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            third_party/iphoneos
+            third_party/iphonesimulator
+          key: engine-libraries-ios-${{ hashFiles('core/deps/**', 'scripts/build-ios-deps.sh') }}
+
+      - name: Build the engine's libraries
+        run: |
+          set -o pipefail
+          scripts/build-ios-deps.sh > libraries.log 2>&1 || { tail -n 80 libraries.log; exit 1; }
+
+      - name: Generate the Xcode project
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen"
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project Quire.xcodeproj -scheme Touch -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | xcbeautify --quiet --renderer github-actions
+
+      - name: Use the app
+        run: scripts/qa/touch.sh build touch ${{ matrix.tests }}
+
+      - uses: actions/upload-artifact@v7
+        if: failure() || cancelled()
+        with:
+          name: touch, ${{ matrix.part }}
+          path: |
+            touch/failures
+            touch/test.log
+            touch/files.log
+          if-no-files-found: ignore
+          retention-days: 3

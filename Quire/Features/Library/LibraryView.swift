@@ -206,14 +206,23 @@ private struct EmptyLibrary: View {
                 .font(AppFont.body)
                 .foregroundStyle(AppColor.inkSoft)
             if LCRuntime.isFilePickerUnfixed {
-                Text("If nothing happens when you choose a file, turn on Fix File Picker for \(AppInfo.name) in LiveContainer's app settings.")
-                    .font(AppFont.footnote)
-                    .foregroundStyle(AppColor.inkSoft)
+                FilePickerHint(problem: "If nothing happens when you choose a file")
             }
         }
         .padding(.horizontal, Spacing.screen)
         .padding(.bottom, Spacing.md)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The setting is read when the app starts, so changing it takes a restart.
+struct FilePickerHint: View {
+    let problem: String
+
+    var body: some View {
+        Text("\(problem), turn on Fix File Picker for \(AppInfo.name) in LiveContainer's app settings (not the legacy one) and start \(AppInfo.name) again.")
+            .font(AppFont.footnote)
+            .foregroundStyle(AppColor.inkSoft)
     }
 }
 

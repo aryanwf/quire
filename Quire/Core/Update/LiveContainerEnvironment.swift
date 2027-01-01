@@ -86,6 +86,14 @@ struct LiveContainerEnvironment {
         return runningBundleID
     }
 
+    /// The system's file screens are told which app is asking, and inside LiveContainer that isn't the app the process
+    /// is signed as. "Fix File Picker" corrects it, and so does running under LiveContainer's own ID. The legacy fix
+    /// mostly asks for a copy, which this app does anyway.
+    static func lacksFilePickerFix(_ info: [String: Any]?) -> Bool {
+        guard let info else { return false }
+        return !["fixFilePickerNew", "doUseLCBundleId"].contains { (info[$0] as? NSNumber)?.boolValue == true }
+    }
+
     /// Throws unless an in-place update is possible here.
     func requireSelfUpdatable() throws {
         guard lcHomePath != nil else { throw UpdateError.notInLiveContainer }
