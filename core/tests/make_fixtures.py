@@ -774,6 +774,14 @@ def files():
     # A point wide and endlessly long.
     pdf = Pdf()
     write("endless_page.pdf", document(pdf, [at(0, 0, lit(OLD))], {"F1": body(pdf)}, media="0 0 1 1%s.0" % ("0" * 20)))
+    # A field without a form, to the right of the line and as white as the page.
+    pdf = Pdf()
+    f = body(pdf)
+    look = pdf.stream("1 g 0 0 200 40 re f 0 g 150 10 20 20 re f", "/Type /XObject /Subtype /Form /BBox [0 0 200 40]")
+    field = pdf.add("<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /F 4 /Rect [260 590 460 630] /AP << /N %d 0 R >> >>" % look)
+    write("loose_field.pdf", document(pdf, [at(72, 600, lit(OLD))], {"F1": f}, page_extra="/Annots [%d 0 R]" % field))
+    pdf = Pdf()
+    write("huge_text.pdf", document(pdf, [at(0, 0, lit(OLD), size=20000)], {"F1": body(pdf)}))
     # Not a quarter turn. Readers round down, to 90.
     pdf = Pdf()
     write("rotate_odd.pdf", document(pdf, [at(72, 600, lit(OLD))], {"F1": body(pdf)}, page_extra="/Rotate 100"))

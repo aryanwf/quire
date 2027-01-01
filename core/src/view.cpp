@@ -1,5 +1,6 @@
 #include "view.h"
 
+#include <fpdf_annot.h>
 #include <fpdf_edit.h>
 #include <fpdf_formfill.h>
 #include <fpdf_progressive.h>
@@ -55,13 +56,24 @@ struct View::Form {
   }
 };
 
-View::Form *View::form(const std::string &password) {
-  if (!formTried_) {
-    formTried_ = true;
-    if (doc_ && FPDF_GetFormType(doc_) != FORMTYPE_NONE) {
-      form_ = std::make_unique<Form>(*bytes_, password);
-      if (!form_->handle) form_.reset();
+template <class F>
+static void eachAnnotation(FPDF_PAGE page, F &&f) {
+  for (int i = 0, n = page ? FPDFPage_GetAnnotCount(page) : 0; i < n; i++)
+    if (FPDF_ANNOTATION a = FPDFPage_GetAnnot(page, i)) {
+      f(a);
+      FPDFPage_CloseAnnot(a);
     }
+}
+
+View::Form *View::form(const std::string &password, int page) {
+  if (!formTried_) {
+    bool needed = doc_ && FPDF_GetFormType(doc_) != FORMTYPE_NONE;
+    // Some files have fields but no form that lists them.
+    if (!needed) eachAnnotation(load(page), [&](FPDF_ANNOTATION a) { needed |= FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_WIDGET; });
+    if (!needed) return nullptr;
+    form_ = std::make_unique<Form>(*bytes_, password);
+    if (!form_->handle) form_.reset();
+    formTried_ = true;
   }
   return form_.get();
 }
@@ -125,7 +137,7 @@ bool View::pageExtent(int page, double &w, double &h) {
 
 View::Drawn View::draw(int page, int pageW, int pageH, int left, int top, uint8_t *px, int w, int h, int stride,
                        int (*shouldCancel)(void *), void *context, const std::string &password) {
-  Form *fields = form(password);
+  Form *fields = form(password, page);
   auto *p = fields ? fields->load(page) : load(page);
   if (!p) return Failed;
   FPDF_BITMAP bmp = FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRx, px, stride);
@@ -256,6 +268,23 @@ std::vector<ViewObject> View::objects(int page) {
   if (!p) return out;
   int n = FPDFPage_CountObjects(p);
   for (int i = 0; i < n; i++) collect(FPDFPage_GetObject(p, i), Matrix(), 0, out);
+  return out;
+}
+
+std::vector<Rect> View::overlays(int page) {
+  std::vector<Rect> out;
+  eachAnnotation(load(page), [&](FPDF_ANNOTATION a) {
+    switch (FPDFAnnot_GetSubtype(a)) {
+      case FPDF_ANNOT_LINK: case FPDF_ANNOT_POPUP: case FPDF_ANNOT_HIGHLIGHT: case FPDF_ANNOT_UNDERLINE:
+      case FPDF_ANNOT_SQUIGGLY: case FPDF_ANNOT_STRIKEOUT: return;
+    }
+    FS_RECTF r;
+    if (FPDFAnnot_GetFlags(a) & (FPDF_ANNOT_FLAG_HIDDEN | FPDF_ANNOT_FLAG_NOVIEW) || !FPDFAnnot_GetRect(a, &r)) return;
+    Rect box;
+    box.add(Point{r.left, r.bottom});
+    box.add(Point{r.right, r.top});
+    out.push_back(box);
+  });
   return out;
 }
 

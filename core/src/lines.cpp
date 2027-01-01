@@ -417,7 +417,9 @@ struct Builder {
   void lookAt(Line &l, const Image &img, const Matrix &toView, double scale) {
     if (l.reason != QC_REASON_NONE || img.px.empty()) return;
     int low[3] = {255, 255, 255}, high[3] = {0, 0, 0};
-    const double step = 0.5 / scale;
+    // Half a pixel, but never more than a few million places for enormous letters.
+    const double step = std::max(0.5 / scale, std::sqrt((l.end() - l.start()) * l.size / 4e6));
+    if (!(step > 0)) return;
     for (double a = l.start(); a <= l.end(); a += step)
       for (double u = -0.2 * l.size; u <= 0.8 * l.size; u += step) {
         Point p = l.at(a, u);
@@ -553,8 +555,9 @@ PageText readLines(QPDF &pdf, int pageIndex, FontCache &fonts, View &view) {
   b.attachScripts(parts);
   double vw = 0, vh = 0;
   view.pageSize(pageIndex, vw, vh);
-  const double scale = vw * vh > 0 ? std::min({2.0, std::sqrt(6e6 / (vw * vh)), kLongestSide / vw, kLongestSide / vh}) : 1;
-  const Image picture = view.render(pageIndex, scale, 0, 0, int(std::ceil(vw * scale)), int(std::ceil(vh * scale)), false);
+  const double scale = vw * vh > 0 && std::isfinite(vw * vh) ? std::min({2.0, std::sqrt(6e6 / (vw * vh)), kLongestSide / vw, kLongestSide / vh}) : 1;
+  auto side = [&](double length) { return length * scale < 2 * kLongestSide ? int(std::ceil(length * scale)) : 0; };
+  const Image picture = view.render(pageIndex, scale, 0, 0, side(vw), side(vh), false);
   const Matrix toView = viewMatrix(page.content.crop, page.content.rotate);
   std::vector<bool> used(page.chars.size(), false);
   bool visible = false;

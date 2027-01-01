@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1124,6 +1125,28 @@ TEST(api_odd_rotation) {
   CHECK(qc_page_size(d.d, 0, &w, &h, &turned) == QC_OK && w == 792 && h == 612 && turned == 90);
   CHECK(qc_page_to_view(d.d, 0, 72, 600, &x, &y) == QC_OK && x == 600 && y == 72);
   CHECK(Plan(d.d, OLD, NEW).apply() == QC_OK);
+}
+
+TEST(api_field_in_the_way) {
+  Doc d(read(dir + "/loose_field.pdf"));
+  std::vector<uint8_t> px(612 * 792 * 4);
+  CHECK(qc_page_draw(d.d, 0, 612, 792, 0, 0, px.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+  CHECK_MSG(px[((792 - 610) * 612 + 420) * 4] == 0, "a field that no form lists is drawn");
+  Plan p(d.d, OLD, "Invoice total 120 120 120");
+  qc_plan_info info;
+  CHECK(qc_plan_get_info(p.plan, &info) == QC_OK && info.can_apply);
+  CHECK_MSG(info.needs_consent == QC_ALLOW_COLLISION && p.apply() == QC_ERR_NEEDS_CONSENT, "text under a field");
+  Plan shorter(d.d, OLD, "Invoice 120");
+  CHECK_MSG(shorter.apply() == QC_OK, "no consent needed when it stays clear");
+}
+
+TEST(api_huge_text) {
+  Doc d(read(dir + "/huge_text.pdf"));
+  const auto start = std::chrono::steady_clock::now();
+  qc_page *p = nullptr;
+  CHECK(qc_page_open(d.d, 0, &p) == QC_OK);
+  qc_page_free(p);
+  CHECK_MSG(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "enormous letters don't stop the engine");
 }
 
 TEST(api_endless_page) {

@@ -613,7 +613,7 @@ class SamePages {
         differs("the text of " + name + " changed");
     // 108 dots per inch, less for posters.
     double scale = std::min(1.5, std::sqrt(kMaxPixels / (w * h)));
-    int pw = std::clamp(int(std::ceil(w * scale)), 1, 16384), ph = std::clamp(int(std::ceil(h * scale)), 1, 16384);
+    int pw = int(std::clamp(std::ceil(w * scale), 1.0, 16384.0)), ph = int(std::clamp(std::ceil(h * scale), 1.0, 16384.0));
     Image p = a_->render(page, scale, 0, 0, pw, ph, true), q = b_->render(page, scale, 0, 0, pw, ph, true);
     if (p.px.empty())
       throw Failure{QC_UNLOCK_DAMAGED, "The original's " + name + " can't be drawn, so a copy couldn't be checked."};

@@ -54,6 +54,8 @@ class View {
   Image render(int page, double scale, double left, double top, int w, int h, bool annotations);
   std::vector<ViewChar> chars(int page);
   std::vector<ViewObject> objects(int page);
+  // Form fields, stamps and the like, which are drawn over the page. Not marks that belong to text, such as highlights.
+  std::vector<Rect> overlays(int page);
   // The shape PDFium draws for the character at an index, also when the font
   // isn't in the file and PDFium supplies one. Empty when it can't say.
   Outline outline(int page, int charIndex, char32_t letter);
@@ -62,7 +64,7 @@ class View {
   // PDFium draws form fields only through an interactive form, which may change the document in memory. So a
   // file with fields is opened once more for showing it, apart from the document that edits are checked against.
   struct Form;
-  Form *form(const std::string &password);
+  Form *form(const std::string &password, int page);
   std::unique_ptr<Form> form_;
   bool formTried_ = false;
   fpdf_page_t__ *load(int page);

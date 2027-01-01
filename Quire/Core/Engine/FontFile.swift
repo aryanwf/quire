@@ -123,16 +123,16 @@ struct FontFile {
             let record = 6 + index * 12
             guard table.u16(at: record + 6) == wanted, let platform = table.u16(at: record), let language = table.u16(at: record + 4),
                   let length = table.u16(at: record + 8), let offset = table.u16(at: record + 10) else { continue }
-            let start = strings + offset
-            guard start + length <= table.count else { continue }
-            let bytes = Data(table.dropFirst(start).prefix(length))
-            let text: String?, rank: Int
+            let start = strings + offset, rank: Int
             switch platform {
-            case 0, 3: (text, rank) = (String(data: bytes, encoding: .utf16BigEndian), language == 0x409 ? 3 : 1)
-            case 1: (text, rank) = (String(data: bytes, encoding: .isoLatin1), language == 0 ? 2 : 0)
+            case 0, 3: rank = language == 0x409 ? 3 : 1
+            case 1: rank = language == 0 ? 2 : 0
             default: continue
             }
-            if let text, !text.isEmpty, rank > best?.rank ?? -1 { best = (rank, text) }
+            // A hostile font can have thousands of records, so only better ones are read.
+            guard length <= 1000, start + length <= table.count, rank > best?.rank ?? -1 else { continue }
+            let text = String(data: Data(table.dropFirst(start).prefix(length)), encoding: platform == 1 ? .isoLatin1 : .utf16BigEndian)
+            if let text, !text.isEmpty { best = (rank, text) }
         }
         return best?.text
     }
