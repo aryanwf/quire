@@ -186,7 +186,7 @@ for mode in light dark large; do
   editor 8 "$mode-editor-missing" -line "$dear" -text "Dear Quiet members,"
   editor 9 "$mode-editor-matched" -line "$dear" -text "Dear Quiet members," -match YES
   editor 8 "$mode-editor-style" -line "$dear" -text "Dear friends of the society," -styling YES
-  editor 9 "$mode-editor-asking" -line "Seats 24" -text "Seats 24 and standing room" -done YES
+  editor 9 "$mode-editor-asking" -line "Seats 24" -text "Seats 24 and more" -done YES
   shot 5 "$mode-editor-picture" -document "$letter" -page 2 -screenshot edit -tap YES
   xcrun simctl ui "$device" appearance light
   xcrun simctl ui "$device" content_size large
@@ -198,6 +198,7 @@ editor 8 light-editor-sideways -line "Sideways in the margin" -text "Sideways at
 editor 8 light-editor-tiny -line "Printed by the society. Not for sale. All rights with the authors." -text "Printed by the society. Not for sale."
 editor 8 light-editor-underlined -line "Underlined words keep their line." -text "Underlined words keep."
 editor 8 light-editor-restyled -line "$dear" -size 19 -color 6E1F2A -styling YES
+editor 8 light-editor-covered -line "Seats 24" -text "Seats 24 and standing room"
 editor 8 light-editor-too-long -line "$dear" -text "Dear members of the society, and dear friends of the members of the society, and all others in the mill"
 editor 8 light-landscape-editor -line "$dear" -text "Dear friends of the society," -landscape YES
 shot 5 light-editor-shapes -document "$letter" -page 3 -screenshot edit -tap YES

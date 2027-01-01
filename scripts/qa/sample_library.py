@@ -457,13 +457,14 @@ def editing(folder):
              "Please bring your letters and the minutes of the last meeting.", "With kind regards,", "Ada Merrin"]
     ALL_FONTS["L"] = Font("InstrumentSerif-Regular", "".join(words) + "Society", "MerrinText")
     page = Page(A4)
+    # Drawn first, so that words can run over it.
+    page.rect(150, 424, 140, 24, (0.86, 0.80, 0.70))
     page.text(72, 130, "To the Garden Society", "S", 34)
     for index, line in enumerate(words):
         page.text(72, 200 + 30 * index + (20 if index > 2 else 0), line, "L", 15)
     page.text(72, 440, "Seats", "N", 13)
     page.text(112, 440, "24", "N", 13)
-    page.rect(180, 424, 110, 24, (0.86, 0.80, 0.70))
-    page.text(188, 440, "near the stage", "N", 13)
+    page.text(198, 440, "near the stage", "N", 13)
     page.text(72, 490, "Underlined words keep their line.", "N", 13)
     page.line([(72, 494), (72 + SANS.width("Underlined words keep their line.", 13), 494)], width=0.8)
     page.text(72, 540, "Printed by the society. Not for sale. All rights with the authors.", "N", 4.5)

@@ -22,7 +22,7 @@ enum LineColors {
     }
 
     private static func isAlike(_ first: UInt32, _ second: UInt32) -> Bool {
-        parts(first).enumerated().allSatisfy { abs($0.element - parts(second)[$0.offset]) < 0.05 }
+        parts(first).enumerated().allSatisfy { abs($0.element - parts(second)[$0.offset]) < 0.12 }
     }
 
     private static func parts(_ color: UInt32) -> [Double] { [16, 8, 0].map { Double(color >> UInt32($0) & 0xFF) / 255 } }
