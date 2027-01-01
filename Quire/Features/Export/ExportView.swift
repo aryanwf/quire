@@ -65,6 +65,10 @@ struct ExportView: View {
             guard size == nil, let record = library.record(id) else { return }
             name = record.title
             size = library.store.workingSize(of: record)
+            // Said before the file goes anywhere.
+            if let copy = try? library.store.copy(of: record), await Task.detached(operation: { MarkDraftStore(copy: copy).hasLeftover }).value {
+                problem = "Some marks couldn't be stored, so they are missing in this file."
+            }
         }
         .sheet(item: $saving) { file in
             SaveSheet(url: file.url) { saved in
@@ -85,9 +89,9 @@ struct ExportView: View {
     }
 
     private func file() async -> SharedFile? {
-        let url = await library.exportCopy(of: id, named: name)
-        problem = url == nil ? library.message ?? "The file couldn't be prepared." : nil
-        if url == nil { library.message = nil }
-        return url.map(SharedFile.init)
+        let file = await library.exportCopy(of: id, named: name)
+        problem = file == nil ? library.message ?? "The file couldn't be prepared." : file?.note
+        if file == nil { library.message = nil }
+        return file
     }
 }

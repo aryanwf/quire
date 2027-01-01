@@ -99,6 +99,6 @@ struct BlockedDocumentView: View {
     }
 
     private func share() {
-        Task { shared = await library.exportCopy(of: record.id, named: record.title).map(SharedFile.init) }
+        Task { shared = await library.exportCopy(of: record.id, named: record.title) }
     }
 }

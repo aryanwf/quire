@@ -49,7 +49,7 @@ final class Marking {
     var scope = Scope.none { didSet { if scope != oldValue { scopeChanged() } } }
     var settings = MarkSettings.load() { didSet { if settings != oldValue { settings.save() } } }
     var row = Row.tools
-    private(set) var permissions: MarkPermissions?
+    var permissions: MarkPermissions?
     /// The selected mark as it is now.
     private(set) var selection: PageMark?
     private(set) var selected: Selected?
@@ -62,7 +62,8 @@ final class Marking {
     /// Why something wasn't done or stored, as a sentence.
     var problem: String?
     /// Asked before the first mark on a signed document is stored.
-    var question: String?
+    var asked: MarkQuestion?
+    var question: String? { asked == nil ? nil : "This mark makes the digital signature invalid." }
     /// Something else has to wait until the marks are stored, and that takes a moment.
     var isWaiting = false
     private let readOnlyReason: String?
@@ -86,12 +87,18 @@ final class Marking {
     /// Grows when the pages look different for another reason than a mark.
     @ObservationIgnored var revision = 0
     @ObservationIgnored var storing: Task<Bool, Never>?
+    @ObservationIgnored var loading: Task<Void, Never>?
+    @ObservationIgnored var reloads = 0
+    @ObservationIgnored private var preparing: Task<Void, Never>?
+    /// The finger has left, but which words it went over is still being looked up.
+    @ObservationIgnored private(set) var arriving: Task<Void, Never>?
+    @ObservationIgnored private var arrivals = 0
     @ObservationIgnored var timer: Task<Void, Never>?
     @ObservationIgnored var typing: Task<Void, Never>?
     /// There are changes that nobody has tried to store yet.
     @ObservationIgnored var hasNews = false
     @ObservationIgnored var isBreakingAllowed = false
-    @ObservationIgnored var isTravelling = false
+    @ObservationIgnored let queue = StepQueue()
     /// A finger draws, or moves something.
     @ObservationIgnored var isHandDown = false { didSet { if oldValue, !isHandDown { storeSoon() } } }
     @ObservationIgnored private(set) var isClosed = false
@@ -152,10 +159,26 @@ final class Marking {
 
     /// Before the first page is drawn.
     func prepare() async {
-        guard let marker, permissions == nil else { return }
-        permissions = try? await marker.markPermissions()
-        await load()
-        toolChanged()
+        if let preparing { return await preparing.value }
+        let task = Task {
+            guard marker != nil else { return }
+            await load()
+            toolChanged()
+        }
+        preparing = task
+        await task.value
+    }
+
+    /// Work that ends in a change. Whatever needs all marks waits for it.
+    func soon(_ work: @escaping @MainActor () async -> Void) {
+        let before = arriving
+        arrivals += 1
+        let number = arrivals
+        arriving = Task {
+            await before?.value
+            await work()
+            if arrivals == number { arriving = nil }
+        }
     }
 
     func readPermissions() async {
@@ -210,14 +233,13 @@ final class Marking {
         mark.color = style.color
         mark.width = style.width
         mark.modified = .wholeSecond
+        guard let change = MarkChange.change(found.mark, to: mark, page: page), add(change) else { return }
         // The next one looks the same.
         if MarkColors.choices(for: mark.kind).contains(style.color), !mark.multiplies || mark.kind == .highlight {
             settings[mark.kind].color = style.color
             if mark.kind.isLine { settings[mark.kind].width = style.width }
         }
-        guard let change = MarkChange.change(found.mark, to: mark, page: page) else { return }
-        add(change)
-        announce("Now \(MarkColors.name(style.color))")
+        announce(mark.color == found.mark.color ? "Now \(MarkSettings.name(of: style.width).lowercased())" : "Now \(MarkColors.name(style.color))")
     }
 
     // MARK: Changing
@@ -229,40 +251,51 @@ final class Marking {
         guard canMark, pageSizes.indices.contains(change.page), !change.actions.isEmpty, !change.hasImpossibleNumbers else { return false }
         if draft == nil {
             early.append(change)
+            reconsider()
         } else {
             let size = pageSizes[change.page]
             mutate { _ = $0.add(change, pageSize: size) }
         }
         problem = nil
         hasNews = true
-        if permissions?.signature == .breaks, !isBreakingAllowed, question == nil { ask(permissions?.message) }
         updateSelection()
         show(page: change.page)
         storeSoon()
         return true
     }
 
-    func ask(_ message: String?) {
-        question = "This mark makes the digital signature invalid."
+    /// Asks about the signature when there is a reason to, and stops asking when there isn't one any more.
+    func reconsider() {
+        ask(MarkQuestion.now(for: draft, early: early.count, before: asked, breaks: permissions?.signature == .breaks, isAllowed: isBreakingAllowed))
+    }
+
+    func ask(_ now: MarkQuestion?) {
+        guard now != asked else { return }
+        let isNew = asked == nil
+        asked = now
+        guard isNew, let question, !isClosed else { return }
         Haptics.warning()
-        announce("\(question ?? "") Mark anyway?")
+        announce("\(question) Mark anyway?")
     }
 
     func answer(_ isAccepted: Bool) {
-        question = nil
+        guard let about = asked else { return }
+        asked = nil
         if isAccepted {
             isBreakingAllowed = true
             mutate { $0.allowBreakingSignature() }
             Task { await flush() }
         } else {
-            giveUp(draft?.entries.map(\.number) ?? [])
+            let pages = Set(early.map(\.page))
+            early = []
+            giveUp(about.entries.sorted())
+            pages.forEach(show)
         }
     }
 
     /// Takes changes away for good, without a way back.
     func giveUp(_ numbers: [Int]) {
-        let pages = Set(draft?.entries.filter { numbers.contains($0.number) }.map(\.change.page) ?? []).union(early.map(\.page))
-        early = []
+        let pages = Set(draft?.entries.filter { numbers.contains($0.number) }.map(\.change.page) ?? [])
         mutate { draft in for number in numbers { draft.giveUp(number) } }
         problem = nil
         updateSelection()
@@ -284,8 +317,12 @@ final class Marking {
     }
 
     func delete(_ found: PageMark, onPage page: Int) {
+        guard canMark else { return }
         if selected?.id == found.id { select(nil) }
-        guard add(.remove(found.mark, page: page)) else { return }
+        // What couldn't be stored has nothing to be removed from. It would stay in the draft for ever.
+        let refused = draft?.refusals(of: found.id, onPage: page) ?? []
+        if !refused.isEmpty { giveUp(refused) }
+        if let now = marks(onPage: page).first(where: { $0.id == found.id }), !add(.remove(now.mark, page: page)) { return }
         Haptics.impact()
         announce("Deleted")
     }
@@ -318,6 +355,7 @@ final class Marking {
     }
 
     func updateSelection() {
+        // A permission that was taken back, for example, changes what can be done with it.
         let now = selected.flatMap { selected in marks(onPage: selected.page).first { $0.id == selected.id } }
         if selected != nil, now == nil { selected = nil }
         if now != selection { selection = now }
@@ -356,7 +394,7 @@ final class Marking {
         case .all:
             if let found {
                 if tool == .note, found.mark.kind == .note { open(found, onPage: page) } else { select(Selected(page: page, id: found.id)) }
-            } else if tool == .note {
+            } else if tool == .note, CGRect(origin: .zero, size: pageSizes[page]).contains(point) {
                 addNote(at: point, onPage: page)
             }
             return true

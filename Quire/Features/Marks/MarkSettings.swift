@@ -46,6 +46,11 @@ struct MarkSettings: Codable, Equatable {
     static let widths = [Width(width: 1, name: "Thin"), Width(width: 2, name: "Medium"), Width(width: 4, name: "Thick")]
     private static let key = "marks.settings"
 
+    /// The nearest of them, for lines of other programs.
+    static func name(of width: Double) -> String { nearest(width).name }
+    static func next(after width: Double) -> Double { widths[((widths.firstIndex(of: nearest(width)) ?? 0) + 1) % widths.count].width }
+    private static func nearest(_ width: Double) -> Width { widths.min { abs($0.width - width) < abs($1.width - width) } ?? widths[0] }
+
     /// All shapes look alike, and marks on text have a colour for each kind.
     private static func name(_ kind: Mark.Kind) -> String {
         [.line, .arrow, .rectangle, .ellipse].contains(kind) ? "shape" : kind.rawValue

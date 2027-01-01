@@ -93,7 +93,8 @@ final class ReaderSession: Identifiable {
         editing.page = currentPage
         editing.isNight = isNight
         editing.onChange = { [weak self] in self?.documentChanged() }
-        editing.beforeReading = { [weak self] in _ = await self?.marking.flush(includingUndone: true) }
+        editing.beforeReading = { [weak self] in await self?.marking.storeAll() }
+        pages.beforeChange = { [weak self] in await self?.marking.storeAll() }
     }
 
     /// Search, outline and links come after the first page, so they never delay it.
@@ -104,7 +105,7 @@ final class ReaderSession: Identifiable {
             mode = .edit
         } else if let waiting {
             waiting()
-        } else if pages.hasDraft {
+        } else if pages.hasDraft, await marking.storeAll() == nil {
             mode = .pages
         }
         waiting = nil

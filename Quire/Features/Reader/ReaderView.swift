@@ -117,7 +117,8 @@ struct ReaderView: View {
         marking.storeFirst { leave(go) }
     }
 
-    private var areControlsVisible: Bool { session.areControlsVisible || session.mode != .read }
+    /// A question brings them back.
+    private var areControlsVisible: Bool { session.areControlsVisible || session.mode != .read || marking.needsAttention }
 
     private func showUnlock() {
         editing.dismissCallout()
@@ -160,7 +161,7 @@ struct ReaderView: View {
                 .padding(.horizontal, Spacing.md)
                 .padding(.bottom, Spacing.xxs)
                 .appTransition(.opacity)
-            } else if session.search.phase == .page {
+            } else if session.search.phase == .page, !marking.needsAttention {
                 SearchHitBar(session: session)
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))
             } else if areControlsVisible, !marking.isWriting {
@@ -173,18 +174,35 @@ struct ReaderView: View {
     }
 
     private var topBar: some View {
+        ViewThatFits(in: .horizontal) {
+            if hasSteps {
+                topWords
+                // The largest type leaves no room for four words.
+                topWords.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            } else {
+                topWords
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: ReaderMetrics.topBar)
+        .background { AppColor.paper.ignoresSafeArea(edges: .top) }
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private var hasSteps: Bool { session.mode == .mark && marking.steps != HistorySteps() }
+
+    private var topWords: some View {
         HStack(spacing: Spacing.sm) {
             Button("Library") { leave { session.close() } }
                 .buttonStyle(.word)
                 .accessibilityHint("Closes this document")
                 .disabled(session.pages.isBusy || editing.isStoring)
-            if session.mode == .mark, marking.steps != HistorySteps() {
+            if hasSteps {
                 HStack(spacing: Spacing.sm) {
                     Button("Undo") { marking.undo() }.disabled(!marking.steps.canUndo)
                     Button("Redo") { marking.redo() }.disabled(!marking.steps.canRedo)
                 }
                 .buttonStyle(.word)
-                .disabled(editing.isStoring)
+                .fixedSize()
                 .frame(maxWidth: .infinity)
             } else {
                 Text(title)
@@ -199,9 +217,6 @@ struct ReaderView: View {
                 .disabled(session.pages.isBusy || editing.isStoring)
         }
         .padding(.horizontal, Spacing.screen)
-        .frame(minHeight: ReaderMetrics.topBar)
-        .background { AppColor.paper.ignoresSafeArea(edges: .top) }
-        .overlay(alignment: .bottom) { Hairline() }
     }
 
     private var dock: some View {
@@ -209,7 +224,7 @@ struct ReaderView: View {
         let isShort = verticalSizeClass == .compact
         let layout = isShort ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         return layout {
-            if session.mode == .mark || (session.mode == .read && marking.hasSentence) {
+            if session.mode == .mark || marking.hasSentence {
                 MarkDock(marking: marking, unlock: showUnlock)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             } else if session.mode == .read {

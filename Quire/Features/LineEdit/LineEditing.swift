@@ -51,8 +51,12 @@ final class LineEditing {
     @ObservationIgnored var onChange: (() -> Void)?
     /// Changes the stored file while it is closed, and opens it again. For states that the open document can't show.
     @ObservationIgnored var reopen: ((@escaping @Sendable () async throws -> Void) async throws -> Void)?
-    /// Stores marks that are waiting, so that they come before the next change. Lines are read after that.
-    @ObservationIgnored var beforeReading: (() async -> Void)?
+    /// Stores marks that are waiting, so that they come before the next change. Lines are read after that. Returns why there
+    /// can't be another change yet, as a sentence, or nil.
+    @ObservationIgnored var beforeReading: (() async -> String?)?
+    /// Undo and Redo were tapped, and not all of it is done.
+    private(set) var isTravelling = false
+    @ObservationIgnored let queue = StepQueue()
     @ObservationIgnored private let pageSizes: [CGSize]
     @ObservationIgnored private let gate: WriteGate
     /// Called once the change is on the disk, also if the reader was closed in the meantime.
@@ -118,7 +122,7 @@ final class LineEditing {
         guard let editor else { return note = problem ?? "" }
         note = Self.hint
         Task {
-            await beforeReading?()
+            _ = await beforeReading?()
             guard isOn, let state = try? await editor.state() else { return }
             isRestricted = !state.isEditingAllowed
             if isRestricted { note = EngineError.notAllowed.localizedDescription }
@@ -148,7 +152,7 @@ final class LineEditing {
         finding = Task {
             guard let editor else { return show(Callout(text: problem ?? "", page: page, point: place)) }
             do {
-                await beforeReading?()
+                if let reason = await beforeReading?() { return show(Callout(text: reason, page: page, point: place)) }
                 let found = try await editor.page(page)
                 try Task.checkCancellation()
                 if let line = LineFinder.line(at: point, in: found.lines, reach: reach) {
@@ -173,6 +177,7 @@ final class LineEditing {
         if let refusal = line.refusal { return announce(refusal.explanation) }
         finding?.cancel()
         finding = Task {
+            if let reason = await beforeReading?() { return announce(reason) }
             let lines = await lines(onPage: line.page)
             // Found before marks were stored, it would be out of date.
             guard let now = lines.first(where: { $0.id == line.id && $0.text == line.text }) else { return }
@@ -181,7 +186,7 @@ final class LineEditing {
     }
 
     func lines(onPage page: Int) async -> [EditableLine] {
-        await beforeReading?()
+        _ = await beforeReading?()
         return (try? await editor?.page(page).lines) ?? []
     }
 
@@ -327,12 +332,22 @@ final class LineEditing {
 
     // MARK: Undo, redo and earlier versions
 
-    func undo() { Task { await travel(isBack: true) } }
-    func redo() { Task { await travel(isBack: false) } }
+    func undo() { travel([true]) }
+    func redo() { travel([false]) }
 
-    /// One step through the stored history. Returns what there is to tell beyond that it was done, as a sentence.
-    @discardableResult
-    func travel(isBack: Bool) async -> String? {
+    func travel(_ steps: [Bool]) {
+        guard !steps.isEmpty else { return }
+        isTravelling = true
+        queue.add(steps) { [weak self] isBack in
+            guard let self else { return false }
+            let isDone = self.isClosed || (isBack ? self.steps.canUndo : self.steps.canRedo) == false ? true : await self.travel(isBack: isBack).isDone
+            if self.queue.waiting.isEmpty || !isDone { self.isTravelling = false }
+            return isDone
+        }
+    }
+
+    /// One step through the stored history. `note` is what there is to tell beyond that it was done, as a sentence.
+    func travel(isBack: Bool) async -> (isDone: Bool, note: String?) {
         let copy = copy
         if isBack { return await step("Undone", { try await $0.undo() }, closed: { _ = try await EditSaver.undo(closed: copy) }) }
         return await step("Redone", { try await $0.redo() }, closed: { _ = try await EditSaver.redo(closed: copy) })
@@ -353,31 +368,36 @@ final class LineEditing {
     @discardableResult
     private func step(
         _ done: String, _ work: @escaping @Sendable (EditSaver) async throws -> EditingState, closed: @escaping @Sendable () async throws -> Void
-    ) async -> String? {
-        guard !isStoring, !isTyping else { return nil }
+    ) async -> (isDone: Bool, note: String?) {
+        guard !isStoring, !isTyping else { return (false, nil) }
         callout = nil
         isStoring = true
-        await beforeReading?()
+        let reason = await beforeReading?()
         isStoring = false
+        if let reason {
+            note = reason
+            Haptics.warning()
+            return (false, reason)
+        }
         do {
             guard let saver else { throw EngineError.needsReopening }
             let state = try await change { try await work(saver) }
             note = state.note ?? done
             Haptics.impact()
-            return state.note
+            return (true, state.note)
         } catch EngineError.needsReopening {
             isStoring = true
             defer { isStoring = false }
             do {
                 try await reopen?(closed)
-                return nil
+                return (true, nil)
             } catch {
                 note = error.localizedDescription
             }
         } catch {
             note = error.localizedDescription
         }
-        return note
+        return (false, note)
     }
 
     @discardableResult

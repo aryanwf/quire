@@ -13,6 +13,7 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
     private var tool = MarkTool.pen
     private var points: [CGPoint] = []
     private var stroke = LiveStroke()
+    private var calming = StrokeCalming()
     private var shape: Mark?
     private var isSnapped = false
     private var highlighting: TextHighlighting?
@@ -20,6 +21,8 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
     private var isFinishing = false
     /// The touch only ended something, such as a note.
     private var isSpent = false
+    /// It began beside the pages, where there is nothing to draw on.
+    private var isOutside = false
     private var group: StrokeGrouping?
     private var last: (page: Int, area: CGRect, end: TimeInterval)?
 
@@ -43,6 +46,13 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard let overlay, let canvas, marking.draws else { return false }
+        // This touch only stops the pages.
+        if canvas.stopGliding() { return false }
+        if overlay.placement.isTouched {
+            // The second finger beside an object in the hand.
+            overlay.placement.letGo()
+            return false
+        }
         let isOnPages = touch.view === canvas || (touch.view?.isDescendant(of: canvas) == true && touch.view?.isDescendant(of: overlay) != true)
         return isOnPages && !overlay.placement.takes(touch.location(in: overlay))
     }
@@ -75,8 +85,11 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
         }
         tool = marking.tool
         page = canvas.page(at: first.place)
+        isOutside = !canvas.frame(ofPage: page).contains(first.place)
+        guard !isOutside else { return }
         points = []
         stroke = LiveStroke()
+        calming = StrokeCalming(scale: pageScale)
         shape = nil
         isSnapped = false
         takePoints()
@@ -91,7 +104,7 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func move() {
-        guard !isSpent else { return }
+        guard !isSpent, !isOutside else { return }
         let from = points.count
         takePoints()
         if tool == .erase {
@@ -116,6 +129,10 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
     private func end(isTap: Bool) {
         defer { clear() }
         guard !isSpent else { return }
+        if isOutside {
+            if isTap { marking.select(nil) }
+            return
+        }
         let from = points.count
         takePoints()
         if tool == .erase {
@@ -124,7 +141,7 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
         }
         if isTap { return tap() }
         switch tool {
-        case .pen: finishStroke(marking.settings[.ink], points: points)
+        case .pen: finishStroke(marking.settings[.ink], points: steady)
         case .highlight: finishHighlight(isTap: false)
         case .line, .arrow, .rectangle, .ellipse:
             showShape()
@@ -192,11 +209,18 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
 
     private var markerStyle: PenStyle { PenStyle(color: marking.settings[.highlight].color, width: MarkerStripe.width, multiplies: true) }
 
+    /// The points as they are drawn. A finger is less steady than a pencil, which tells its force.
+    private var steady: [CGPoint] {
+        guard capture.samples.first.map({ $0.force < 0 }) ?? true else { return points }
+        calming.add(Array(points.dropFirst(calming.points.count)))
+        return calming.points
+    }
+
     private func showStroke(_ style: PenStyle) {
         guard let canvas else { return }
         let ahead = capture.predicted.map { pagePoint($0.place, canvas) }
         let mark = Mark(id: "", kind: .ink, color: style.color, opacity: style.opacity, width: style.width, multiplies: style.multiplies)
-        overlay?.showLive(stroke.path(through: points, ahead: ahead), as: mark, width: style.width, onPage: page)
+        overlay?.showLive(stroke.path(through: steady, ahead: ahead), as: mark, width: style.width, onPage: page)
     }
 
     private func finishStroke(_ style: PenStyle, points: [CGPoint]) {
@@ -226,8 +250,8 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
 
     private func finishHighlight(isTap: Bool) {
         guard let highlighting else { return }
-        if !isTap, highlighting.hasText == false { return finishStroke(markerStyle, points: MarkerStripe.straightened(points)) }
-        let points = points, style = markerStyle, marking = marking, page = page
+        if !isTap, highlighting.hasText == false { return finishStroke(markerStyle, points: MarkerStripe.straightened(steady)) }
+        let points = steady, style = markerStyle, marking = marking, page = page
         guard let start = capture.samples.first?.time, let end = capture.samples.last?.time else { return }
         isFinishing = true
         highlighting.finish(at: points.last) { [weak self] found, turn in
@@ -283,7 +307,7 @@ final class MarkDrawing: NSObject, UIGestureRecognizerDelegate {
         guard let eraser = marking.eraser else { return false }
         marking.eraser = nil
         guard let change = eraser.work.change(of: marking.erasable(onPage: page), page: page) else { return false }
-        marking.add(change)
+        guard marking.add(change) else { return true }
         marking.announce(change.summary.count == 1 ? "1 stroke erased" : "\(change.summary.count) strokes erased")
         return true
     }
@@ -354,7 +378,7 @@ final class TextHighlighting {
     func finish(at point: CGPoint?, done: @escaping (PageSelection?, Int) -> Void) {
         if let point { wanted = Self.fraction(point, marking.pageSizes[page]) }
         let before = work
-        Task {
+        marking.soon { [self] in
             await before?.value
             await look()
             guard !isCancelled else { return }

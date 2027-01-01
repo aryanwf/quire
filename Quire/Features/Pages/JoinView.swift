@@ -119,13 +119,13 @@ struct JoinView: View {
         work = .init(title: "Checking page")
         task = Task {
             do {
-                let (made, receipt) = try await library.join(records, alternating: canAlternate && isAlternating, isSecondReversed: isReversed) { done, count in
+                let (made, message) = try await library.join(records, alternating: canAlternate && isAlternating, isSecondReversed: isReversed) { done, count in
                     guard work != nil else { return }
                     work?.done = done
                     work?.count = count
                 }
                 Haptics.success()
-                if !receipt.message.isEmpty { library.notice = receipt.message }
+                if !message.isEmpty { library.notice = message }
                 dismiss()
                 UIAccessibility.post(notification: .announcement, argument: "“\(made.title)” is in your library.")
             } catch is CancellationError {
@@ -140,27 +140,28 @@ struct JoinView: View {
 }
 
 extension LibraryModel {
-    /// A new document with all pages of these, one after the other or by turns.
+    /// A new document with all pages of these, one after the other or by turns, and what there is to tell about it.
     func join(
         _ records: [DocumentRecord], alternating: Bool, isSecondReversed: Bool, progress: @escaping Progress
-    ) async throws -> (DocumentRecord, PagesReceipt) {
-        var files: [URL] = [], counts: [Int] = []
+    ) async throws -> (DocumentRecord, String) {
+        var files: [URL] = [], counts: [Int] = [], notes: [String] = []
         for (index, record) in records.enumerated() {
-            await gate.wait(for: record.id)
-            let file = try store.copy(of: record).working
             do {
-                counts.append(try await PageWriter.permissions(of: file).pageCount)
+                let (count, note) = try await withAllMarks(of: record) { try await PageWriter.permissions(of: $0.working).pageCount }
+                counts.append(count)
+                if let note { notes.append(note) }
             } catch let error as PagesError {
                 throw error.moved(to: index)
             }
-            files.append(file)
+            files.append(try store.copy(of: record).working)
         }
         let origins: [PageItem.Origin] = alternating && counts.count == 2
             ? PagePlan.interleaved(fronts: counts[0], backs: counts[1], areBacksReversed: isSecondReversed)
             : counts.enumerated().flatMap { source, count in (0..<count).map { .page(source: source, number: $0) } }
         let others = records.count - 1
         let title = records[0].title + (others == 1 ? " and \(records[1].title)" : " and \(others) more")
-        return try await makeDocument(origins.enumerated().map { PageItem(id: $0, origin: $1) }, from: files, titled: title, progress: progress)
+        let (made, receipt) = try await makeDocument(origins.enumerated().map { PageItem(id: $0, origin: $1) }, from: files, titled: title, progress: progress)
+        return (made, ([receipt.message] + notes).filter { !$0.isEmpty }.joined(separator: " "))
     }
 }
 

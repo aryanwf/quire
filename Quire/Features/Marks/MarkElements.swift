@@ -19,13 +19,16 @@ final class MarkElements {
 
     private final class Element: UIAccessibilityElement {
         var page = 0
+        /// Of the mark, or the words of the line.
+        var key = ""
         var area = CGRect.null
         var onActivate: (() -> Void)?
         var onAdjust: ((Bool) -> Void)?
 
         override func accessibilityActivate() -> Bool {
             onActivate?()
-            return onActivate != nil
+            // Otherwise VoiceOver would tap the page here, which draws a dot.
+            return true
         }
 
         override func accessibilityIncrement() { onAdjust?(true) }
@@ -56,7 +59,8 @@ final class MarkElements {
         let found = canvas.shownPages.flatMap { page in
             marking.marks(onPage: page).filter { !$0.isReply && (!$0.abilities.isEmpty || $0.mark.text != nil || $0.mark.kind != .other) }.map { (page, $0) }
         }
-        elements = found.map { element(for: $0.1, onPage: $0.0, in: overlay) }
+        let old = elements
+        elements = found.map { element(for: $0.1, onPage: $0.0, among: old, in: overlay) }
         publish()
         reading = Task { [weak self] in
             for (index, (page, mark)) in found.enumerated() where mark.mark.kind.isOnText {
@@ -65,6 +69,14 @@ final class MarkElements {
             }
         }
         speakLines()
+    }
+
+    /// The one that was there, so that VoiceOver stays on it. Otherwise a new one.
+    private func element(_ key: String, onPage page: Int, among old: [Element], in overlay: MarkOverlay) -> Element {
+        let element = old.first { $0.key == key && $0.page == page } ?? Element(accessibilityContainer: overlay)
+        element.key = key
+        element.page = page
+        return element
     }
 
     private func publish() {
@@ -87,15 +99,23 @@ final class MarkElements {
 
     // MARK: A mark
 
-    private func element(for found: PageMark, onPage page: Int, in overlay: MarkOverlay) -> Element {
-        let element = Element(accessibilityContainer: overlay), marking = marking, isSelected = marking.selected?.id == found.id
-        element.page = page
+    private func element(for found: PageMark, onPage page: Int, among old: [Element], in overlay: MarkOverlay) -> Element {
+        let element = element(found.id, onPage: page, among: old, in: overlay), marking = marking, isSelected = marking.selected?.id == found.id
         element.area = found.bounds
         element.accessibilityIdentifier = "mark " + found.mark.kind.rawValue
         element.accessibilityLabel = found.spoken(words: marking.words[found.id])
+        element.accessibilityValue = found.mark.strokes.isEmpty ? nil : found.mark.strokes.count == 1 ? "1 stroke" : "\(found.mark.strokes.count) strokes"
+        element.accessibilityHint = nil
+        element.onAdjust = nil
         element.accessibilityTraits = isSelected ? [.button, .selected] : .button
         element.onActivate = {
-            if found.mark.kind == .note || marking.scope == .reading { marking.open(found, onPage: page) } else { marking.select(Marking.Selected(page: page, id: found.id)) }
+            if found.mark.kind == .note || (marking.scope == .reading && found.mark.text != nil && found.takesNote) {
+                marking.open(found, onPage: page)
+            } else if marking.scope == .reading {
+                marking.overlay?.menu.show(found, onPage: page)
+            } else {
+                marking.select(Marking.Selected(page: page, id: found.id))
+            }
         }
         var actions: [UIAccessibilityCustomAction] = []
         func add(_ name: String, _ work: @escaping () -> Void) {
@@ -104,7 +124,7 @@ final class MarkElements {
                 return true
             })
         }
-        if found.mark.text != nil || found.abilities.contains(.write) {
+        if found.takesNote {
             add(found.mark.text == nil ? "Add note" : found.abilities.contains(.write) ? "Edit note" : "Open note") { marking.open(found, onPage: page) }
         }
         if found.abilities.contains(.recolor) {
@@ -142,9 +162,10 @@ final class MarkElements {
         let marking = marking
         speaking = Task { [weak self] in
             guard let found = try? await editor.page(page).lines, !Task.isCancelled, let self, let overlay = self.overlay else { return }
+            let old = self.lines
             self.lines = found.map { line in
-                let element = Element(accessibilityContainer: overlay)
-                element.page = page
+                let element = self.element("\(line.id) \(line.text)", onPage: page, among: old, in: overlay)
+                element.onActivate = { marking.announce("Swipe up or down for what can be done with this line") }
                 element.area = line.bounds
                 element.accessibilityLabel = line.text
                 element.accessibilityTraits = .staticText

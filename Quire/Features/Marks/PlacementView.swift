@@ -29,19 +29,17 @@ final class PlacementView: UIView, UIGestureRecognizerDelegate {
     /// A tap on the object, in the page's points.
     var onTap: ((CGPoint) -> Void)?
 
+    /// Asked for every touch on the object. false leaves it to others.
+    var mayTouch: (() -> Bool)?
+
     private(set) var isDragging = false
+    private weak var finger: UITouch?
     let pan = UIPanGestureRecognizer()
     let tap = UITapGestureRecognizer()
     private let frameLine = CAShapeLayer(), dots = CAShapeLayer()
     private var handles: [HandleElement] = []
 
-    private enum Grip: Equatable {
-        case whole
-        case corner(Placement.Handle)
-        case end(LinePlacement.Handle)
-    }
-
-    private var grip: Grip?
+    private var grip: PlacementGrip?
     private var start: (subject: Subject, point: CGPoint)?
 
     init() {
@@ -88,29 +86,25 @@ final class PlacementView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    private func grip(at place: CGPoint) -> Grip? {
-        let corners = corners
-        guard !corners.isEmpty else { return nil }
-        let distances = corners.map { MarkGeometry.distance($0, place) }
-        guard let nearest = distances.indices.min(by: { distances[$0] < distances[$1] }) else { return nil }
-        let handleReach = 26.0
-        if corners.count == 2 {
-            let isOn = MarkGeometry.distance(place, toLine: corners) <= 22
-            // A short line still has a middle to take hold of.
-            let own = isOn && canMove ? max(min(handleReach, MarkGeometry.distance(corners[0], corners[1]) * 0.35), 8) : handleReach
-            if canResize, distances[nearest] <= own { return .end(nearest == 0 ? .start : .end) }
-            return isOn ? .whole : nil
-        }
-        let side = min(MarkGeometry.distance(corners[0], corners[1]), MarkGeometry.distance(corners[0], corners[3]))
-        let isInside = MarkGeometry.contains(corners, place)
-        let own = isInside && canMove ? min(handleReach, side * 0.3) : handleReach
-        if canResize, distances[nearest] <= own { return .corner(Placement.Handle.corners[nearest]) }
-        // Small things are hard to hit.
-        return MarkGeometry.distance(place, toArea: corners) <= max(4, (44 - side) / 2) ? .whole : nil
-    }
+    private func grip(at place: CGPoint) -> PlacementGrip? { PlacementGrip.at(place, corners: corners, canMove: canMove, canResize: canResize) }
 
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        subject != nil && takes(touch.location(in: self))
+        guard subject != nil, takes(touch.location(in: self)), mayTouch?() != false else { return false }
+        finger = touch
+        return true
+    }
+
+    /// A finger is on the object, whether it moves or not.
+    var isTouched: Bool { finger.map { $0.phase != .ended && $0.phase != .cancelled } ?? false }
+
+    /// A second finger came before the first one moved: both are for the pages.
+    func letGo() {
+        guard !isDragging else { return }
+        for gesture in [pan, tap] as [UIGestureRecognizer] where gesture.isEnabled {
+            gesture.isEnabled = false
+            gesture.isEnabled = true
+        }
+        finger = nil
     }
 
     // MARK: Moving
@@ -125,7 +119,7 @@ final class PlacementView: UIView, UIGestureRecognizerDelegate {
         switch gesture.state {
         case .began:
             let way = gesture.translation(in: self), first = CGPoint(x: place.x - way.x, y: place.y - way.y)
-            guard let subject, let grip = grip(at: first), grip != .whole || canMove else { return }
+            guard let subject, let grip = grip(at: first) else { return }
             self.grip = grip
             start = (subject, toPage(first))
             isDragging = true
@@ -133,11 +127,11 @@ final class PlacementView: UIView, UIGestureRecognizerDelegate {
             move(to: toPage(place))
         case .changed: move(to: toPage(place))
         case .ended, .cancelled, .failed:
-            guard isDragging, let start else { return }
+            guard isDragging else { return }
             isDragging = false
             grip = nil
-            self.start = nil
-            if let subject, subject != start.subject { onEnd?(subject) }
+            start = nil
+            if let subject { onEnd?(subject) }
         default: break
         }
     }

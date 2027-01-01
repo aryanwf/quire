@@ -5,7 +5,8 @@ import UIKit
 /// The look of a mark that only the file knows, or that has a picture of its own.
 struct MarkImage {
     let day: CGImage
-    let night: CGImage
+    /// Made when it is first needed.
+    private(set) var night: CGImage?
     /// Top left, top right and bottom left, in the page's points.
     let corners: [CGPoint]
     /// Where the mark was then. nil if `corners` are those of the mark itself.
@@ -26,21 +27,27 @@ struct MarkImage {
         )
     }
 
-    init?(_ image: CGImage, corners: [CGPoint], frame: Placement?) {
-        day = image
-        night = Self.atNight(image) ?? image
+    init(day: CGImage, corners: [CGPoint] = [], frame: Placement? = nil) {
+        self.day = day
         self.corners = corners
         self.frame = frame
     }
 
+    func isReady(atNight isNight: Bool) -> Bool { !isNight || night != nil }
+
+    mutating func darken() async {
+        guard night == nil else { return }
+        let day = day
+        night = await Task.detached(priority: .userInitiated) { Self.atNight(day) ?? day }.value
+    }
+
     /// Of a stamp that isn't in the file yet.
-    init?(_ picture: MarkPicture) {
-        guard let image = Self.image(of: picture) else { return nil }
-        self.init(image, corners: [], frame: nil)
+    static func decoded(_ picture: MarkPicture) async -> MarkImage? {
+        await Task.detached(priority: .userInitiated) { image(of: picture) }.value.map { MarkImage(day: $0) }
     }
 
     private static func image(of picture: MarkPicture) -> CGImage? {
-        if let source = CGImageSourceCreateWithData(picture.data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) { return image }
+        if let source = CGImageSourceCreateWithData(picture.data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) { return image }
         guard picture.data.count == picture.width * picture.height * 4, let provider = CGDataProvider(data: picture.data as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGImage(
             width: picture.width, height: picture.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: picture.width * 4, space: space,
@@ -82,7 +89,7 @@ enum MarkLayers {
             layer.bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
             layer.position = .zero
             layer.setAffineTransform(transform)
-            layer.contents = isNight ? image.night : image.day
+            layer.contents = isNight ? image.night ?? image.day : image.day
             return layer
         }
         guard let path = mark.mark.path else { return nil }
@@ -102,8 +109,16 @@ enum MarkLayers {
         layer.lineCap = .round
         layer.lineJoin = .round
         layer.opacity = Float(mark.opacity)
-        // On dark pages the words are light, so there the lighter of both stays.
-        layer.compositingFilter = mark.multiplies || mark.kind == .highlight ? (isNight ? "lightenBlendMode" : "multiplyBlendMode") : nil
+        blend(layer, withPage: mark.multiplies || mark.kind == .highlight, isNight: isNight)
+    }
+
+    /// Lets the words below show through. On dark pages they are light, so there the lighter of both stays.
+    ///
+    /// Apple's documentation says that iOS doesn't support this property, but it has worked since iOS 9 or so. Nothing else
+    /// relies on it: should it stop, unsaved highlights cover their words until they are stored. `testWordsStayReadable…` in
+    /// MarkingTests looks at the pixels.
+    private static func blend(_ layer: CALayer, withPage isBlended: Bool, isNight: Bool) {
+        layer.compositingFilter = isBlended ? (isNight ? "lightenBlendMode" : "multiplyBlendMode") : nil
     }
 
     /// The sheet is the first closed part of the lines.

@@ -14,14 +14,17 @@ extension Marking {
         return marks.map { mark in
             var mark = mark
             if mark.kind == .stamp, mark.shape == nil { mark.shape = shapes[mark.id] }
-            return byID[mark.id]?.changed(to: mark) ?? PageMark(new: mark)
+            var found = byID[mark.id]?.changed(to: mark) ?? PageMark(new: mark)
+            // Nothing is offered that would fail.
+            if !canMark { found.abilities = [] }
+            return found
         }
     }
 
     /// The mark under a finger, without answers to others and without those that nothing can be done with.
     func mark(at point: CGPoint, onPage page: Int) -> PageMark? {
         let reach = 14 / Double(max(canvas?.pointSize(onPage: page) ?? 1, 0.0001))
-        let usable = marks(onPage: page).filter { !$0.isReply && (!$0.abilities.isEmpty || $0.mark.text != nil) }
+        let usable = marks(onPage: page).filter { !$0.isReply && (!$0.abilities.isEmpty || $0.takesNote) }
         guard let found = MarkFinder.mark(at: point, in: usable, reach: reach) else { return nil }
         // While reading, the inside of a box belongs to the page.
         return scope == .reading && MarkFinder.distance(to: found, from: point) > reach ? nil : found
@@ -34,7 +37,7 @@ extension Marking {
     /// Those that the overlay should draw.
     private func lifted(onPage page: Int) -> Set<String> {
         var ids = changed(onPage: page)
-        if let selected, selected.page == page, isSelectionLoose, let selection, !usesImage(selection, onPage: page) || images[selected.id] != nil { ids.insert(selected.id) }
+        if let selected, selected.page == page, isSelectionLoose, let selection, !usesImage(selection, onPage: page) || images[selected.id]?.isReady(atNight: isNight) == true { ids.insert(selected.id) }
         if scope == .all, tool == .erase { ids.formUnion(erasable(onPage: page).map(\.id)) }
         return ids
     }
@@ -125,27 +128,32 @@ extension Marking {
     /// nil if it isn't needed, or not there yet. Then it is on its way.
     func image(of found: PageMark, onPage page: Int) -> MarkImage? {
         guard usesImage(found, onPage: page) else { return nil }
-        if let image = images[found.id] { return image }
-        if let picture = found.mark.picture, let image = MarkImage(picture) {
-            images[found.id] = image
-            return image
-        }
+        if let image = images[found.id], image.isReady(atNight: isNight) { return image }
         Task { await loadImage(of: found.id, onPage: page) }
         return nil
     }
 
+    /// Gets the look of a mark, and that for night reading when it is needed. Off the main thread, because it can be a photo.
     func loadImage(of id: String, onPage page: Int) async {
-        guard let marker, images[id] == nil, !imagesOnTheWay.contains(id), let found = stored[page]?.first(where: { $0.id == id }), !found.bounds.isNull,
-              found.bounds.width > 0, found.bounds.height > 0, usesImage(found, onPage: page) else { return }
+        guard !imagesOnTheWay.contains(id), let found = marks(onPage: page).first(where: { $0.id == id }), usesImage(found, onPage: page) else { return }
         imagesOnTheWay.insert(id)
         defer { imagesOnTheWay.remove(id) }
-        let scale = (canvas?.pageWidth ?? 1200) / max(pageSizes[page].width, 1), box = found.bounds
-        let size = CGSize(width: max(box.width * scale, 1), height: max(box.height * scale, 1)), fit = min(1, (4_000_000 / (size.width * size.height)).squareRoot())
-        guard let picture = try? await marker.picture(ofMark: id, onPage: page, width: max(Int(size.width * fit), 1), height: max(Int(size.height * fit), 1)),
-              let image = MarkImage(picture, corners: [box.corners[0], box.corners[1], box.corners[3]], frame: found.frame ?? Placement(box)) else { return }
+        var image = images[id]
+        if image == nil {
+            if let picture = found.mark.picture { image = await MarkImage.decoded(picture) } else { image = await storedImage(of: id, onPage: page) }
+        }
+        guard var image else { return }
+        if isNight { await image.darken() }
         images[id] = image
         show(page: page)
-        overlay?.draw(page: page)
+    }
+
+    private func storedImage(of id: String, onPage page: Int) async -> MarkImage? {
+        guard let marker, let found = stored[page]?.first(where: { $0.id == id }), !found.bounds.isNull, found.bounds.width > 0, found.bounds.height > 0 else { return nil }
+        let scale = (canvas?.pageWidth ?? 1200) / max(pageSizes[page].width, 1), box = found.bounds
+        let size = CGSize(width: max(box.width * scale, 1), height: max(box.height * scale, 1)), fit = min(1, (4_000_000 / (size.width * size.height)).squareRoot())
+        guard let picture = try? await marker.picture(ofMark: id, onPage: page, width: max(Int(size.width * fit), 1), height: max(Int(size.height * fit), 1)) else { return nil }
+        return MarkImage(day: picture, corners: [box.corners[0], box.corners[1], box.corners[3]], frame: found.frame ?? Placement(box))
     }
 
     // MARK: The words below

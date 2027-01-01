@@ -361,6 +361,20 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
 
     func page(at place: CGPoint) -> Int { layout.page(at: (place.y + scroll.contentOffset.y) / scroll.zoomScale) }
 
+    /// Of a page, as it is on the screen now.
+    func frame(ofPage page: Int) -> CGRect {
+        let size = pageSize(page), first = place(.zero, onPage: page), last = place(CGPoint(x: size.width, y: size.height), onPage: page)
+        return CGRect(x: first.x, y: first.y, width: last.x - first.x, height: last.y - first.y)
+    }
+
+    /// Returns whether the pages were still moving.
+    func stopGliding() -> Bool {
+        guard scroll.isDecelerating else { return false }
+        scroll.setContentOffset(scroll.contentOffset, animated: false)
+        settle()
+        return true
+    }
+
     /// A gesture on something that lies on the pages goes before scrolling.
     func givesWay(to gesture: UIGestureRecognizer) { scroll.panGestureRecognizer.require(toFail: gesture) }
 

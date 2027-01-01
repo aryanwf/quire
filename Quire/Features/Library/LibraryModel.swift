@@ -134,9 +134,9 @@ final class LibraryModel {
             await gate.wait(for: id)
             guard request == opening else { return }
             let copy = try store.copy(of: record)
-            let note = try await gate.run(id) {
+            let note = try await gate.run(id) { [self] in
                 await PageSaver.finish(copy, avoiding: record.lostBookmarks)
-                return await MarkSaver.finish(copy)
+                return await finishMarks(of: id, in: copy)
             }
             guard request == opening else { return }
             var mark = Self.mark(copy.working)
@@ -180,9 +180,13 @@ final class LibraryModel {
             session.editing.reopen = { [weak self] change in
                 guard let self else { return }
                 try await self.changeHistory(of: id, change)
-                guard let mode = self.reader?.mode, self.reader?.id == id else { return }
+                guard let old = self.reader, old.id == id else { return }
                 await self.open(id, inPlace: true)
-                self.reader?.mode = mode
+                guard let new = self.reader, new !== old, new.id == id else { return }
+                new.mode = old.mode
+                // Undo may have been tapped again in the meantime.
+                new.marking.travel(old.marking.queue.take())
+                new.editing.travel(old.editing.queue.take())
             }
             UserDefaults.standard.set(id.uuidString, forKey: Self.lastDocumentKey)
             if inPlace {
@@ -286,12 +290,11 @@ final class LibraryModel {
         await gate.wait(for: id)
         guard let record = record(id) else { return }
         do {
-            let store = store, original = try store.copy(of: record)
-            // Marks that couldn't be stored before would be missing in the copy.
-            let copy = try await gate.run(id) {
-                _ = await MarkSaver.finish(original)
-                return try await Task.detached(priority: .userInitiated) { try store.duplicate(record) }.value
+            let store = store
+            let (copy, note) = try await withAllMarks(of: record) { _ in
+                try await Task.detached(priority: .userInitiated) { try store.duplicate(record) }.value
             }
+            if let note { notice = note }
             withAppAnimation { records.append(copy) }
             measureStorage()
         } catch {
@@ -336,14 +339,15 @@ final class LibraryModel {
         }
     }
 
-    func exportCopy(of id: UUID, named name: String) async -> URL? {
+    func exportCopy(of id: UUID, named name: String) async -> SharedFile? {
         await gate.wait(for: id)
         guard let record = record(id) else { return nil }
         do {
             let store = store
-            return try await Task.detached(priority: .userInitiated) {
-                try store.exportCopy(of: record, named: name, in: LibraryStore.exports)
-            }.value
+            let (url, note) = try await withAllMarks(of: record) { _ in
+                try await Task.detached(priority: .userInitiated) { try store.exportCopy(of: record, named: name, in: LibraryStore.exports) }.value
+            }
+            return SharedFile(url: url, note: note)
         } catch {
             message = error.localizedDescription
             return nil

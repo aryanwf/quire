@@ -39,7 +39,7 @@ final class MarkMenu: NSObject, UIEditMenuInteractionDelegate {
         var items: [UIMenuElement] = []
         if found.abilities.contains(.delete) { items.append(UIAction(title: "Delete") { _ in marking.delete(found, onPage: page) }) }
         if found.abilities.contains(.recolor) { items.append(UIMenu(title: "Colour", children: Self.colors(of: found) { marking.recolor(found, onPage: page, to: $0) })) }
-        if found.mark.text != nil || found.abilities.contains(.write) {
+        if found.takesNote {
             items.append(UIAction(title: found.mark.text == nil ? "Add note" : "Note") { _ in marking.open(found, onPage: page) })
         }
         return items.isEmpty ? nil : UIMenu(children: items)

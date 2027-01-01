@@ -164,7 +164,7 @@ final class SelectionOverlay: UIView, PageOverlay, UIEditMenuInteractionDelegate
             actions.append(UIAction(title: marking.isMarked(selected, as: kind, turn: turn) ? removal : title) { [weak self] _ in
                 self?.clear()
                 // Usually known by now.
-                Task {
+                marking.soon {
                     await marking.look(at: selected.page)
                     marking.mark(selected, as: kind, turn: await marking.turn(of: selected))
                 }

@@ -148,8 +148,13 @@ extension Marking {
             problem = "This picture can't be read."
             return announce("This picture can't be read.")
         }
+        let id = Mark.newID()
+        if var image = await MarkImage.decoded(picture) {
+            if isNight { await image.darken() }
+            images[id] = image
+        }
         place(CGSize(width: picture.width, height: picture.height), part: 0.45) {
-            Mark(id: Mark.newID(), kind: .stamp, points: $0, text: "Picture", modified: .wholeSecond, picture: picture)
+            Mark(id: id, kind: .stamp, points: $0, text: "Picture", modified: .wholeSecond, picture: picture)
         }
     }
 

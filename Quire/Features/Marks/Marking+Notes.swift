@@ -71,6 +71,7 @@ extension Marking {
             note.entry = draft?.entries.last?.number
         } else {
             note.entry = nil
+            reconsider()
             show(page: note.page)
         }
         note.kept = text
@@ -81,7 +82,7 @@ extension Marking {
     @discardableResult
     private func takeBack(_ entry: Int?) -> Bool {
         guard let entry, storing == nil, draft?.made.last?.number == entry else { return false }
-        mutate { _ = $0.undo() }
+        mutate(isFinal: false) { _ = $0.undo() }
         return true
     }
 
@@ -98,6 +99,7 @@ extension Marking {
             return show(page: note.page)
         }
         takeBack(note.entry)
+        defer { reconsider() }
         guard let now = marks(onPage: note.page).first(where: { $0.id == note.mark.id }) else { return }
         add(.remove(now.mark, page: note.page))
     }
@@ -107,6 +109,7 @@ extension Marking {
         typing?.cancel()
         withAppAnimation { self.note = nil }
         takeBack(note.entry)
+        reconsider()
         show(page: note.page)
         if let found = marks(onPage: note.page).first(where: { $0.id == note.mark.id }) { delete(found, onPage: note.page) } else { announce("Deleted") }
         storeSoon()

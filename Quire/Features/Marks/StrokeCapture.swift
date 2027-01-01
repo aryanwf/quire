@@ -42,12 +42,9 @@ final class StrokeCapture: UIGestureRecognizer {
     var duration: TimeInterval { (samples.last?.time ?? 0) - (samples.first?.time ?? 0) }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        if let finger {
-            guard isDroppedBySecondFinger, finger.type != .pencil, !isSettled else {
-                for touch in touches { ignore(touch, for: event) }
-                return
-            }
-            return finish(.dropped, state: .cancelled)
+        if finger != nil {
+            if !secondFinger() { for touch in touches { ignore(touch, for: event) } }
+            return
         }
         guard state == .possible, touches.count == 1, let first = touches.first else {
             state = .failed
@@ -92,6 +89,14 @@ final class StrokeCapture: UIGestureRecognizer {
     /// Ends the stroke here, as if the finger had left.
     func stop() {
         if finger != nil { finish(.interrupted, state: .cancelled) }
+    }
+
+    /// Another finger landed, perhaps where this recogniser doesn't look. Returns whether the stroke was dropped for it.
+    @discardableResult
+    func secondFinger() -> Bool {
+        guard let finger, isDroppedBySecondFinger, finger.type != .pencil, !isSettled else { return false }
+        finish(.dropped, state: .cancelled)
+        return true
     }
 
     private func finish(_ phase: Phase, state end: UIGestureRecognizer.State) {

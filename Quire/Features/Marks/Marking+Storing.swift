@@ -3,13 +3,18 @@ import SwiftUI
 /// The way of a change: to the draft in memory, to the draft on the disk, to the file. And back.
 extension Marking {
     /// There is something to store.
-    var hasPending: Bool { !early.isEmpty || draft?.isEmpty == false }
+    var hasPending: Bool { arriving != nil || !early.isEmpty || draft?.isEmpty == false }
 
-    func mutate(_ change: @escaping @Sendable (inout MarkDraft) -> Void) {
+    /// Something to say or to ask, which has to be seen in every mode.
+    var needsAttention: Bool { question != nil || problem != nil }
+
+    /// Pass false for `isFinal` if another change follows at once.
+    func mutate(isFinal: Bool = true, _ change: @escaping @Sendable (inout MarkDraft) -> Void) {
         guard draft != nil else { return }
         change(&draft!)
         writer.change(change)
         updateSteps()
+        if isFinal { reconsider() }
     }
 
     func updateSteps() {
@@ -32,6 +37,8 @@ extension Marking {
     func load() async {
         loads += 1
         let load = loads, drafts = MarkDraftStore(copy: copy), sizes = pageSizes
+        ask(nil)
+        if let found = try? await marker?.markPermissions(), load == loads { permissions = found }
         await writer.wait()
         let (found, note) = await Task.detached(priority: .userInitiated) { () -> (MarkDraft?, String?) in
             let found = drafts.load(pageSizes: sizes)
@@ -53,11 +60,11 @@ extension Marking {
         updateSteps()
         if !found.isEmpty {
             problem = Self.sentence(about: found.refused) ?? note
-            if permissions?.signature == .breaks, !isBreakingAllowed { ask(permissions?.message) }
             for page in Set(found.entries.map(\.change.page)) { show(page: page) }
         } else if let note {
             problem = note
         }
+        reconsider()
         // What was tried before, and perhaps ended the app, isn't tried again without being asked.
         hasNews = !waiting.isEmpty || (!found.isTried && !found.made.isEmpty)
         storeSoon()
@@ -80,11 +87,15 @@ extension Marking {
         images = images.filter { $0.value.frame == nil }
         words = [:]
         select(nil)
+        problem = nil
+        ask(nil)
         overlay?.drawAll()
         look(at: canvas?.shownPages ?? [])
-        Task {
-            await readPermissions()
+        reloads += 1
+        let number = reloads
+        loading = Task {
             await load()
+            if reloads == number { loading = nil }
         }
     }
 
@@ -108,9 +119,20 @@ extension Marking {
     func flush(includingUndone: Bool = false, retrying: Bool = false) async -> Bool {
         keepNote()
         timer?.cancel()
-        while let storing { _ = await storing.value }
+        while true {
+            if let arriving {
+                await arriving.value
+            } else if let storing {
+                _ = await storing.value
+            } else if draft == nil, let loading {
+                await loading.value
+            } else {
+                break
+            }
+        }
         if draft == nil, !early.isEmpty { await load() }
         guard hasPending else { return true }
+        guard draft != nil else { return false }
         guard question == nil else { return false }
         let task = Task { () -> Bool in
             defer { storing = nil }
@@ -118,6 +140,14 @@ extension Marking {
         }
         storing = task
         return await task.value
+    }
+
+    /// For everything that changes or reads the file in another way. nil if all marks are in it, apart from those that were refused
+    /// before; otherwise the reason not to go ahead, as a sentence.
+    func storeAll() async -> String? {
+        if await flush(includingUndone: true) { return nil }
+        if question != nil { return "First choose what happens to the mark that makes the digital signature invalid." }
+        return problem ?? "First the marks on this document have to be stored."
     }
 
     private func store(includingUndone: Bool, retrying: Bool) async -> Bool {
@@ -135,9 +165,10 @@ extension Marking {
                     return done
                 }
                 await settle(batch, result, state)
-            } catch EngineError.needsConsent(_, let message) {
+            } catch EngineError.needsConsent {
                 draft?.cancel(batch)
-                ask(message)
+                showAgain()
+                ask(MarkQuestion(entries: Set(batch.made.map(\.number))))
                 return false
             } catch EngineError.outOfDate where !isReloaded {
                 draft?.cancel(batch)
@@ -145,15 +176,24 @@ extension Marking {
                 revision += 1
                 stored = [:]
                 await load()
-                showAll()
+                showAgain()
+                guard question == nil else { return false }
             } catch {
                 draft?.cancel(batch)
+                showAgain()
                 problem = error.localizedDescription
                 announce(error.localizedDescription)
                 return false
             }
         }
         return true
+    }
+
+    /// An attempt makes the marks and takes them back, and after that the engine shows everything that it had left out.
+    private func showAgain() {
+        stale.formUnion(hidden.filter { !$0.value.isEmpty }.keys)
+        hidden = [:]
+        showAll()
     }
 
     private func settle(_ batch: MarkBatch, _ result: StoredMarks, _ state: EditingState) async {
@@ -203,20 +243,19 @@ extension Marking {
         endTouch()
         closeNote()
         select(nil)
-        guard hasPending || storing != nil || hidden.contains(where: { !$0.value.isEmpty }) else { return go() }
-        guard question == nil else {
-            Haptics.warning()
-            return announce("\(question ?? "") Mark anyway?")
-        }
+        guard hasPending || storing != nil || loading != nil || hidden.contains(where: { !$0.value.isEmpty }) else { return go() }
         let slow = Task {
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { isWaiting = true }
         }
         Task {
-            let isStored = await flush(includingUndone: true)
+            let reason = await storeAll()
             slow.cancel()
             isWaiting = false
-            guard isStored else { return Haptics.warning() }
+            if let reason {
+                Haptics.warning()
+                return announce(reason)
+            }
             await showWhole()
             go()
         }
@@ -245,33 +284,51 @@ extension Marking {
 
     // MARK: Undo and redo
 
-    func undo() { travel(isBack: true) }
-    func redo() { travel(isBack: false) }
+    func undo() { travel([true]) }
+    func redo() { travel([false]) }
 
-    /// What isn't stored yet changes at once. Everything else is in the history that Edit and Pages share.
-    private func travel(isBack: Bool) {
-        guard !isTravelling, !editing.isStoring else { return }
+    /// What isn't stored yet changes at once. Everything else is in the history that Edit and Pages share, and takes a moment.
+    func travel(_ steps: [Bool]) {
+        guard !steps.isEmpty else { return }
         endTouch()
         closeNote()
         select(nil)
         timer?.cancel()
-        let step = isBack ? draft?.undo() : draft?.redo()
-        if case .made(let change)? = step {
-            writer.change { _ = isBack ? $0.undo() : $0.redo() }
-            hasNews = true
-            if draft?.made.isEmpty != false { question = nil }
-            updateSteps()
-            show(page: change.page)
-            Haptics.impact()
-            announce(isBack ? "Undone" : "Redone")
-            return storeSoon()
+        var steps = steps
+        if !queue.isRunning, arriving == nil { while let next = steps.first, stepInDraft(isBack: next) { steps.removeFirst() } }
+        queue.add(steps) { [weak self] isBack in await self?.step(isBack: isBack) ?? false }
+    }
+
+    private func stepInDraft(isBack: Bool) -> Bool {
+        guard case .made(let change)? = isBack ? draft?.undo() : draft?.redo() else { return false }
+        writer.change { _ = isBack ? $0.undo() : $0.redo() }
+        hasNews = true
+        updateSteps()
+        reconsider()
+        show(page: change.page)
+        Haptics.impact()
+        announce(isBack ? "Undone" : "Redone")
+        storeSoon()
+        return true
+    }
+
+    private func step(isBack: Bool) async -> Bool {
+        await prepare()
+        while editing.isStoring { try? await Task.sleep(for: .milliseconds(20)) }
+        await loading?.value
+        await arriving?.value
+        guard !isClosed else { return false }
+        if stepInDraft(isBack: isBack) { return true }
+        guard isBack ? steps.canUndo : steps.canRedo else { return true }
+        if let reason = await storeAll() {
+            Haptics.warning()
+            announce(reason)
+            return false
         }
-        isTravelling = true
-        Task {
-            defer { isTravelling = false }
-            guard await flush(includingUndone: true) else { return }
-            if let sentence = await editing.travel(isBack: isBack) { problem = sentence }
-            updateSteps()
-        }
+        let (isDone, sentence) = await editing.travel(isBack: isBack)
+        await loading?.value
+        if let sentence { problem = sentence }
+        updateSteps()
+        return isDone
     }
 }

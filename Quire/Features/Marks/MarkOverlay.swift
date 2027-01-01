@@ -54,6 +54,20 @@ final class MarkOverlay: UIView, PageOverlay {
     /// Touches belong to the pages. The gestures of this overlay listen there.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
 
+    /// Three fingers turn the page, as they do while reading.
+    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        guard marking.scope == .all, let canvas else { return false }
+        let step: Int
+        switch direction {
+        case .down, .left, .next: step = 1
+        case .up, .right, .previous: step = -1
+        @unknown default: return false
+        }
+        guard canvas.turnPage(by: step) else { return false }
+        UIAccessibility.post(notification: .pageScrolled, argument: nil)
+        return true
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         placement.frame = bounds
@@ -201,7 +215,16 @@ final class MarkOverlay: UIView, PageOverlay {
             guard let self, let selected = self.marking.selected else { return .zero }
             return self.canvas?.pagePoint(place, onPage: selected.page) ?? .zero
         }
-        placement.onBegin = { [weak self] in self?.marking.isHandDown = true }
+        placement.onBegin = { [weak self] in
+            self?.marking.isHandDown = true
+            self?.canvas?.isHeld = true
+        }
+        placement.mayTouch = { [weak self] in
+            guard let capture = self?.drawing.capture, capture.isFollowing else { return true }
+            // The first finger is drawing beside it.
+            capture.secondFinger()
+            return false
+        }
         placement.onChange = { [weak self] subject in
             guard let self, let selected = self.marking.selected, let found = self.marking.selection else { return }
             self.marking.moving = found.changed(to: Self.mark(found, at: subject))
@@ -222,7 +245,10 @@ final class MarkOverlay: UIView, PageOverlay {
     }
 
     private func placed(at subject: PlacementView.Subject) {
-        defer { marking.isHandDown = false }
+        defer {
+            canvas?.isHeld = false
+            marking.isHandDown = false
+        }
         guard let selected = marking.selected, let found = marking.selection else { return }
         var old = found.mark, new = Self.mark(found, at: subject)
         new.modified = .wholeSecond
@@ -230,8 +256,16 @@ final class MarkOverlay: UIView, PageOverlay {
         if old.kind == .other { old.points = [found.bounds.corners[0], found.bounds.corners[2]] }
         let change = MarkChange.change(old, to: new, page: selected.page)
         marking.moving = nil
-        if let change { marking.add(change) } else { marking.show(page: selected.page) }
-        marking.announce(change?.summary.verb == .moved ? "Moved" : "Resized")
+        guard let change, marking.add(change) else {
+            marking.show(page: selected.page)
+            return resetFrame()
+        }
+        marking.announce(change.summary.verb == .moved ? "Moved" : "Resized")
+    }
+
+    private func resetFrame() {
+        placement.subject = nil
+        frameSelection()
     }
 
     /// Puts the frame around the selected mark, or takes it away.
