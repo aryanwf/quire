@@ -22,6 +22,8 @@ final class LibraryModel {
     @ObservationIgnored private var isImporting = false
     /// What was taken in from the Inbox at launch. The same file can also arrive through `open`.
     @ObservationIgnored private var fromInbox: [String: UUID] = [:]
+    /// Copies the file picker made for this app. They are removed once the library has the file.
+    @ObservationIgnored private var pickedCopies: Set<String> = []
     /// Counts openings, so a slow one can't replace a later one.
     @ObservationIgnored private var opening = 0
     @ObservationIgnored private var loading: Task<Void, Never>?
@@ -78,7 +80,13 @@ final class LibraryModel {
     /// Stores a file and opens it. A file that arrives while another one is being stored waits its turn.
     func open(_ url: URL) async { await open([url]) }
 
-    func open(_ urls: [URL]) async {
+    /// Opens a copy that the file picker made.
+    func open(copy url: URL) async {
+        pickedCopies.insert(Self.key(url))
+        await open([url])
+    }
+
+    private func open(_ urls: [URL]) async {
         waiting += urls
         guard !isImporting else { return }
         isImporting = true
@@ -160,8 +168,9 @@ final class LibraryModel {
         do {
             let store = store
             let existing = records
+            let isCopy = pickedCopies.contains(Self.key(url))
             let record = try await Task.detached(priority: .userInitiated) {
-                try DocumentImporter.importDocument(at: url, into: store, existing: existing)
+                try DocumentImporter.importDocument(at: url, isCopy: isCopy, into: store, existing: existing)
             }.value
             if self.record(record.id) == nil {
                 records.append(record)
@@ -171,6 +180,10 @@ final class LibraryModel {
             }
             // The library has the file now, whether it can be shown or not.
             DocumentImporter.removeFromInbox(url)
+            if isCopy {
+                pickedCopies.remove(Self.key(url))
+                try? FileManager.default.removeItem(at: url)
+            }
             return record.id
         } catch {
             message = error.localizedDescription
@@ -278,7 +291,10 @@ extension LibraryStore {
 enum DocumentImporter {
     /// Reads a file from the picker or "Open in", which can hand over the user's own file (opened in place) or a
     /// copy in this app's Inbox.
-    static func importDocument(at url: URL, into store: LibraryStore, existing: [DocumentRecord]) throws -> DocumentRecord {
+    static func importDocument(at url: URL, isCopy: Bool, into store: LibraryStore, existing: [DocumentRecord]) throws -> DocumentRecord {
+        // Nobody else knows a copy of our own, so there is nothing to ask for or to coordinate with.
+        if isCopy { return try store.importDocument(at: url, existing: existing) }
+
         // false isn't an error: Inbox files, and files inside LiveContainer, need no permission.
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
