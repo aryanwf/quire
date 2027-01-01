@@ -30,7 +30,7 @@ A whole line can get another size or fill colour (`qc_edit_options.size`, `has_c
 ## Showing an edit while it is typed
 
 - `qc_plan_get_place` says where each letter of a plan stands, for the cursor and the selection. A letter that nothing can draw gets the usual width of its font, so it has a place too.
-- `qc_page_draw_without_line` and `qc_plan_draw_letters` make a quick picture: the page without the line, and on top of it the new letters, drawn from their outlines with FreeType. Small letters are placed on the pixel grid as PDFium does it. Nothing is checked. Blend modes, soft masks, patterns and dashed outlines are ignored, the letters lie over later content that covers the line, a frame that isn't a rectangle counts as its box, and a ligature of a font that isn't embedded is left out.
+- `qc_page_draw_without_line` and `qc_plan_draw_letters` make a quick picture: the page without the line, and on top of it the new letters, drawn from their outlines with FreeType. Small letters are placed, hinted and shaded as PDFium does it, so nothing jumps when the checked picture follows. A few letters can sit a third of a pixel off. Nothing is checked. Blend modes, soft masks, patterns and dashed outlines are ignored, the letters lie over later content that covers the line, a frame that isn't a rectangle counts as its box, and a ligature of a font that isn't embedded is left out.
 - `qc_plan_check` makes the whole edit on a copy and checks it as `qc_plan_apply` would; `qc_plan_draw` then draws that copy.
 - The page without the line is a complete copy of the file, kept until the page is freed or another line is asked for. So is a checked plan.
 

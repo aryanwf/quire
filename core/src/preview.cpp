@@ -81,7 +81,8 @@ void drawLetters(View &view, const PageText &page, const EditRequest &rq, const 
     const bool fills = op.renderMode != 1, strokes = op.renderMode == 1 || op.renderMode == 2;
     const double pen = strokes ? std::max(1.0, op.lineWidth * zoom) : 0;
     // As PDFium places small letters, so that nothing twitches when the exact picture replaces this one.
-    if (!strokes && std::fabs(m.a) + std::fabs(m.b) <= 50) m.e = std::floor(m.e * 3) / 3, m.f = std::round(m.f);
+    const bool small = !strokes && std::fabs(m.a) + std::fabs(m.b) <= 50;
+    if (small) m.e = std::floor(m.e * 3) / 3, m.f = std::round(m.f);
     Rect box, clip;
     for (double x : {em.x0, em.x1})
       for (double y : {em.y0, em.y1}) box.add(m.apply(x, y));
@@ -92,7 +93,9 @@ void drawLetters(View &view, const PageText &page, const EditRequest &rq, const 
     const int left = int(box.x0), top = int(box.y0), w = int(std::ceil(box.x1)) - left, h = int(std::ceil(box.y1)) - top;
     const Matrix local = m * Matrix{1, 0, 0, 1, double(-left), double(-top)};
     auto draw = [&](double width, uint32_t color) {
-      blend(face ? drawGlyph(*face, gid, local, w, h, width) : drawOutline(outline, local, w, h, width), color, left, top, c);
+      Gray ink = !face ? drawOutline(outline, local, w, h, width) : small ? drawSmallGlyph(*face, gid, local, w, h) : drawGlyph(*face, gid, local, w, h, width);
+      if (!face && small) darken(ink);
+      blend(ink, color, left, top, c);
     };
     uint32_t color = look ? look->color : line.color;
     if (plan.recolor) color = (rq.color & ~255u) | (color & 255);

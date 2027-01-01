@@ -867,6 +867,11 @@ def files():
     f = body(pdf)
     pdf.objs[f - 1] = pdf.objs[f - 1].replace(b" %g " % width(FULL, "y"), b" 5%s " % (b"0" * 14))
     write("endless_line.pdf", document(pdf, [at(72, 600, lit("Invoice daily"))], {"F1": f}))
+    # A font with its hinting, in a size that readers draw from small bitmaps.
+    pdf = Pdf()
+    f = simple(pdf, load(DEJAVU % "DejaVuSans"), name="DejaVuSans")
+    write("hinted.pdf", document(pdf, [at(72, 600, lit(OLD), size=11) + "0 g 60 540 300 40 re f 1 g " + at(72, 555, lit("Invoice white 120"), size=11)],
+                                 {"F1": f}))
     # Not a quarter turn. Readers round down, to 90.
     pdf = Pdf()
     write("rotate_odd.pdf", document(pdf, [at(72, 600, lit(OLD))], {"F1": body(pdf)}, page_extra="/Rotate 100"))

@@ -222,6 +222,10 @@ void checkPreview(const Doc &d, const qc_page *page, int pageIndex, int line, co
     CHECK_MSG(!without.px.empty(), "an editable line has to come off its page");
     const int n = misplaced(quick, exact);
     CHECK_MSG(n <= 8, std::to_string(n) + " pixels of the quick picture are wrong");
+    // Nothing may jump when the exact picture replaces it: letters match in place and shade, but for a third of a pixel.
+    int ink = 0, off = 0;
+    for (size_t i = 0; i < exact.px.size(); i++) ink += std::abs(exact.px[i] - without.px[i]) > 8, off += std::abs(exact.px[i] - quick.px[i]) > 64;
+    CHECK_MSG(off <= 60 + ink / 15, std::to_string(off) + " of " + std::to_string(ink) + " values jump");
   }
   CHECK_MSG(d.bytes() == before && d.info().revision == was.revision && d.info().can_undo == was.can_undo, "showing an edit changed the document");
   qc_plan_free(plan);
@@ -1674,6 +1678,22 @@ TEST(preview_parts) {
   const int x = int((72 + 24 * 0.14) * w / 612), y = int((792 - 608) * double(W) / 792);
   CHECK(qc_plan_draw_letters(p.plan, w, W, x, y, px.data(), 400, 400, 1600) == QC_OK);
   CHECK_MSG(px[(200 * 400 + 200) * 4] == 0, "inside the stem of the I");
+}
+
+// PDFium hints small TrueType letters, which moves their strokes.
+TEST(preview_hinted) {
+  Doc d(read(dir + "/hinted.pdf"));
+  CHECK(edit(d, OLD, NEW).status == QC_OK && qc_doc_undo(d.d) == QC_OK);
+  Plan p(d.d, "Invoice white 120", NEW);
+  CHECK(qc_plan_check(p.plan) == QC_OK);
+  const int W = kW * 3, H = kH * 3;
+  Pixels quick(size_t(W) * H * 4), exact(quick.size());
+  CHECK(qc_page_draw_without_line(p.page, 1, W, H, 0, 0, quick.data(), W, H, W * 4) == QC_OK);
+  CHECK(qc_plan_draw_letters(p.plan, W, H, 0, 0, quick.data(), W, H, W * 4) == QC_OK);
+  CHECK(qc_plan_draw(p.plan, W, H, 0, 0, exact.data(), W, H, W * 4) == QC_OK);
+  int off = 0;
+  for (size_t i = 0; i < quick.size(); i++) off += std::abs(quick[i] - exact[i]) > 64;
+  CHECK_MSG(off <= 30, std::to_string(off) + " values differ");
 }
 
 TEST(preview_check) {

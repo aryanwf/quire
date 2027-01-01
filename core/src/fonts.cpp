@@ -86,6 +86,30 @@ Gray drawGlyph(const Face &face, int gid, const Matrix &m, int w, int h, double 
   return rasterize(o, w, h, pen);
 }
 
+void darken(Gray &ink) {
+  static const std::vector<uint8_t> curve = [] {
+    std::vector<uint8_t> c(256);
+    for (int i = 0; i < 256; i++) c[i] = uint8_t(std::lround(255 * std::pow(i / 255.0, 0.89)));
+    return c;
+  }();
+  for (auto &p : ink.px) p = curve[p];
+}
+
+Gray drawSmallGlyph(const Face &face, int gid, const Matrix &m, int w, int h) {
+  FT_Face f = face.ft();
+  Gray g;
+  if (gid >= 0 && FT_IS_SFNT(f) && !FT_Set_Pixel_Sizes(f, 0, 64) && !FT_Load_Glyph(f, gid, FT_LOAD_NO_BITMAP) &&
+      f->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
+    FT_Outline &o = f->glyph->outline;
+    for (int i = 0; i < o.n_points; i++) o.points[i] = toPixels(m, o.points[i].x / 4096.0, o.points[i].y / 4096.0, h);
+    g = rasterize(o, w, h, 0);
+  } else {
+    g = drawGlyph(face, gid, m, w, h);
+  }
+  darken(g);
+  return g;
+}
+
 Gray drawOutline(const Outline &outline, const Matrix &m, int w, int h, double pen) {
   std::vector<FT_Vector> points;
   std::vector<unsigned char> tags;
