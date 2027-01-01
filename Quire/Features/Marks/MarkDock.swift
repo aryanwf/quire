@@ -2,8 +2,8 @@ import PhotosUI
 import SwiftUI
 
 extension Marking {
-    /// Something to say or to ask takes the place of the tools.
-    var hasSentence: Bool { question != nil || problem != nil || isWaiting }
+    /// Something to say or to ask takes the place of the tools, in every mode.
+    var hasSentence: Bool { needsAttention || isWaiting }
 }
 
 /// The row above the modes while marking. It is always one row, which shows what can be done next: the tools, the kinds of
@@ -36,7 +36,7 @@ struct MarkDock: View {
             } else if let obstacle = marking.obstacle {
                 sentence(obstacle) { if marking.isRestricted { word("Unlock", isMain: true, action: unlock) } }
             } else if let selection = marking.selection {
-                row { selected(selection) }
+                selectedRow(selection)
             } else {
                 switch marking.row {
                 case .tools: row { tools }
@@ -60,15 +60,41 @@ struct MarkDock: View {
 
     // MARK: Layout
 
+    private static let wide = MarkRowStyle(size: 15, margin: 6, fills: true), narrow = MarkRowStyle(size: 14, margin: 3, fills: true)
+    private static let loose = MarkRowStyle(size: 15, margin: 12, fills: false)
+
     /// Spread over the width if it fits, otherwise a little smaller, and with large type it moves sideways.
     private func row<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) { content() }.environment(\.markRow, MarkRowStyle(size: 15, margin: 6, fills: true))
-            HStack(spacing: 0) { content() }.environment(\.markRow, MarkRowStyle(size: 14, margin: 3, fills: true))
-            ScrollView(.horizontal) {
-                HStack(spacing: 0) { content() }.environment(\.markRow, MarkRowStyle(size: 15, margin: 12, fills: false))
+            line(Self.wide, content)
+            line(Self.narrow, content)
+            sideways(content)
+        }
+        .padding(.horizontal, Spacing.xxs)
+    }
+
+    private func line<Content: View>(_ style: MarkRowStyle, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 0) { content() }.environment(\.markRow, style)
+    }
+
+    private func sideways<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView(.horizontal) { line(Self.loose, content) }.scrollIndicators(.hidden)
+    }
+
+    /// A tap beside the mark deselects it, so Done is there only if it fits, and for VoiceOver. The width goes next.
+    private func selectedRow(_ selection: PageMark) -> some View {
+        let isSpoken = UIAccessibility.isVoiceOverRunning
+        var wide = Self.wide, narrow = Self.narrow
+        wide.least = minimumTarget
+        narrow.least = minimumTarget
+        return ViewThatFits(in: .horizontal) {
+            line(wide) { selected(selection, hasWidth: true, hasDone: true) }
+            line(narrow) { selected(selection, hasWidth: true, hasDone: true) }
+            if !isSpoken {
+                line(narrow) { selected(selection, hasWidth: true, hasDone: false) }
+                line(narrow) { selected(selection, hasWidth: false, hasDone: false) }
             }
-            .scrollIndicators(.hidden)
+            sideways { selected(selection, hasWidth: true, hasDone: isSpoken) }
         }
         .padding(.horizontal, Spacing.xxs)
     }
@@ -115,7 +141,7 @@ struct MarkDock: View {
     private var colorDot: some View {
         if marking.tool.hasColor {
             let color = marking.settings[marking.tool.kind].color
-            MarkDot(color: color, isOn: false) { withAppAnimation { marking.row = .look } }
+            MarkDot(color: color, isOn: false, least: 30) { withAppAnimation { marking.row = .look } }
                 .accessibilityLabel("Colour, \(MarkColors.name(color))")
         }
     }
@@ -146,21 +172,22 @@ struct MarkDock: View {
     private var look: some View {
         let style = marking.settings[marking.tool.kind]
         colors(style.color, of: marking.tool.kind)
-        if marking.tool.kind.isLine { widths(style.width) }
+        if marking.tool.kind.isLine { width(style.width) }
     }
 
     @ViewBuilder
-    private func selected(_ selection: PageMark) -> some View {
+    private func selected(_ selection: PageMark, hasWidth: Bool, hasDone: Bool) -> some View {
         if selection.abilities.contains(.recolor) {
             colors(selection.mark.color, of: selection.mark.kind)
+            if hasWidth, selection.mark.kind.isLine, !selection.mark.multiplies { width(selection.mark.width) }
         }
-        if selection.mark.kind == .note, selection.abilities.contains(.write) || selection.mark.text != nil {
+        if selection.mark.kind == .note, selection.takesNote {
             MarkWord("Edit", isOn: false) { if let page = marking.selected?.page { marking.open(selection, onPage: page) } }
         }
         if selection.abilities.contains(.delete) {
             MarkWord("Delete", isOn: false) { if let page = marking.selected?.page { marking.delete(selection, onPage: page) } }
         }
-        MarkWord("Done", isOn: false) { marking.select(nil) }
+        if hasDone { MarkWord("Done", isOn: false) { marking.select(nil) } }
     }
 
     @ViewBuilder
@@ -175,17 +202,13 @@ struct MarkDock: View {
         }
     }
 
-    @ViewBuilder
-    private func widths(_ current: Double) -> some View {
-        AppColor.hairline.frame(width: 1, height: 22).padding(.horizontal, 2).accessibilityHidden(true)
-        ForEach(MarkSettings.widths, id: \.self) { choice in
-            MarkWidth(width: choice.width, isOn: choice.width == current) {
-                marking.setLook { $0.width = choice.width }
-                leaveLook()
-            }
-            .accessibilityLabel(choice.name)
-            .accessibilityAddTraits(choice.width == current ? .isSelected : [])
-        }
+    /// The present one in a word. Each tap goes to the next, and the row stays.
+    private func width(_ current: Double) -> some View {
+        let name = MarkSettings.name(of: current)
+        return MarkWord(name, isOn: false, room: MarkSettings.widths.map(\.name)) { marking.setLook { $0.width = MarkSettings.next(after: current) } }
+            .accessibilityLabel("Width")
+            .accessibilityValue(name)
+            .accessibilityHint("Goes to the next width")
     }
 
     private func leaveLook() {
@@ -200,6 +223,8 @@ private struct MarkRowStyle {
     var size: CGFloat = 15
     /// Beside a word.
     var margin: CGFloat = 6
+    /// The narrowest a word can be to touch.
+    var least: CGFloat = 0
     /// The parts share the whole width.
     var fills = true
 }
@@ -219,26 +244,32 @@ private struct MarkWord: View {
     let title: String
     let isOn: Bool
     let isSoft: Bool
+    /// Other words that can come in its place, so that the row doesn't move then.
+    let room: [String]
     let action: () -> Void
     @Environment(\.markRow) private var row
 
-    init(_ title: String, isOn: Bool, isSoft: Bool = false, action: @escaping () -> Void) {
+    init(_ title: String, isOn: Bool, isSoft: Bool = false, room: [String] = [], action: @escaping () -> Void) {
         self.title = title
         self.isOn = isOn
         self.isSoft = isSoft
+        self.room = room
         self.action = action
     }
 
     var body: some View {
         Button(action: action) {
-            Text(title)
+            ZStack {
+                ForEach(room, id: \.self) { Text($0).hidden() }
+                Text(title)
+            }
                 .font(AppFont.ui(row.size, weight: .medium, relativeTo: .subheadline))
                 .foregroundStyle(isSoft ? AppColor.inkSoft : AppColor.ink)
                 .lineLimit(1)
                 .fixedSize()
                 .overlay(alignment: .bottom) { if isOn { AppColor.accent.frame(height: 1.5).offset(y: 3) } }
                 .padding(.horizontal, row.margin)
-                .frame(maxWidth: row.fills ? .infinity : nil, minHeight: minimumTarget)
+                .frame(minWidth: room.isEmpty ? row.least : minimumTarget, maxWidth: row.fills ? .infinity : nil, minHeight: minimumTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -249,6 +280,7 @@ private struct MarkWord: View {
 private struct MarkDot: View {
     let color: UInt32
     let isOn: Bool
+    var least = minimumTarget
     let action: () -> Void
     @Environment(\.markRow) private var row
 
@@ -260,30 +292,7 @@ private struct MarkDot: View {
                 .frame(width: 20, height: 20)
                 .padding(3)
                 .overlay { if isOn { Circle().strokeBorder(AppColor.accent, lineWidth: 1.5) } }
-                .padding(.horizontal, row.fills ? 2 : 9)
-                .frame(maxWidth: row.fills ? .infinity : nil, minHeight: minimumTarget)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// A piece of a line as thick as it draws.
-private struct MarkWidth: View {
-    let width: Double
-    let isOn: Bool
-    let action: () -> Void
-    @Environment(\.markRow) private var row
-
-    var body: some View {
-        Button(action: action) {
-            Capsule()
-                .fill(AppColor.ink)
-                .frame(width: 20, height: CGFloat(width) * 1.5)
-                .frame(height: 20)
-                .overlay(alignment: .bottom) { if isOn { AppColor.accent.frame(height: 1.5).offset(y: 3) } }
-                .padding(.horizontal, row.fills ? 3 : 12)
-                .frame(maxWidth: row.fills ? .infinity : nil, minHeight: minimumTarget)
+                .frame(minWidth: least, maxWidth: row.fills ? .infinity : nil, minHeight: minimumTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
