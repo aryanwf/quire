@@ -498,7 +498,7 @@ class Checker {
     // PDFium snaps glyphs to whole pixels, so a rounding difference of 0.0001
     // point can move an untouched letter by a pixel at one scale. A real change
     // shows at every scale; only that counts.
-    const double base = std::min(2.0, std::sqrt(6e6 / (vw * vh)));
+    const double base = std::min({2.0, std::sqrt(6e6 / (vw * vh)), kLongestSide / vw, kLongestSide / vh});
     for (double scale : {base, base * 0.931, base * 1.043}) {
       if (!compareAt(scale, vw, vh, from, to, low, high)) return false;
       if (!report_.outside) return true;

@@ -575,15 +575,22 @@ class SamePages {
  public:
   SamePages(const Bytes &before, const Password &password, const Bytes &after, bool readAttachments) {
     Guard g(engineLock());
-    a_ = std::make_unique<View>(before, password.text());
-    b_ = std::make_unique<View>(after, "");
-    if (!b_->ok()) differs("PDFium can't open it without a password");
-    if (!a_->ok())
-      throw Failure{QC_UNLOCK_CHECK_FAILED, "PDFium can't open the original, so a copy couldn't be checked."};
-    pages = a_->pageCount();
-    if (pages <= 0) throw Failure{QC_UNLOCK_DAMAGED, "This file has no readable pages."};
-    if (b_->pageCount() != pages) differs("the number of pages changed");
-    attachments = sameAttachments(before, password, after, readAttachments);
+    try {
+      a_ = std::make_unique<View>(before, password.text());
+      b_ = std::make_unique<View>(after, "");
+      if (!b_->ok()) differs("PDFium can't open it without a password");
+      if (!a_->ok())
+        throw Failure{QC_UNLOCK_CHECK_FAILED, "PDFium can't open the original, so a copy couldn't be checked."};
+      pages = a_->pageCount();
+      if (pages <= 0) throw Failure{QC_UNLOCK_DAMAGED, "This file has no readable pages."};
+      if (b_->pageCount() != pages) differs("the number of pages changed");
+      attachments = sameAttachments(before, password, after, readAttachments);
+    } catch (...) {
+      // The members would be closed only after the lock is released.
+      a_.reset();
+      b_.reset();
+      throw;
+    }
   }
   ~SamePages() {
     Guard g(engineLock());

@@ -69,7 +69,7 @@ def lit(t):
     return "(" + t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ")"
 
 
-def document(pdf, pages, fonts, page_extra="", res_extra="", catalog="", info=False):
+def document(pdf, pages, fonts, page_extra="", res_extra="", catalog="", info=False, media="0 0 612 792"):
     """pages: content strings, or lists of stream numbers."""
     tree, res = pdf.add(), pdf.add()
     pdf.set(res, "<< /Font << %s >> %s >>" % (" ".join("/%s %d 0 R" % f for f in fonts.items()), res_extra))
@@ -77,8 +77,8 @@ def document(pdf, pages, fonts, page_extra="", res_extra="", catalog="", info=Fa
     for p in pages:
         refs = p if isinstance(p, list) else [pdf.stream(p)]
         c = "[%s]" % " ".join("%d 0 R" % r for r in refs)
-        kids.append(pdf.add("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] /Resources %d 0 R /Contents %s %s >>"
-                            % (tree, res, c, page_extra)))
+        kids.append(pdf.add("<< /Type /Page /Parent %d 0 R /MediaBox [%s] /Resources %d 0 R /Contents %s %s >>"
+                            % (tree, media, res, c, page_extra)))
     pdf.set(tree, "<< /Type /Pages /Count %d /Kids [%s] >>" % (len(kids), " ".join("%d 0 R" % k for k in kids)))
     pdf.trailer += " /Info %d 0 R" % pdf.add("<< /Title (Untouched title) >>")
     return pdf.bytes(pdf.add("<< /Type /Catalog /Pages %d 0 R %s >>" % (tree, catalog)))
@@ -764,6 +764,20 @@ def sabotage():
 def files():
     plain = (OUT / "plain.pdf").read_bytes()
     at_ = plain.rfind(b"startxref")
+    # A filled field shows its appearance, here a black square. The field itself isn't on the page's own content.
+    pdf = Pdf()
+    f = body(pdf)
+    look = pdf.stream("0 g 0 0 100 100 re f", "/Type /XObject /Subtype /Form /BBox [0 0 100 100]")
+    field = pdf.add("<< /Type /Annot /Subtype /Widget /FT /Tx /T (total) /V (12) /F 4 /Rect [300 300 400 400] /AP << /N %d 0 R >> >>" % look)
+    write("form_field.pdf", document(pdf, [at(72, 600, lit(OLD))], {"F1": f}, page_extra="/Annots [%d 0 R]" % field,
+                               catalog="/AcroForm << /Fields [%d 0 R] >>" % field))
+    # A point wide and endlessly long.
+    pdf = Pdf()
+    write("endless_page.pdf", document(pdf, [at(0, 0, lit(OLD))], {"F1": body(pdf)}, media="0 0 1 1%s.0" % ("0" * 20)))
+    # Not a quarter turn. Readers round down, to 90.
+    pdf = Pdf()
+    write("rotate_odd.pdf", document(pdf, [at(72, 600, lit(OLD))], {"F1": body(pdf)}, page_extra="/Rotate 100"))
+
     pdf = Pdf()
     f = body(pdf)
     flate = next(i for i, o in enumerate(pdf.objs) if b"/Length1" in o)

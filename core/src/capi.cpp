@@ -1,9 +1,10 @@
-#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -110,6 +111,7 @@ struct qc_plan {
   int revision;
   std::shared_ptr<const PageText> page;
   EditRequest request;
+  SuppliedFonts supplied;  // as they were when planning; the plan points into them
   Plan plan;
   uint32_t flags = 0, consent = 0;
   std::vector<std::string> letterText;
@@ -164,7 +166,7 @@ bool pageGeometry(qc_doc *d, int page, Matrix &m) {
   if (!crop.empty() && crop.intersects(media))
     use = {std::max(crop.x0, media.x0), std::max(crop.y0, media.y0), std::min(crop.x1, media.x1), std::min(crop.y1, media.y1)};
   auto rot = pages[page].getAttribute("/Rotate", false);
-  int r = rot.isNumber() ? ((int(rot.getNumericValue()) % 360) + 360) % 360 : 0;
+  int r = rot.isNumber() ? quarterTurns(rot.getNumericValue()) : 0;
   m = viewMatrix(use, r);
   return true;
 }
@@ -179,7 +181,7 @@ void rehearse(qc_plan *p) {
     openPdf(copy, *d->bytes, d->password);
     FontCache fonts;
     PageText text = readLines(copy, p->request.page, fonts, *d->view);
-    Plan plan = planEdit(text, p->request, d->supplied, *d->view);
+    Plan plan = planEdit(text, p->request, p->supplied, *d->view);
     if (!plan.possible || plan.slots.size() != p->plan.slots.size())
       throw std::runtime_error("the plan couldn't be repeated");
     applyPlan(copy, text, p->request, plan, omitNew);
@@ -293,7 +295,7 @@ qc_status qc_page_size(qc_doc *d, int page, double *w, double *h, int *rotation)
     if (!d->view->pageExtent(page, *w, *h)) return QC_ERR_ARGUMENT;
     if (rotation) {
       auto r = QPDFPageDocumentHelper(*d->pdf).getAllPages().at(page).getAttribute("/Rotate", false);
-      *rotation = r.isNumber() ? ((int(r.getNumericValue()) % 360) + 360) % 360 : 0;
+      *rotation = r.isNumber() ? quarterTurns(r.getNumericValue()) : 0;
     }
     return QC_OK;
   });
@@ -320,7 +322,7 @@ qc_status qc_page_draw(qc_doc *d, int page, int pageWidth, int pageHeight, int l
   if (left < 0 || top < 0 || left > pageWidth - width || top > pageHeight - height) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
     if (shouldCancel && shouldCancel(context)) return QC_ERR_CANCELLED;
-    switch (d->view->draw(page, pageWidth, pageHeight, left, top, rgbx, width, height, stride, shouldCancel, context)) {
+    switch (d->view->draw(page, pageWidth, pageHeight, left, top, rgbx, width, height, stride, shouldCancel, context, d->password)) {
       case View::Done: return QC_OK;
       case View::Cancelled: return QC_ERR_CANCELLED;
       default: d->note("This page can't be drawn."); return QC_ERR_FILE;
@@ -431,6 +433,14 @@ int qc_doc_add_font(qc_doc *d, const uint8_t *data, size_t size, int face) {
   });
 }
 
+qc_status qc_doc_clear_fonts(qc_doc *d) {
+  if (!d) return QC_ERR_ARGUMENT;
+  return guarded(d, [&] {
+    d->supplied.clear();
+    return QC_OK;
+  });
+}
+
 qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc_edit_options *options, qc_plan **out) {
   if (!page || !text || !out || line < 0 || line >= int(page->text->lines.size())) return QC_ERR_ARGUMENT;
   *out = nullptr;
@@ -441,6 +451,7 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     p->doc = d;
     p->revision = d->revision;
     p->page = page->text;
+    p->supplied = d->supplied;
     p->request.page = page->index;
     p->request.line = line;
     if (options) {
@@ -451,7 +462,7 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     if (!normalizeInput(text, p->request.text, why)) {
       p->plan.message = why;
     } else {
-      p->plan = planEdit(*page->text, p->request, d->supplied, *d->view);
+      p->plan = planEdit(*page->text, p->request, p->supplied, *d->view);
     }
     // Don't ask for consent to something that then turns out to be impossible.
     if (p->plan.possible && p->plan.changes && p->plan.flags & QC_FLAG_COLLISION) {
@@ -593,10 +604,13 @@ qc_status qc_doc_get_bytes(qc_doc *d, const uint8_t **data, size_t *size) {
 qc_status qc_doc_save_file(qc_doc *d, const char *path) {
   if (!d || !path) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
-    const std::string tmp = std::string(path) + ".partial";
+    // A short name of its own: the file's name may be as long as a name can be, and nothing may be overwritten.
+    const char *slash = strrchr(path, '/');
+    std::string tmp = (slash ? std::string(path, size_t(slash + 1 - path)) : std::string()) + ".quire-save-XXXXXX";
     // Without fsync, a power cut after the rename could leave an empty file in place of the old one.
-    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    bool written = fd >= 0;
+    const int fd = mkstemp(tmp.data());
+    struct stat old {};
+    bool written = fd >= 0 && fchmod(fd, stat(path, &old) == 0 ? old.st_mode & 0777 : 0644) == 0;
     for (size_t at = 0; written && at < d->bytes->size();) {
       const ssize_t n = write(fd, d->bytes->data() + at, std::min<size_t>(d->bytes->size() - at, 1u << 30));
       if (n > 0) at += size_t(n);
@@ -605,7 +619,7 @@ qc_status qc_doc_save_file(qc_doc *d, const char *path) {
     written = written && fsync(fd) == 0;
     if (fd >= 0) written = close(fd) == 0 && written;
     if (!written) {
-      std::remove(tmp.c_str());
+      if (fd >= 0) std::remove(tmp.c_str());
       d->error = "The file couldn't be written.";
       return QC_ERR_FILE;
     }

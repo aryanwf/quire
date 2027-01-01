@@ -1,11 +1,70 @@
 #include "view.h"
 
 #include <fpdf_edit.h>
+#include <fpdf_formfill.h>
 #include <fpdf_progressive.h>
 #include <fpdf_text.h>
 #include <fpdfview.h>
 
 namespace qc {
+
+struct View::Form {
+  FPDF_FORMFILLINFO info{};
+  FPDF_DOCUMENT doc = nullptr;
+  FPDF_FORMHANDLE handle = nullptr;
+  FPDF_PAGE page = nullptr;
+  int index = -1;
+
+  Form(const std::string &bytes, const std::string &password) {
+    doc = FPDF_LoadMemDocument64(bytes.data(), bytes.size(), password.empty() ? nullptr : password.c_str());
+    if (!doc) return;
+    // Nobody fills anything in here, so the callbacks have nothing to do.
+    info.version = 1;
+    info.FFI_Invalidate = [](FPDF_FORMFILLINFO *, FPDF_PAGE, double, double, double, double) {};
+    info.FFI_SetCursor = [](FPDF_FORMFILLINFO *, int) {};
+    info.FFI_SetTimer = [](FPDF_FORMFILLINFO *, int, TimerCallback) { return 0; };
+    info.FFI_KillTimer = [](FPDF_FORMFILLINFO *, int) {};
+    info.FFI_GetLocalTime = [](FPDF_FORMFILLINFO *) { return FPDF_SYSTEMTIME{}; };
+    info.FFI_GetPage = [](FPDF_FORMFILLINFO *, FPDF_DOCUMENT, int) -> FPDF_PAGE { return nullptr; };
+    info.FFI_GetCurrentPage = [](FPDF_FORMFILLINFO *, FPDF_DOCUMENT) -> FPDF_PAGE { return nullptr; };
+    info.FFI_GetRotation = [](FPDF_FORMFILLINFO *, FPDF_PAGE) { return 0; };
+    info.FFI_ExecuteNamedAction = [](FPDF_FORMFILLINFO *, FPDF_BYTESTRING) {};
+    handle = FPDFDOC_InitFormFillEnvironment(doc, &info);
+    if (handle) FPDF_SetFormFieldHighlightAlpha(handle, 0);
+  }
+  ~Form() {
+    close();
+    if (handle) FPDFDOC_ExitFormFillEnvironment(handle);
+    if (doc) FPDF_CloseDocument(doc);
+  }
+  void close() {
+    if (!page) return;
+    FORM_OnBeforeClosePage(page, handle);
+    FPDF_ClosePage(page);
+    page = nullptr;
+    index = -1;
+  }
+  FPDF_PAGE load(int n) {
+    if (page && index == n) return page;
+    close();
+    page = FPDF_LoadPage(doc, n);
+    if (!page) return nullptr;
+    index = n;
+    FORM_OnAfterLoadPage(page, handle);
+    return page;
+  }
+};
+
+View::Form *View::form(const std::string &password) {
+  if (!formTried_) {
+    formTried_ = true;
+    if (doc_ && FPDF_GetFormType(doc_) != FORMTYPE_NONE) {
+      form_ = std::make_unique<Form>(*bytes_, password);
+      if (!form_->handle) form_.reset();
+    }
+  }
+  return form_.get();
+}
 
 View::View(std::shared_ptr<const std::string> bytes, const std::string &password)
     : bytes_(std::move(bytes)) {
@@ -22,6 +81,7 @@ View::View(std::shared_ptr<const std::string> bytes, const std::string &password
 }
 
 View::~View() {
+  form_.reset();
   if (text_) FPDFText_ClosePage(text_);
   if (page_) FPDF_ClosePage(page_);
   if (doc_) FPDF_CloseDocument(doc_);
@@ -64,8 +124,9 @@ bool View::pageExtent(int page, double &w, double &h) {
 }
 
 View::Drawn View::draw(int page, int pageW, int pageH, int left, int top, uint8_t *px, int w, int h, int stride,
-                       int (*shouldCancel)(void *), void *context) {
-  auto *p = load(page);
+                       int (*shouldCancel)(void *), void *context, const std::string &password) {
+  Form *fields = form(password);
+  auto *p = fields ? fields->load(page) : load(page);
   if (!p) return Failed;
   FPDF_BITMAP bmp = FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRx, px, stride);
   if (!bmp) return Failed;
@@ -84,6 +145,8 @@ View::Drawn View::draw(int page, int pageW, int pageH, int left, int top, uint8_
   const int state = FPDF_RenderPageBitmap_Start(bmp, p, -left, -top, pageW, pageH, 0,
                                                 FPDF_REVERSE_BYTE_ORDER | FPDF_ANNOT, &pause);
   FPDF_RenderPage_Close(p);
+  if (state == FPDF_RENDER_DONE && fields)
+    FPDF_FFLDraw(fields->handle, bmp, p, -left, -top, pageW, pageH, 0, FPDF_REVERSE_BYTE_ORDER | FPDF_ANNOT);
   FPDFBitmap_Destroy(bmp);
   if (state == FPDF_RENDER_TOBECONTINUED) return Cancelled;
   if (state != FPDF_RENDER_DONE) return Failed;
@@ -95,7 +158,7 @@ View::Drawn View::draw(int page, int pageW, int pageH, int left, int top, uint8_
 Image View::render(int page, double scale, double left, double top, int w, int h, bool annotations) {
   Image img;
   auto *p = load(page);
-  if (!p || w <= 0 || h <= 0) return img;
+  if (!p || w <= 0 || h <= 0 || w > 32768 || h > 32768 || int64_t(w) * h > 100000000) return img;
   img.w = w;
   img.h = h;
   img.px.assign(size_t(w) * h * 4, 255);

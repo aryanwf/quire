@@ -2,6 +2,7 @@
 //   test_engine FIXTURES [NAME...]
 //   test_engine FIXTURES --fuzz ROUNDS [--seed N] [--only ROUND] [FILE.pdf...]
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1100,13 +1101,70 @@ TEST(api_draw) {
   }
 }
 
+TEST(api_draw_form) {
+  Doc d(read(dir + "/form_field.pdf"));
+  std::vector<uint8_t> px(612 * 792 * 4);
+  auto drawn = [&] {
+    CHECK(qc_page_draw(d.d, 0, 612, 792, 0, 0, px.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+    return px[((792 - 350) * 612 + 350) * 4] == 0 && px[((792 - 450) * 612 + 350) * 4] == 255;
+  };
+  CHECK_MSG(drawn(), "a filled field is visible");
+  uint8_t dot[16];
+  CHECK(qc_page_draw(d.d, 0, 612, 792, 350, 792 - 350, dot, 2, 2, 8, nullptr, nullptr) == QC_OK);
+  CHECK_MSG(dot[0] == 0, "also in a part of the page");
+  CHECK(Plan(d.d, OLD, NEW).apply() == QC_OK);
+  CHECK_MSG(drawn(), "and after an edit");
+  CHECK(qc_doc_undo(d.d) == QC_OK && drawn());
+}
+
+TEST(api_odd_rotation) {
+  Doc d(read(dir + "/rotate_odd.pdf"));
+  double w = 0, h = 0, x = 0, y = 0;
+  int turned = 0;
+  CHECK(qc_page_size(d.d, 0, &w, &h, &turned) == QC_OK && w == 792 && h == 612 && turned == 90);
+  CHECK(qc_page_to_view(d.d, 0, 72, 600, &x, &y) == QC_OK && x == 600 && y == 72);
+  CHECK(Plan(d.d, OLD, NEW).apply() == QC_OK);
+}
+
+TEST(api_endless_page) {
+  rlimit old{}, tight{};
+  getrlimit(RLIMIT_AS, &old);
+  tight = {rlim_t(2) << 30, old.rlim_max};
+  setrlimit(RLIMIT_AS, &tight);
+  {
+    Doc d(read(dir + "/endless_page.pdf"));
+    CHECK(d.status == QC_OK);
+    qc_page *p = nullptr;
+    CHECK_MSG(qc_page_open(d.d, 0, &p) == QC_OK, "without gigabytes of memory");
+    qc_page_free(p);
+  }
+  setrlimit(RLIMIT_AS, &old);
+}
+
+TEST(api_clear_fonts) {
+  Doc d(read(dir + "/missing_q.pdf"));
+  CHECK(d.font("regular") == 0);
+  Plan kept(d.d, "Hamburgefonstiv 120", "Hamburgefonstiv Q");
+  qc_plan_info info;
+  CHECK(qc_plan_get_info(kept.plan, &info) == QC_OK && info.can_apply && info.flags & QC_FLAG_FONT_CHANGED);
+  CHECK(qc_doc_clear_fonts(d.d) == QC_OK && qc_doc_clear_fonts(nullptr) == QC_ERR_ARGUMENT);
+  CHECK_MSG(kept.apply() == QC_OK, "a plan keeps the fonts it was made with");
+  CHECK_MSG(d.font("sans") == 0, "ids start again");
+}
+
 TEST(api_save_file) {
   Doc d(read(dir + "/plain.pdf"));
   CHECK(Plan(d.d, OLD, NEW).apply() == QC_OK);
-  const std::string path = "/tmp/quire-test-" + std::to_string(getpid()) + ".pdf";
-  CHECK(qc_doc_save_file(d.d, path.c_str()) == QC_OK);
-  CHECK(read(path) == d.bytes() && !exists(path + ".partial"));
-  unlink(path.c_str());
+  const std::string folder = "/tmp/quire-test-" + std::to_string(getpid());
+  std::filesystem::create_directory(folder);
+  const std::string path = folder + "/" + std::string(251, 'x') + ".pdf";
+  for (int round = 0; round < 2; round++) {
+    CHECK(qc_doc_save_file(d.d, path.c_str()) == QC_OK);
+    CHECK(read(path) == d.bytes());
+  }
+  const auto files = std::filesystem::directory_iterator(folder);
+  CHECK_MSG(std::distance(begin(files), end(files)) == 1, "nothing else is left");
+  std::filesystem::remove_all(folder);
 }
 TEST(api_threads) {
   const std::string bytes = read(dir + "/plain.pdf");

@@ -553,7 +553,7 @@ PageText readLines(QPDF &pdf, int pageIndex, FontCache &fonts, View &view) {
   b.attachScripts(parts);
   double vw = 0, vh = 0;
   view.pageSize(pageIndex, vw, vh);
-  const double scale = vw * vh > 0 ? std::min(2.0, std::sqrt(6e6 / (vw * vh))) : 1;
+  const double scale = vw * vh > 0 ? std::min({2.0, std::sqrt(6e6 / (vw * vh)), kLongestSide / vw, kLongestSide / vh}) : 1;
   const Image picture = view.render(pageIndex, scale, 0, 0, int(std::ceil(vw * scale)), int(std::ceil(vh * scale)), false);
   const Matrix toView = viewMatrix(page.content.crop, page.content.rotate);
   std::vector<bool> used(page.chars.size(), false);

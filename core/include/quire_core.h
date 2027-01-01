@@ -224,6 +224,8 @@ QC_API int qc_page_line_at(const qc_page *page, double x, double y);
  * TrueType or OpenType bytes, copied. Returns a font id, or -1 if unreadable.
  */
 QC_API int qc_doc_add_font(qc_doc *doc, const uint8_t *data, size_t size, int face_index);
+/* Forgets them; ids start at 0 again. Plans made before keep the fonts they were made with. */
+QC_API qc_status qc_doc_clear_fonts(qc_doc *doc);
 
 /* Plans an edit without changing anything. options may be NULL. */
 QC_API qc_status qc_plan_edit(const qc_page *page, int line, const char *new_text,
@@ -246,6 +248,8 @@ QC_API qc_status qc_doc_redo(qc_doc *doc);
 
 /* The current, already checked file. data stays valid until the next edit, undo, redo or free. */
 QC_API qc_status qc_doc_get_bytes(qc_doc *doc, const uint8_t **data, size_t *size);
+/* Writes a hidden file next to path (.quire-save- and 6 characters), flushes it and renames it to path. Only if the
+ * process is killed in between does the hidden file stay. */
 QC_API qc_status qc_doc_save_file(qc_doc *doc, const char *path);
 
 #ifdef __cplusplus

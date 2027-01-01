@@ -79,4 +79,11 @@ const char *const *latinEncoding(const std::string &pdfName);
 std::string formatNumber(double v, int decimals);
 std::string stripSubsetPrefix(const std::string &name);
 
+// /Rotate as PDFium reads it: only whole quarter turns count.
+inline int quarterTurns(double degrees) {
+  if (!(std::fabs(degrees) < 1e9)) return 0;
+  const int turns = int(degrees) / 90 % 4;
+  return (turns < 0 ? turns + 4 : turns) * 90;
+}
+
 }  // namespace qc
