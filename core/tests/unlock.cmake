@@ -1,0 +1,5 @@
+add_executable(unlock_test unlock_test.cpp)
+target_link_libraries(unlock_test PRIVATE quire_core)
+target_include_directories(unlock_test PRIVATE ../src)
+target_include_directories(unlock_test SYSTEM PRIVATE "${QUIRE_DEPS}/include")
+add_test(NAME unlock COMMAND unlock_test "${CMAKE_CURRENT_BINARY_DIR}/unlock")

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "quire_core.h"
+#include "unlock.h"
 
 static std::string js(const char *s) {
   std::string o = "\"";
@@ -34,6 +35,8 @@ static int usage() {
           "       quire render FILE PAGE SCALE OUT.ppm\n"
           "       quire plan FILE PAGE LINE TEXT\n"
           "       quire edit FILE PAGE LINE TEXT OUT.pdf\n"
+          "       quire protection FILE\n"
+          "       quire unlock FILE OUT.pdf   (reads the password from standard input)\n"
           "options: --password P  --font FILE[:INDEX] (repeatable)  --match FONT_ID\n"
           "         --anchor auto|left|center|right  --allow collision|signature (repeatable)\n"
           "PAGE and LINE start at 0.\n");
@@ -71,6 +74,8 @@ int main(int argc, char **argv) {
     } else a.push_back(s);
   }
   if (a.size() < 2) return usage();
+  if (a[0] == "protection" && a.size() == 2) return protectionCommand(a[1].c_str());
+  if (a[0] == "unlock" && a.size() == 3) return unlockCommand(a[1].c_str(), a[2].c_str());
   qc_doc *doc = nullptr;
   qc_status st = qc_doc_open_file(a[1].c_str(), password.empty() ? nullptr : password.c_str(), &doc);
   if (st != QC_OK) {

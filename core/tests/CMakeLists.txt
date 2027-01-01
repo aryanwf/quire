@@ -1,3 +1,5 @@
+include(unlock.cmake)
+
 # The fixtures are typeset with fontTools and fonts from the system.
 set(FIXTURES "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
 set(missing "")
