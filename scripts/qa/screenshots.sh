@@ -121,6 +121,35 @@ shot 4 large-updates -screenshot updates
 shot 4 large-locked -document "Bank Statement" -screenshot locked
 xcrun simctl ui "$device" content_size large
 
+shot 5 light-landscape-reader -document "$novel" -page 15 -landscape YES
+shot 5 light-landscape-library -screenshot library -landscape YES
+
+# Memory after a walk through a thousand pages and a deep zoom. The simulator counts more than a phone would.
+launched="$(xcrun simctl launch --terminate-running-process "$device" "$bundle" -document "$atlas" -screenshot tour)"
+pid="${launched##* }" peak=0
+for _ in $(seq 40); do
+  sleep 1
+  now="$(ps -o rss= -p "$pid" | tr -d ' ')"
+  [ -n "$now" ] || { echo "The app ended during the walk"; exit 1; }
+  if [ "$now" -gt "$peak" ]; then peak="$now"; fi
+done
+echo "Memory during the walk: at most $((peak / 1024)) MB, at the end $((now / 1024)) MB"
+xcrun simctl io "$device" screenshot "$out/light-reader-after-walk.png" >/dev/null 2>&1
+
+# Files that "Open in" left behind, one of them locked and one damaged, belong to the library after a launch.
+data="$(xcrun simctl get_app_container "$device" "$bundle" data)"
+xcrun simctl terminate "$device" "$bundle"
+mkdir -p "$data/Documents/Inbox"
+for name in "Bank Statement" "Old Scan" "Invoice 2041"; do
+  { cat "$work"/samples/*/"$name.pdf"; echo "% another copy"; } > "$data/Documents/Inbox/...$name, inbox.pdf"
+done
+shot 5 light-library-inbox -screenshot library
+test -z "$(ls -A "$data/Documents/Inbox")" || { echo "Files are still in the Inbox"; exit 1; }
+for name in "Bank Statement" "Old Scan" "Invoice 2041"; do
+  ls "$data/Library/Application Support/Documents"/*/Original/"...$name, inbox.pdf" >/dev/null
+done
+echo "The Inbox was taken in"
+
 # These change the library, so they come last.
 shot 3 light-library-deleted -screenshot deleted
 shot 3 light-recently-deleted -screenshot recently-deleted

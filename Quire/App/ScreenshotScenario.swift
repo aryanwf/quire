@@ -8,6 +8,7 @@ import SwiftUI
 /// -documents <folder>  imports every PDF in it, in the order of their paths
 /// -document <title>    opens that one
 /// -page <number>       goes to that page
+/// -landscape YES       turns the phone
 enum ScreenshotScenario {
     static var current: String? { UserDefaults.standard.string(forKey: "screenshot") }
 
@@ -16,6 +17,10 @@ enum ScreenshotScenario {
     static func run(library: LibraryModel, isSettingsPresented: Binding<Bool>) async -> Bool {
         let defaults = UserDefaults.standard
         await library.load()
+        if defaults.bool(forKey: "landscape"), let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+            try? await Task.sleep(for: .seconds(1))
+        }
         if let folder = defaults.string(forKey: "documents") {
             let paths = (try? FileManager.default.subpathsOfDirectory(atPath: folder)) ?? []
             for path in paths.filter({ $0.hasSuffix(".pdf") }).sorted() {
@@ -69,6 +74,13 @@ enum ScreenshotScenario {
             reader.canvas?.zoomForScreenshot(page: reader.currentPage)
         case "bookmark":
             if !reader.isBookmarked { reader.toggleBookmark() }
+        case "tour":
+            // Every seventh page, long enough for each to be drawn, then far into one of them.
+            for page in stride(from: 0, to: reader.pageCount, by: 7) {
+                reader.go(to: page)
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            reader.canvas?.zoomForScreenshot(page: reader.currentPage)
         case "pages":
             reader.mode = .pages
         case "search", "search-hit":
