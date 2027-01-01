@@ -9,6 +9,8 @@ class TouchTestCase: XCTestCase {
         static let novel = "The Night Garden"
         static let locked = "Bank Statement"
         static let damaged = "Old Scan"
+        /// Hard to edit: letters that its font lacks, something in the way, a picture. Not in "On My iPhone".
+        static let letter = "Letter to the Society"
     }
 
     let app = XCUIApplication()

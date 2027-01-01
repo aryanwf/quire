@@ -16,15 +16,13 @@ import SwiftUI
 /// -styling YES         opens what is behind the label. "select" holds a finger on the -line words while reading.
 /// -night YES           turns on night reading
 /// -password <word>     unlocks the document
-/// -fresh YES           first forgets every document and setting, like a new installation
-/// -typing YES          brings up the keyboard for a password
-/// -fonts <folder>      imports every font in it
+/// -fresh YES           first forgets every document, font and setting, like a new installation
 enum ScreenshotScenario {
     static var current: String? { UserDefaults.standard.string(forKey: "screenshot") }
 
     static func clearIfAsked() {
         guard UserDefaults.standard.bool(forKey: "fresh") else { return }
-        for folder in [LibraryStore.standard.root, URL.documentsDirectory.appendingPathComponent("Inbox"), URL.cachesDirectory.appendingPathComponent("Covers")] {
+        for folder in [LibraryStore.standard.root, FontLibrary.standard.imported.folder, URL.documentsDirectory.appendingPathComponent("Inbox"), URL.cachesDirectory.appendingPathComponent("Covers")] {
             try? FileManager.default.removeItem(at: folder)
         }
         if let domain = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: domain) }
