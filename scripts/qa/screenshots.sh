@@ -269,6 +269,7 @@ for mode in light dark large; do
   xcrun simctl ui "$device" content_size large
 done
 marker 5 light-mark-reading mark-reading
+shot 6 light-mark-question-reading -document "Agreement" -page 1 -screenshot mark-reading
 marker 5 light-mark-night mark-all -night YES
 marker 9 light-mark-night-stored mark-stored -night YES
 marker 5 light-mark-night-tools mark -night YES

@@ -9,6 +9,7 @@ import SwiftUI
 /// mark-note       an open note                  mark-typing                           one that is being written
 /// mark-erased     what the eraser leaves        mark-marker                           the felt marker
 /// mark-reading    the tools of Read, with marks on the page
+/// mark-blend      highlighted words that are never stored, to see whether they stay readable
 @MainActor
 enum MarkScenario {
     static func show(_ name: String, in reader: ReaderSession) async {
@@ -54,6 +55,9 @@ enum MarkScenario {
             guard let found = await text("autumn meeting", in: reader) else { return }
             marking.mark(found, as: .highlight)
             if let mark = marking.marks(onPage: page).last { marking.select(Marking.Selected(page: page, id: mark.id)) }
+        case "mark-blend":
+            marking.isHandDown = true
+            if let found = await text("autumn meeting", in: reader) { marking.mark(found, as: .highlight) }
         case "mark-note", "mark-typing":
             marking.choose(.note)
             if name == "mark-typing" {
