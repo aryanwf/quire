@@ -4,11 +4,11 @@ A quiet, precise PDF editor for iPhone. Tap a sentence, type, and it looks as if
 
 Offline, no account, no tracking. Made for SideStore and LiveContainer. *Quire* is a working title.
 
-Status: the app keeps a library of PDFs, reads them and exports them. Editing isn't connected yet.
+Status: the app keeps a library of PDFs, reads them, changes single lines of text and exports them.
 
 ## Building
 
-The app is built by GitHub Actions as an unsigned IPA. On a Mac: `brew install xcodegen && xcodegen && open Quire.xcodeproj`. The name, bundle ID and update feed are set in `Config/App.xcconfig`.
+The app is built by GitHub Actions as an unsigned IPA. On a Mac: `brew install xcodegen cmake ninja && scripts/build-ios-deps.sh && xcodegen && open Quire.xcodeproj`. The name, bundle ID and update feed are set in `Config/App.xcconfig`.
 
 The updater, the library, document versions, page layout, text search and colour contrast are tested without a Mac:
 
@@ -16,4 +16,4 @@ The updater, the library, document versions, page layout, text search and colour
 
 Screenshots come from the `App` workflow: run it by hand, or label a pull request `screenshots`. They use made-up documents from `scripts/qa/sample_library.py`.
 
-How the app updates itself: [docs/UPDATING.md](docs/UPDATING.md). Instrument Serif and Instrument Sans are used under the SIL Open Font License.
+The engine, and how to build and test it: [docs/ENGINE.md](docs/ENGINE.md). How the app updates itself: [docs/UPDATING.md](docs/UPDATING.md). Instrument Serif and Instrument Sans are used under the SIL Open Font License.
