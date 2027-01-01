@@ -23,6 +23,7 @@ let package = Package(
                 "Core/Update/KeychainStore.swift", "Core/Update/LiveContainerRuntime.swift", "Core/Update/ReleaseNotes.swift",
                 "Core/Update/UpdateDiagnostics.swift", "Core/Update/UpdateManager.swift",
                 "DesignSystem/AppColor.swift", "DesignSystem/AppFont.swift", "DesignSystem/Components.swift",
+                "DesignSystem/FloatingSurface.swift",
                 "DesignSystem/Haptics.swift", "DesignSystem/Metrics.swift", "DesignSystem/Motion.swift"
             ],
             sources: [

@@ -10,13 +10,13 @@ enum DocumentError: Error, Equatable, LocalizedError {
         switch self {
         case .notAPDF: return "This file isn't a PDF."
         case .unreadable(let detail): return "This PDF couldn't be read. (\(detail))"
-        case .needsPassword: return "This PDF is locked with a password. Opening locked files isn't supported yet."
-        case .cannotStore(let detail): return "A working copy couldn't be made, so the file wasn't opened. (\(detail))"
+        case .needsPassword: return "This PDF is locked with a password."
+        case .cannotStore(let detail): return "The file couldn't be stored. (\(detail))"
         }
     }
 }
 
-struct WorkingCopy: Equatable, Identifiable {
+struct WorkingCopy: Equatable, Identifiable, Sendable {
     let id: UUID
     let folder: URL
     let fileName: String
@@ -27,26 +27,84 @@ struct WorkingCopy: Equatable, Identifiable {
     var working: URL { folder.appendingPathComponent("Working", isDirectory: true).appendingPathComponent(fileName) }
 }
 
-/// Copies every opened PDF into the app's own storage, twice: an original to keep and a working copy to change.
-/// The file the user picked is only ever read.
-struct WorkingCopyStore {
+/// Copies every opened file into the app's own storage, twice: an original to keep and a working copy to change.
+/// The file the user picked is only ever read. Nothing is refused here, because the file may be the only one there
+/// is: whether it can be shown is decided later, when it is safe.
+struct WorkingCopyStore: Sendable {
     let root: URL
     private var fileManager: FileManager { .default }
 
     func importDocument(at source: URL) throws -> WorkingCopy {
-        try requirePDF(source)
+        try requireFile(source)
+        return try store(original: source, working: source, fileName: Self.fileName(for: source))
+    }
+
+    func duplicate(_ copy: WorkingCopy) throws -> WorkingCopy {
+        try store(original: copy.original, working: copy.working, fileName: copy.fileName)
+    }
+
+    /// Finds a document's files. A missing working copy is made again from the original.
+    func workingCopy(id: UUID) -> WorkingCopy? {
+        let folder = folder(for: id)
+        if let name = storedFile(in: folder.appendingPathComponent("Working")) {
+            return WorkingCopy(id: id, folder: folder, fileName: name)
+        }
+        guard let name = storedFile(in: folder.appendingPathComponent("Original")) else { return nil }
+        let copy = WorkingCopy(id: id, folder: folder, fileName: name)
+        do {
+            try fileManager.createDirectory(at: copy.working.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try AtomicFile.copy(copy.original, to: copy.working)
+            return copy
+        } catch {
+            return nil
+        }
+    }
+
+    func storedIDs() -> [UUID] {
+        ((try? fileManager.contentsOfDirectory(atPath: root.path)) ?? []).compactMap(UUID.init(uuidString:))
+    }
+
+    /// Removes what an interrupted import or removal left behind.
+    func removeLeftovers() {
+        for name in (try? fileManager.contentsOfDirectory(atPath: root.path)) ?? []
+        where name.hasPrefix(".incoming-") || name.hasPrefix(".removed-") {
+            try? fileManager.removeItem(at: root.appendingPathComponent(name))
+        }
+    }
+
+    func remove(_ id: UUID) throws {
+        // Renamed first, so an interrupted removal can't leave half a document on the shelf.
+        let removed = root.appendingPathComponent(".removed-\(id.uuidString)", isDirectory: true)
+        try? fileManager.removeItem(at: removed)
+        try fileManager.moveItem(at: folder(for: id), to: removed)
+        try? fileManager.removeItem(at: removed)
+    }
+
+    func folder(for id: UUID) -> URL {
+        root.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    /// Readers accept junk before the header, as long as it starts within the first 1024 bytes.
+    static func looksLikePDF(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: 1024)) ?? Data()
+        return head.range(of: Data("%PDF-".utf8)) != nil
+    }
+
+    private func store(original: URL, working: URL, fileName: String) throws -> WorkingCopy {
         let id = UUID()
         let incoming = root.appendingPathComponent(".incoming-\(id.uuidString)", isDirectory: true)
-        let draft = WorkingCopy(id: id, folder: incoming, fileName: Self.fileName(for: source))
-        let stored = WorkingCopy(id: id, folder: folder(for: id), fileName: draft.fileName)
+        let draft = WorkingCopy(id: id, folder: incoming, fileName: fileName)
+        let stored = WorkingCopy(id: id, folder: folder(for: id), fileName: fileName)
         do {
             for file in [draft.original, draft.working] {
                 try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             }
-            try fileManager.copyItem(at: source, to: draft.original)
-            try fileManager.copyItem(at: draft.original, to: draft.working)
+            try AtomicFile.copy(original, to: draft.original)
+            // Copied from our own copy when it can be: the source may change in between.
+            try AtomicFile.copy(working == original ? draft.original : working, to: draft.working)
             try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o444)], ofItemAtPath: draft.original.path)
-            try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o644)], ofItemAtPath: draft.working.path)
             try fileManager.moveItem(at: incoming, to: stored.folder)
         } catch {
             try? fileManager.removeItem(at: incoming)
@@ -55,32 +113,18 @@ struct WorkingCopyStore {
         return stored
     }
 
-    func workingCopy(id: UUID) -> WorkingCopy? {
-        let folder = folder(for: id)
-        let names = (try? fileManager.contentsOfDirectory(atPath: folder.appendingPathComponent("Working").path)) ?? []
-        guard let name = names.first(where: { $0.lowercased().hasSuffix(".pdf") }) else { return nil }
-        return WorkingCopy(id: id, folder: folder, fileName: name)
+    private func storedFile(in folder: URL) -> String? {
+        ((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []).first { !$0.hasPrefix(".") }
     }
 
-    func remove(_ copy: WorkingCopy) {
-        try? fileManager.removeItem(at: copy.folder)
-    }
-
-    private func folder(for id: UUID) -> URL {
-        root.appendingPathComponent(id.uuidString, isDirectory: true)
-    }
-
-    private func requirePDF(_ url: URL) throws {
-        let head: Data
+    private func requireFile(_ url: URL) throws {
         do {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
-            head = try handle.read(upToCount: 1024) ?? Data()
+            _ = try handle.read(upToCount: 1)
         } catch {
             throw DocumentError.unreadable(error.localizedDescription)
         }
-        // Readers accept junk before the header, as long as it starts within the first 1024 bytes.
-        guard head.range(of: Data("%PDF-".utf8)) != nil else { throw DocumentError.notAPDF }
     }
 
     private static func fileName(for url: URL) -> String {

@@ -17,13 +17,21 @@ final class WorkingCopyTests: TemporaryFolderTestCase {
         XCTAssertEqual(mode, 0o444)
     }
 
-    func testRefusesOtherFiles() throws {
+    func testStoresAnythingReadableAndRefusesNothingElse() throws {
         try write("PK not a pdf", to: "fake.pdf")
-        XCTAssertThrowsError(try store.importDocument(at: folder.appendingPathComponent("fake.pdf"))) {
-            XCTAssertEqual($0 as? DocumentError, .notAPDF)
-        }
+        let copy = try store.importDocument(at: folder.appendingPathComponent("fake.pdf"))
+        XCTAssertEqual(try Data(contentsOf: copy.original), Data("PK not a pdf".utf8))
         XCTAssertThrowsError(try store.importDocument(at: folder.appendingPathComponent("missing.pdf")))
-        XCTAssertFalse(exists("store"))
+        XCTAssertEqual(store.storedIDs(), [copy.id])
+    }
+
+    func testMakesAMissingWorkingCopyAgain() throws {
+        try write("%PDF-1.7 contract", to: "Contract.pdf")
+        let copy = try store.importDocument(at: folder.appendingPathComponent("Contract.pdf"))
+        try FileManager.default.removeItem(at: copy.working.deletingLastPathComponent())
+        XCTAssertEqual(store.workingCopy(id: copy.id), copy)
+        try Data("%PDF-1.7 changed".utf8).write(to: copy.working)
+        XCTAssertEqual(try Data(contentsOf: copy.original), Data("%PDF-1.7 contract".utf8))
     }
 }
 
