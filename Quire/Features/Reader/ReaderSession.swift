@@ -18,12 +18,15 @@ final class ReaderSession: Identifiable {
     let document: any OpenDocument
     let copy: WorkingCopy
     let search: ReaderSearch
-    /// nil when the engine can't change this document.
-    let editing: LineEditing?
+    let editing: LineEditing
     let modes: [ReaderMode]
 
-    var mode = ReaderMode.read
-    private(set) var currentPage: Int
+    var mode = ReaderMode.read {
+        didSet { editing.isOn = mode == .edit }
+    }
+    private(set) var currentPage: Int {
+        didSet { editing.page = currentPage }
+    }
     private(set) var bookmarks: [Int]
     private(set) var outline: [OutlineItem] = []
     private(set) var navigator: (any DocumentNavigator)?
@@ -31,11 +34,16 @@ final class ReaderSession: Identifiable {
     private(set) var isScrolling = false
     var pendingLink: URL?
     var isNight: Bool {
-        didSet { UserDefaults.standard.set(isNight, forKey: Self.nightKey) }
+        didSet {
+            UserDefaults.standard.set(isNight, forKey: Self.nightKey)
+            editing.isNight = isNight
+        }
     }
 
     @ObservationIgnored private(set) var position: ReadingPosition
-    @ObservationIgnored weak var canvas: PageCanvasView?
+    @ObservationIgnored weak var canvas: PageCanvasView? {
+        didSet { editing.canvas = canvas }
+    }
     @ObservationIgnored var onChange: ((ReaderSession) -> Void)?
     @ObservationIgnored var onClose: (() -> Void)?
     /// The first page is drawn and the document was read for search.
@@ -61,9 +69,11 @@ final class ReaderSession: Identifiable {
         bookmarks = record.bookmarks.filter { (0...last).contains($0) }
         isNight = UserDefaults.standard.bool(forKey: Self.nightKey)
         search = ReaderSearch(pageCount: document.pageSizes.count)
-        editing = document.lineEditor.map { LineEditing(editor: $0, copy: copy, gate: gate, onStored: onEdit) }
-        modes = editing == nil ? [.read, .pages] : [.read, .edit, .pages]
-        editing?.onChange = { [weak self] in await self?.documentChanged() }
+        editing = LineEditing(document: document, copy: copy, gate: gate, onStored: onEdit)
+        modes = [.read, .edit, .pages]
+        editing.page = currentPage
+        editing.isNight = isNight
+        editing.onChange = { [weak self] in self?.documentChanged() }
     }
 
     /// Search, outline and links come after the first page, so they never delay it.
@@ -72,6 +82,7 @@ final class ReaderSession: Identifiable {
         await loadNavigator()
         isPrepared = true
         reportReady()
+        if await editing.resume() { mode = .edit }
     }
 
     private func loadNavigator() async {
@@ -87,11 +98,11 @@ final class ReaderSession: Identifiable {
         if read == reads { outline = items }
     }
 
-    private func documentChanged() async {
+    private func documentChanged() {
         canvas?.reload()
         // Hits from before the edit could point to the wrong place.
         search.close()
-        await loadNavigator()
+        Task { await loadNavigator() }
     }
 
     func firstPageDrawn() {
@@ -148,15 +159,16 @@ final class ReaderSession: Identifiable {
     }
 
     func close() {
+        editing.close()
         onClose?()
     }
 
     // MARK: From the canvas
 
     func tapped(page: Int, at point: CGPoint) {
-        if mode == .edit, let editing {
-            let size = document.pageSizes[page]
-            return editing.tapped(page: page, at: CGPoint(x: point.x * size.width, y: point.y * size.height))
+        if mode == .edit, let canvas {
+            let size = document.pageSizes[page], point = CGPoint(x: point.x * size.width, y: point.y * size.height)
+            return editing.tapped(page: page, at: point, place: canvas.place(point, onPage: page), reach: 14 / max(canvas.pointSize(onPage: page), 0.0001))
         }
         guard let navigator else { return toggleControls() }
         Task {
@@ -174,7 +186,10 @@ final class ReaderSession: Identifiable {
         Task { currentPage = page }
     }
 
+    func held(_ isHeld: Bool) { editing.compare(isHeld) }
+
     func scrolled() {
+        editing.dismissCallout()
         if !isScrolling { withAppAnimation { isScrolling = true } }
         hidePageTab?.cancel()
     }

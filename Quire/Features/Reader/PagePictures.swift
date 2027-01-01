@@ -75,7 +75,7 @@ final class PagePictures: @unchecked Sendable {
         "\(index)/\(pixelWidth)/\(isNight)" as NSString
     }
 
-    private static func night(_ image: CGImage) async -> CGImage {
+    static func night(_ image: CGImage) async -> CGImage {
         await Task.detached(priority: .userInitiated) { applyNight(to: image) ?? image }.value
     }
 

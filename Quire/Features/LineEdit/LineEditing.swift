@@ -1,64 +1,283 @@
 import SwiftUI
 
-/// Edit mode for one open document: the line being changed, and what there is to say about the last tap.
+/// Edit mode for one open document: the line being changed, what there is to say about the last tap, and the way back.
 @MainActor
 @Observable
 final class LineEditing {
     static let hint = "Tap a line to change it"
 
-    let editor: any LineEditor
-    var line: EditableLine?
-    private(set) var note = LineEditing.hint {
-        didSet { if note != Self.hint { UIAccessibility.post(notification: .announcement, argument: note) } }
+    /// Why a tap didn't open a line, said where the finger is.
+    struct Callout: Equatable {
+        let text: String
+        let page: Int
+        /// Of the line, in the page's points. Empty when it is about the page.
+        var corners: [CGPoint] = []
+        /// On the screen.
+        let point: CGPoint
     }
-    private(set) var canUndo = false
+
+    /// nil when nothing in this document can be changed. `problem` then says why.
+    let editor: (any LineEditor)?
+    let problem: String?
+    let copy: WorkingCopy
+    private(set) var session: LineSession?
+    private(set) var callout: Callout?
+    private(set) var note = LineEditing.hint {
+        didSet { if note != Self.hint { announce(note) } }
+    }
+    private(set) var steps = HistorySteps()
     private(set) var isStoring = false
+    private(set) var isComparing = false
+    /// The author forbids changes. The owner password lifts that.
+    private(set) var isRestricted = false
+    /// The colours of the text on the page of the line, most used first.
+    private(set) var pageColors: [UInt32] = []
+    /// What came of importing a font while a line is open.
+    private(set) var fontNote: String?
+    /// Set to have the keyboard come back, for example after a sheet.
+    var wantsKeyboard = false
+
+    // Told by the reader.
+    var isOn = false { didSet { if isOn != oldValue { modeChanged() } } }
+    var isNight = false
+    var page = 0
+
+    @ObservationIgnored weak var canvas: PageCanvasView?
     /// The page and everything else that reads the file have to be loaded again.
-    @ObservationIgnored var onChange: (() async -> Void)?
-    @ObservationIgnored private let saver: EditSaver
+    @ObservationIgnored var onChange: (() -> Void)?
+    /// Changes the stored file while it is closed, and opens it again. For states that the open document can't show.
+    @ObservationIgnored var reopen: ((@escaping @Sendable () throws -> Void) async throws -> Void)?
+    @ObservationIgnored private let pageSizes: [CGSize]
     @ObservationIgnored private let gate: WriteGate
     /// Called once the change is on the disk, also if the reader was closed in the meantime.
     @ObservationIgnored private let onStored: () -> Void
     @ObservationIgnored private var finding: Task<Void, Never>?
+    @ObservationIgnored private var comparing: Task<Void, Never>?
+    @ObservationIgnored private var before: (url: URL, pictures: PagePictures)?
+    @ObservationIgnored private var hasLooked = false
+    @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
-    init(editor: any LineEditor, copy: WorkingCopy, gate: WriteGate, onStored: @escaping () -> Void) {
-        self.editor = editor
+    init(document: any OpenDocument, copy: WorkingCopy, gate: WriteGate, onStored: @escaping () -> Void) {
+        editor = document.lineEditor
+        problem = document.lineEditor == nil ? document.readOnlyReason ?? "This document can only be read." : nil
+        pageSizes = document.pageSizes
+        self.copy = copy
         self.gate = gate
         self.onStored = onStored
-        saver = EditSaver(editor: editor, copy: copy)
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didReceiveMemoryWarningNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.interrupted(isMemoryLow: name == UIApplication.didReceiveMemoryWarningNotification) }
+            })
+        }
     }
 
-    func tapped(page: Int, at point: CGPoint) {
-        guard !isStoring else { return }
+    private var saver: EditSaver? { editor.map { EditSaver(editor: $0, copy: copy) } }
+    private var versions: VersionStore { VersionStore(copy: copy) }
+    private var drafts: LineDraftStore { LineDraftStore(copy: copy) }
+
+    /// A line is open and can be typed in.
+    var isTyping: Bool { session.map { $0.phase != .closed } ?? false }
+    var canCompare: Bool { steps.canUndo }
+    /// The page whose lines VoiceOver finds.
+    var spokenPage: Int? { isOn && session == nil && editor != nil && !isStoring ? page : nil }
+
+    private func modeChanged() {
+        callout = nil
+        guard isOn else { return before = nil }
+        steps = versions.steps()
+        guard let editor else { return note = problem ?? "" }
+        note = Self.hint
+        Task {
+            guard let state = try? await editor.state() else { return }
+            isRestricted = !state.isEditingAllowed
+            if isRestricted { note = EngineError.notAllowed.localizedDescription }
+            // Read ahead, so that the first tap is answered at once.
+            _ = try? await editor.page(page)
+        }
+    }
+
+    /// Opens the line that was being typed when the app was closed, if it is still there. Returns whether there is one.
+    func resume() async -> Bool {
+        guard !hasLooked, session == nil, let editor, let draft = drafts.load() else { return false }
+        hasLooked = true
+        guard pageSizes.indices.contains(draft.page), let lines = try? await editor.page(draft.page).lines, let line = draft.find(in: lines), !isTyping else {
+            drafts.clear()
+            return false
+        }
+        let match = draft.match.flatMap { id in FontLibrary.standard.faces().first { $0.id == id } }
+        open(line, among: lines, resuming: draft, match: match)
+        announce("Your unfinished line is open again")
+        return true
+    }
+
+    // MARK: Choosing a line
+
+    /// `point` is in the page's points, `place` where that is on the screen, `reach` how far a finger may miss.
+    func tapped(page: Int, at point: CGPoint, place: CGPoint, reach: CGFloat) {
+        guard !isStoring, !isTyping else { return }
+        callout = nil
         finding?.cancel()
         finding = Task {
+            guard let editor else { return show(Callout(text: problem ?? "", page: page, point: place)) }
             do {
-                let found = try await editor.line(at: point, onPage: page)
-                let kind = found == nil ? try await editor.page(page).kind : .text
+                let found = try await editor.page(page)
                 try Task.checkCancellation()
-                line = found
-                switch kind {
-                case .scan: note = "This page is a picture. Its text can't be changed yet."
-                case .artwork: note = "The words on this page are drawn, so they can't be changed."
-                case .text, .empty: note = found == nil ? "There is no text there" : Self.hint
+                if let line = LineFinder.line(at: point, in: found.lines, reach: reach) {
+                    if let refusal = line.refusal {
+                        show(Callout(text: refusal.explanation, page: page, corners: line.corners, point: place))
+                    } else {
+                        open(line, among: found.lines)
+                    }
+                } else {
+                    show(Callout(text: EditRefusal.sentence(for: found.kind), page: page, point: place))
                 }
             } catch is CancellationError {
             } catch {
-                note = error.localizedDescription
+                show(Callout(text: error.localizedDescription, page: page, point: place))
             }
         }
     }
 
-    func apply(_ plan: EditPlan, accepting consent: EditConsent) async throws {
-        try await change { [saver] in try await saver.apply(plan, accepting: consent).state }
+    /// From VoiceOver, where lines are found by listening.
+    func choose(_ line: EditableLine) {
+        guard !isStoring, !isTyping else { return }
+        if let refusal = line.refusal { return announce(refusal.explanation) }
+        Task { open(line, among: await lines(onPage: line.page)) }
     }
 
+    func lines(onPage page: Int) async -> [EditableLine] {
+        (try? await editor?.page(page).lines) ?? []
+    }
+
+    private func show(_ callout: Callout) {
+        withAppAnimation { self.callout = callout }
+        announce(callout.text)
+    }
+
+    func dismissCallout() {
+        if callout != nil { withAppAnimation { callout = nil } }
+    }
+
+    private func open(_ line: EditableLine, among lines: [EditableLine], resuming draft: LineDraft? = nil, match: FontFace? = nil) {
+        guard let editor, pageSizes.indices.contains(line.page) else { return }
+        callout = nil
+        fontNote = nil
+        note = Self.hint
+        var uses: [UInt32: Int] = [:]
+        for other in lines where other.isEditable { uses[other.color >> 8, default: 0] += other.text.count }
+        pageColors = uses.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.map(\.key)
+        let next = LineSession(line: line, pageSize: pageSizes[line.page], editor: editor, drafts: drafts, resuming: draft, match: match)
+        next.develop = { [weak self] image in self?.isNight == true ? await PagePictures.night(image) : image }
+        next.store = { [weak self] plan, consent in
+            guard let self, let saver = self.saver else { throw EngineError.outOfDate }
+            try await self.change { try await saver.apply(plan, accepting: consent).state }
+        }
+        withAppAnimation { session = next }
+    }
+
+    /// For letters that the document's font lacks. The line follows at once.
+    func importFont(copyAt url: URL) {
+        fontNote = nil
+        Task {
+            switch await FontImporter.shared.import(copyAt: url) {
+            case .added(let faces, let note):
+                session?.fontsChanged()
+                await session?.settle()
+                guard let session else { return }
+                let name = faces.first.map { faces.count == 1 ? $0.fullName : "\($0.familyName), \(faces.count) fonts" } ?? ""
+                let helped = session.plan?.step == .completed
+                fontNote = [helped ? nil : "\(name) was added. It isn't this document's own font, so choose it as a match.", note].compactMap { $0 }.joined(separator: " ")
+                if fontNote?.isEmpty == true { fontNote = nil }
+            case .failed(let reason):
+                fontNote = reason
+            }
+            if let fontNote { announce(fontNote) }
+        }
+    }
+
+    // MARK: Ending a line
+
+    func finish(accepting isAccepted: Bool = false) {
+        guard let session, session.phase != .saving else { return }
+        Task {
+            await session.finish(accepting: isAccepted)
+            guard session.phase == .closed else {
+                // The bar says what is missing.
+                Haptics.warning()
+                let asked = session.notes.filter(\.needsConsent).map(\.text).joined(separator: " ")
+                return announce(session.phase == .asking ? "\(asked) Apply anyway?" : session.refusal ?? session.label.text)
+            }
+            await leave(session)
+        }
+    }
+
+    func cancel() {
+        guard let session, session.phase != .saving else { return }
+        session.cancel()
+        withAppAnimation { self.session = nil }
+        wantsKeyboard = false
+    }
+
+    /// A tap next to the line means that it is done, as everywhere else.
+    func tappedBeside(_ point: CGPoint, on canvas: PageCanvasView?) { finish() }
+
+    private func leave(_ session: LineSession) async {
+        // The picture of the line gives way to the page once that shows the same.
+        await canvas?.redrawn(page: session.line.page)
+        guard self.session === session else { return }
+        withAppAnimation { self.session = nil }
+        wantsKeyboard = false
+    }
+
+    /// The reader closes. What was typed is kept for the next time.
+    func close() {
+        session?.keepDraft()
+        finding?.cancel()
+        comparing?.cancel()
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
+    }
+
+    private func interrupted(isMemoryLow: Bool) {
+        session?.keepDraft()
+        if isMemoryLow, !isComparing { before = nil }
+    }
+
+    // MARK: Undo, redo and earlier versions
+
     func undo() {
-        guard !isStoring else { return }
+        let versions = versions
+        step("Undone", { try await $0.undo() }, closed: { _ = try versions.undo() })
+    }
+
+    func redo() {
+        let versions = versions
+        step("Redone", { try await $0.redo() }, closed: { _ = try versions.redo() })
+    }
+
+    /// nil is the original.
+    func restore(_ version: DocumentVersion?) {
+        let versions = versions
+        if let version {
+            step("The earlier version is back", { try await $0.restore(version) }, closed: { try versions.restore(version) })
+        } else {
+            step("The original is back", { try await $0.restoreOriginal() }, closed: { try versions.restoreOriginal() })
+        }
+    }
+
+    private func step(
+        _ done: String, _ work: @escaping @Sendable (EditSaver) async throws -> EditingState, closed: @escaping @Sendable () throws -> Void
+    ) {
+        guard !isStoring, !isTyping else { return }
+        callout = nil
         Task {
             do {
-                try await change { [saver] in try await saver.undo() }
-                note = "Undone"
+                guard let saver else { throw EngineError.needsReopening }
+                try await change { try await work(saver) }
+                note = done
+                Haptics.impact()
+            } catch EngineError.needsReopening {
+                do { try await reopen?(closed) } catch { note = error.localizedDescription }
             } catch {
                 note = error.localizedDescription
             }
@@ -67,57 +286,58 @@ final class LineEditing {
 
     private func change(_ work: @escaping @MainActor () async throws -> EditingState) async throws {
         isStoring = true
-        defer { isStoring = false }
-        canUndo = try await gate.run(saver.copy.id) { [onStored] in
+        // A call or a switch to another app doesn't stop a change halfway.
+        let time = UIApplication.shared.beginBackgroundTask(withName: "Store the change")
+        defer {
+            isStoring = false
+            UIApplication.shared.endBackgroundTask(time)
+        }
+        _ = try await gate.run(copy.id) { [onStored] in
             let state = try await work()
             onStored()
             return state
-        }.canUndo
+        }
+        steps = versions.steps()
+        before = nil
         note = Self.hint
-        await onChange?()
+        onChange?()
     }
 
-    func lines(onPage page: Int) async -> [EditableLine] {
-        (try? await editor.page(page).lines) ?? []
+    // MARK: Comparing
+
+    /// Shows the pages as they were before the edits, for as long as the finger rests.
+    func compare(_ isHeld: Bool) {
+        guard isHeld else {
+            comparing?.cancel()
+            if isComparing {
+                canvas?.compare(with: nil)
+                withAppAnimation { isComparing = false }
+            }
+            return
+        }
+        guard isOn, !isTyping, !isStoring, canCompare else { return }
+        callout = nil
+        comparing = Task {
+            guard let pictures = await picturesBefore(), !Task.isCancelled else { return }
+            Haptics.impact()
+            canvas?.compare(with: pictures)
+            withAppAnimation { isComparing = true }
+            announce("Before your edits")
+        }
     }
-}
 
-/// Takes the place of the reading tools in the dock.
-struct LineEditingBar: View {
-    let editing: LineEditing
-    let page: Int
-    @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
-    @State private var lines: [EditableLine] = []
+    private func picturesBefore() async -> PagePictures? {
+        let versions = versions
+        guard let url = await Task.detached(operation: { versions.stateBeforeLineEdits() }).value else { return nil }
+        if let before, before.url == url { return before.pictures }
+        // From the disk and only to look at, so it takes little memory.
+        guard let document = try? await QuireEngine().openToRead(url), document.pageSizes == pageSizes else { return nil }
+        let pictures = PagePictures(document: document)
+        before = (url, pictures)
+        return pictures
+    }
 
-    var body: some View {
-        HStack(spacing: Spacing.sm) {
-            Text(editing.isStoring ? "Saving…" : editing.note)
-                .font(AppFont.ui(15, relativeTo: .subheadline))
-                .foregroundStyle(AppColor.inkSoft)
-                .lineLimit(3)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.updatesFrequently)
-            if isVoiceOverOn, !lines.isEmpty {
-                // A line can't be found by touch without seeing the page.
-                Menu("Lines") {
-                    ForEach(lines) { line in Button(line.text) { editing.line = line } }
-                }
-                .font(AppFont.ui(15, weight: .medium, relativeTo: .subheadline))
-                .frame(minHeight: minimumTarget)
-            }
-            if editing.canUndo {
-                Button("Undo") { editing.undo() }
-                    .buttonStyle(.word(size: 15))
-                    .disabled(editing.isStoring)
-            }
-        }
-        .padding(.horizontal, Spacing.md)
-        .frame(minHeight: minimumTarget)
-        .task(id: [page, editing.isStoring ? 1 : 0, isVoiceOverOn ? 1 : 0]) {
-            guard isVoiceOverOn, !editing.isStoring else { return }
-            let found = await editing.lines(onPage: page)
-            if !Task.isCancelled { lines = found }
-        }
+    private func announce(_ text: String) {
+        if !text.isEmpty { UIAccessibility.post(notification: .announcement, argument: text) }
     }
 }

@@ -149,6 +149,14 @@ final class LibraryModel {
                 Task { await self.covers.trust(session.id) }
             }
             session.onClose = { [weak self] in self?.closeReader() }
+            session.editing.reopen = { [weak self] change in
+                guard let self else { return }
+                try await self.gate.run(id) { try await Task.detached(priority: .userInitiated) { try change() }.value }
+                self.update(id) { $0.editedAt = Date() }
+                guard self.reader?.id == id else { return }
+                await self.open(id)
+                self.reader?.mode = .edit
+            }
             UserDefaults.standard.set(id.uuidString, forKey: Self.lastDocumentKey)
             withAppAnimation { reader = session }
         } catch {

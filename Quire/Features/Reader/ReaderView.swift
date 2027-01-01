@@ -10,15 +10,21 @@ struct ReaderView: View {
     let library: LibraryModel
     @State private var isContentsPresented = false
     @State private var isExportPresented = false
+    @State private var isHistoryPresented = false
+    @State private var isUnlockPresented = false
+    @State private var isFontPickerPresented = false
+    /// Where the bar above the keyboard begins, from the top of the screen.
+    @State private var lineBarTop: CGFloat?
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var title: String { library.record(session.id)?.title ?? "" }
+    private var editing: LineEditing { session.editing }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 PageCanvas(
-                    session: session, insets: proxy.safeAreaInsets, isNight: session.isNight,
+                    session: session, insets: insets(proxy), coveredFrom: editing.isTyping ? lineBarTop : nil, isNight: session.isNight,
                     bookmarks: session.bookmarks, highlights: session.search.highlights
                 )
                     .ignoresSafeArea()
@@ -32,6 +38,11 @@ struct ReaderView: View {
                         .opacity(isPageTabVisible ? 1 : 0)
                         .allowsHitTesting(isPageTabVisible)
                         .accessibilityHidden(!isPageTabVisible)
+                }
+                if let callout = editing.callout {
+                    CalloutView(callout: callout, insets: insets(proxy), isRestricted: editing.isRestricted, unlock: showUnlock) { editing.dismissCallout() }
+                        .ignoresSafeArea()
+                        .transition(.opacity)
                 }
                 controls
                 if session.search.phase == .list {
@@ -47,8 +58,23 @@ struct ReaderView: View {
         .task { await session.prepare() }
         .sheet(isPresented: $isContentsPresented) { ContentsView(session: session) }
         .sheet(isPresented: $isExportPresented) { ExportView(library: library, id: session.id) }
-        .sheet(item: Binding(get: { session.editing?.line }, set: { session.editing?.line = $0 })) { line in
-            if let editing = session.editing { LineEditView(editing: editing, line: line) }
+        .sheet(isPresented: $isHistoryPresented) {
+            VersionHistoryView(copy: session.copy, currentPage: session.currentPage, isBusy: editing.isStoring) { version in
+                isHistoryPresented = false
+                editing.restore(version)
+            }
+        }
+        .sheet(isPresented: $isUnlockPresented) {
+            // The document is opened again. Whoever unlocks it wants to go on editing.
+            OwnerPasswordView(library: library, id: session.id) { [library] in library.reader?.mode = .edit }
+        }
+        .sheet(isPresented: $isFontPickerPresented, onDismiss: { editing.wantsKeyboard = true }) {
+            FilePicker(types: FilePicker.fonts) { url in
+                editing.importFont(copyAt: url)
+            } onFinish: {
+                isFontPickerPresented = false
+            }
+            .ignoresSafeArea()
         }
         .alert("Open this link?", isPresented: Binding(get: { session.pendingLink != nil }, set: { if !$0 { session.pendingLink = nil } }), presenting: session.pendingLink) { url in
             Button("Open") { UIApplication.shared.open(url) }
@@ -60,20 +86,50 @@ struct ReaderView: View {
         .onAppear {
             isContentsPresented = ScreenshotScenario.current == "contents"
             isExportPresented = ScreenshotScenario.current == "export"
+            isHistoryPresented = ScreenshotScenario.current == "history"
         }
         #endif
     }
 
     private var areControlsVisible: Bool { session.areControlsVisible || session.mode != .read }
+
+    private func showUnlock() {
+        editing.dismissCallout()
+        isUnlockPresented = true
+    }
+
+    private func insets(_ proxy: GeometryProxy) -> EdgeInsets {
+        var insets = proxy.safeAreaInsets
+        if !editing.isTyping {
+            insets.top += ReaderMetrics.topBar
+            insets.bottom += ReaderMetrics.dock
+        }
+        return insets
+    }
     private var isPageTabVisible: Bool { session.pageCount > 1 && (session.areControlsVisible || session.isScrolling) && session.search.phase == .closed }
 
     private var controls: some View {
         VStack(spacing: 0) {
-            if areControlsVisible {
+            if editing.isTyping {
+                EmptyView()
+            } else if editing.isComparing {
+                Text("Before your edits")
+                    .font(AppFont.ui(15, weight: .medium, relativeTo: .subheadline))
+                    .foregroundStyle(AppColor.ink)
+                    .padding(.horizontal, Spacing.md)
+                    .frame(minHeight: 36)
+                    .floatingSurface(in: Capsule(style: .continuous), isSolid: true)
+                    .padding(.top, Spacing.xs)
+                    .transition(.opacity)
+            } else if areControlsVisible {
                 topBar.appTransition(.move(edge: .top).combined(with: .opacity))
             }
             Spacer(minLength: 0)
-            if session.search.phase == .page {
+            if let line = editing.session, editing.isTyping {
+                LineBar(editing: editing, session: line) { isFontPickerPresented = true }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { lineBarTop = $0 }
+                    .appTransition(.opacity)
+            } else if session.search.phase == .page {
                 SearchHitBar(session: session)
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))
             } else if areControlsVisible {
@@ -111,8 +167,8 @@ struct ReaderView: View {
             if session.mode == .read {
                 ReaderTools(session: session, isContentsPresented: $isContentsPresented)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
-            } else if session.mode == .edit, let editing = session.editing {
-                LineEditingBar(editing: editing, page: session.currentPage)
+            } else if session.mode == .edit {
+                EditDock(editing: editing, showHistory: { isHistoryPresented = true }, unlock: showUnlock)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             }
             HStack(spacing: 0) {

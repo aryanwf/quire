@@ -6,6 +6,10 @@ final class PageTile: UIView {
     let page: Int
     /// Drawn, or known not to be drawable.
     var onPicture: (() -> Void)?
+    /// Shows what the document says now, at the sharpness asked for.
+    var isCurrent: Bool { !isDrawing && !isSharpening }
+    private var isDrawing = false
+    private var isSharpening = false
     private let detail = CALayer()
     private let marks = CALayer()
     private let ribbon = CAShapeLayer()
@@ -56,8 +60,10 @@ final class PageTile: UIView {
         ink = isNight ? AppColor.ribbonAtNight : AppColor.ribbon
         if let image = pictures.recentPage(page, pixelWidth: pixelWidth, isNight: isNight) {
             show(image)
+            isDrawing = false
             return
         }
+        isDrawing = true
         // The old picture stays until the new one is ready, so nothing flashes.
         removeDetail()
         drawing = Task { [weak self, page] in
@@ -68,13 +74,16 @@ final class PageTile: UIView {
             } catch {
                 if !Task.isCancelled, !(error is CancellationError) { self?.showFailure(isNight: isNight) }
             }
+            if !Task.isCancelled { self?.isDrawing = false }
         }
     }
 
     func sharpen(with pictures: PagePictures, region: CGRect, scale: CGFloat, maxPixels: CGFloat, isNight: Bool) {
         sharpening?.cancel()
         let width = bounds.width
+        isSharpening = true
         sharpening = Task { [weak self, page] in
+            defer { if !Task.isCancelled { self?.isSharpening = false } }
             guard let (image, area) = try? await pictures.detail(page, region: region, pageWidth: width, scale: scale, maxPixels: maxPixels, isNight: isNight),
                   !Task.isCancelled, let self else { return }
             self.detail.frame = CGRect(
@@ -87,6 +96,7 @@ final class PageTile: UIView {
 
     func removeDetail() {
         sharpening?.cancel()
+        isSharpening = false
         detail.contents = nil
     }
 

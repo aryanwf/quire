@@ -3,7 +3,10 @@ import UIKit
 
 struct PageCanvas: UIViewRepresentable {
     let session: ReaderSession
+    /// What covers the pages at the edges: the status bar, the controls, the keyboard.
     let insets: EdgeInsets
+    /// What is below this height is covered, whatever the insets say.
+    let coveredFrom: CGFloat?
     let isNight: Bool
     let bookmarks: [Int]
     let highlights: PageHighlights?
@@ -17,19 +20,31 @@ struct PageCanvas: UIViewRepresentable {
         canvas.onScroll = { [weak session] in session?.scrolled() }
         canvas.onSettle = { [weak session] position in session?.settled(at: position) }
         canvas.onSwipeBack = { [weak session] in session?.close() }
+        canvas.onHold = { [weak session] isHeld in session?.held(isHeld) }
+        canvas.overlay = LineOverlay(editing: session.editing, canvas: canvas)
         session.canvas = canvas
         return canvas
     }
 
     func updateUIView(_ canvas: PageCanvasView, context: Context) {
+        let bottom = coveredFrom.map { max(canvas.bounds.height - $0, 0) } ?? insets.bottom
         canvas.pageInsets = UIEdgeInsets(
-            top: insets.top + ReaderMetrics.topBar + Spacing.xs, left: insets.leading,
-            bottom: insets.bottom + ReaderMetrics.dock + Spacing.md, right: insets.trailing
+            top: insets.top + Spacing.xs, left: insets.leading, bottom: bottom + Spacing.md, right: insets.trailing
         )
         canvas.isNight = isNight
         canvas.bookmarks = Set(bookmarks)
         canvas.highlights = highlights
     }
+}
+
+/// Something that lies on the pages and has to follow them.
+@MainActor
+protocol PageOverlay: UIView {
+    func pagesMoved()
+    /// The pages rest, at this size.
+    func pagesSettled()
+    /// Another part of the screen is free, because the keyboard or a bar came or went.
+    func roomChanged()
 }
 
 /// The pages, in one continuous column. Only the pages near the screen exist; the others are just numbers in `PageLayout`.
@@ -43,6 +58,23 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     var onScroll: (() -> Void)?
     var onSettle: ((ReadingPosition) -> Void)?
     var onSwipeBack: (() -> Void)?
+    /// A finger rests on the page (true) or has left it again.
+    var onHold: ((Bool) -> Void)?
+    var overlay: (any PageOverlay)? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let overlay { addSubview(overlay) }
+        }
+    }
+    /// While a line is typed, touches belong to it: they place the caret instead of zooming.
+    var isTyping = false {
+        didSet {
+            readingGestures.forEach { $0.isEnabled = !isTyping }
+            requestedPage = isTyping ? currentPage : nil
+        }
+    }
+    /// Someone moved the pages by hand since this was last set to false.
+    var wasMoved = false
 
     var pageInsets = UIEdgeInsets.zero {
         didSet {
@@ -51,6 +83,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
                 // The keyboard or the status bar came or went. Zoom and place stay.
                 centre()
                 updateTiles()
+                overlay?.roomChanged()
             } else {
                 setNeedsLayout()
             }
@@ -67,7 +100,9 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     }
 
     private let document: any OpenDocument
-    private let pictures: PagePictures
+    private let ownPictures: PagePictures
+    private var pictures: PagePictures
+    private var readingGestures: [UIGestureRecognizer] = []
     private let scroll = UIScrollView()
     private let content = UIView()
     private var tiles: [Int: PageTile] = [:]
@@ -87,7 +122,8 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         self.document = document
         self.position = position
         self.isNight = isNight
-        pictures = PagePictures(document: document)
+        ownPictures = PagePictures(document: document)
+        pictures = ownPictures
         layout = PageLayout(pageSizes: [], width: 0, gap: Self.gap)
         super.init(frame: .zero)
 
@@ -109,7 +145,10 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         let back = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swipedBack))
         back.edges = .left
         scroll.panGestureRecognizer.require(toFail: back)
-        [doubleTap, tap, back].forEach(addGestureRecognizer)
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(held))
+        hold.minimumPressDuration = 0.35
+        readingGestures = [doubleTap, tap, back, hold]
+        readingGestures.forEach(addGestureRecognizer)
 
         NotificationCenter.default.addObserver(self, selector: #selector(voiceOverChanged), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(memoryIsLow), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
@@ -161,6 +200,105 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         if !animated { settle() }
     }
 
+    /// Where a point of a page, in the page's own points from its top left, is on the screen.
+    func place(_ point: CGPoint, onPage page: Int) -> CGPoint {
+        guard laidOut != nil, document.pageSizes.indices.contains(page) else { return .zero }
+        let scale = pointSize(onPage: page), frame = layout.frame(of: page)
+        return CGPoint(
+            x: frame.minX * scroll.zoomScale + point.x * scale - scroll.contentOffset.x,
+            y: frame.minY * scroll.zoomScale + point.y * scale - scroll.contentOffset.y
+        )
+    }
+
+    func pagePoint(_ place: CGPoint, onPage page: Int) -> CGPoint {
+        let origin = self.place(.zero, onPage: page), scale = max(pointSize(onPage: page), 0.0001)
+        return CGPoint(x: (place.x - origin.x) / scale, y: (place.y - origin.y) / scale)
+    }
+
+    /// How large a point of the page is on the screen.
+    func pointSize(onPage page: Int) -> CGFloat {
+        guard document.pageSizes.indices.contains(page) else { return 1 }
+        return layout.width / max(document.pageSizes[page].width, 0.01) * scroll.zoomScale
+    }
+
+    /// In pixels, at the present zoom.
+    var pageWidth: CGFloat { layout.width * scroll.zoomScale * displayScale }
+
+    /// What isn't covered by bars or the keyboard.
+    var freeArea: CGRect { bounds.inset(by: pageInsets) }
+
+    struct Camera: Equatable {
+        var zoom: CGFloat
+        /// The place on the pages, without zoom, that is at the top left of the screen.
+        var corner: CGPoint
+    }
+
+    var camera: Camera {
+        Camera(zoom: scroll.zoomScale, corner: CGPoint(x: scroll.contentOffset.x / scroll.zoomScale, y: scroll.contentOffset.y / scroll.zoomScale))
+    }
+
+    func move(to camera: Camera, animated: Bool, completion: @escaping () -> Void = {}) {
+        guard laidOut != nil else { return completion() }
+        let work = { [self] in
+            if abs(scroll.zoomScale - camera.zoom) > 0.001 { scroll.setZoomScale(camera.zoom, animated: false) }
+            setOffset(CGPoint(x: camera.corner.x * scroll.zoomScale, y: camera.corner.y * scroll.zoomScale))
+        }
+        guard animated, !UIAccessibility.isReduceMotionEnabled else {
+            work()
+            settle()
+            return completion()
+        }
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction], animations: work) { [weak self] _ in
+            self?.settle()
+            completion()
+        }
+    }
+
+    /// Goes close enough to a line to read it while typing, and brings it into the free part of the screen. `corners`
+    /// and `focus` are in the page's points. What is in sight already stays where it is.
+    func show(line corners: [CGPoint], fontSize: CGFloat, focus: CGPoint, onPage page: Int, mayZoom: Bool, completion: @escaping () -> Void) {
+        guard laidOut != nil, corners.count == 4, document.pageSizes.indices.contains(page) else { return completion() }
+        let free = freeArea.insetBy(dx: Spacing.lg, dy: Spacing.md)
+        guard free.width > 1, free.height > 1 else { return completion() }
+        let scale = layout.width / max(document.pageSizes[page].width, 0.01), frame = layout.frame(of: page)
+        let length = CGPoint(x: abs(corners[1].x - corners[0].x), y: abs(corners[1].y - corners[0].y))
+        var target = camera
+        if mayZoom {
+            target.zoom = LineCamera.zoom(
+                fontSize: fontSize * scale, length: hypot(length.x, length.y) * scale, room: length.x >= length.y ? free.width : free.height,
+                current: max(scroll.zoomScale, 1), most: Self.maxZoom
+            )
+        }
+        func onScreen(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: (frame.minX + point.x * scale - target.corner.x) * target.zoom, y: (frame.minY + point.y * scale - target.corner.y) * target.zoom)
+        }
+        if target.zoom != camera.zoom {
+            // Around the finger, and then to the middle of the free part.
+            let middle = CGPoint(x: frame.minX + focus.x * scale, y: frame.minY + focus.y * scale)
+            target.corner = CGPoint(x: middle.x - free.midX / target.zoom, y: middle.y - free.midY / target.zoom)
+        }
+        let places = corners.map(onScreen), middle = onScreen(focus)
+        let xs = places.map(\.x), ys = places.map(\.y)
+        target.corner.x -= LineCamera.shift(low: xs.min() ?? 0, high: xs.max() ?? 0, focus: middle.x, start: free.minX, end: free.maxX) / target.zoom
+        target.corner.y -= LineCamera.shift(low: ys.min() ?? 0, high: ys.max() ?? 0, focus: middle.y, start: free.minY, end: free.maxY) / target.zoom
+        guard target != camera else { return completion() }
+        move(to: target, animated: true, completion: completion)
+    }
+
+    /// Shows the same pages of another document in place of these, for comparing. nil goes back.
+    func compare(with other: PagePictures?) {
+        pictures = other ?? ownPictures
+        redraw()
+    }
+
+    /// Waits until a page shows what the document says now, but not for ever.
+    func redrawn(page: Int) async {
+        for _ in 0..<80 {
+            guard let tile = tiles[page], !tile.isCurrent else { return }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
     #if targetEnvironment(simulator)
     func zoomForScreenshot(page: Int) {
         let frame = layout.frame(of: page)
@@ -188,7 +326,11 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         tiles = [:]
         isArranging = false
         move(toTop: layout.y(of: position))
-        if !isFirst { settle() }
+        overlay?.frame = bounds
+        if !isFirst {
+            settle()
+            overlay?.roomChanged()
+        }
     }
 
     /// A document shorter than the screen sits in the middle of it.
@@ -241,6 +383,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
             if UIAccessibility.isVoiceOverRunning, let text { tile.readText(text) }
             changed = true
         }
+        overlay?.pagesMoved()
         if changed {
             content.accessibilityElements = tiles.keys.sorted().compactMap { tiles[$0] }
         }
@@ -276,6 +419,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
 
     /// The document has changed.
     func reload() {
+        pictures = ownPictures
         pictures.forgetAll()
         redraw()
         readText()
@@ -314,6 +458,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         updateTiles()
         position = layout.position(at: (scroll.contentOffset.y + scroll.contentInset.top) / scroll.zoomScale)
         sharpen()
+        overlay?.pagesSettled()
         onSettle?(position)
     }
 
@@ -323,8 +468,13 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { content }
 
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { requestedPage = nil }
-    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { requestedPage = nil }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { movedByHand() }
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { movedByHand() }
+
+    private func movedByHand() {
+        if !isTyping { requestedPage = nil }
+        wasMoved = true
+    }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         updateTiles()
@@ -373,10 +523,24 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         if gesture.state == .ended, gesture.translation(in: self).x > 60 || gesture.velocity(in: self).x > 400 { onSwipeBack?() }
     }
 
-    @objc private func voiceOverChanged() { readText() }
+    @objc private func held(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began: onHold?(true)
+        case .ended, .cancelled, .failed: onHold?(false)
+        default: break
+        }
+    }
+
+    @objc private func voiceOverChanged() {
+        readText()
+        overlay?.pagesSettled()
+    }
+
+    /// VoiceOver finds the pages, or the lines on them while they can be edited.
+    func setPagesHidden(_ isHidden: Bool) { scroll.accessibilityElementsHidden = isHidden }
 
     @objc private func memoryIsLow() {
-        pictures.forgetAll()
+        ownPictures.forgetAll()
         for tile in tiles.values { tile.removeDetail() }
     }
 }

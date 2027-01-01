@@ -11,7 +11,9 @@ import SwiftUI
 /// -typing YES          brings up the keyboard for a password
 /// -fonts <folder>      imports every font in it
 /// -landscape YES       turns the phone
-/// -line <words>        with "edit": the line to change, and -text <words> what to change it to
+/// -line <words>        with "edit": the line to change. Then -text <words> types, -size <points> and -color <RRGGBB>
+///                      restyle, -match YES picks the closest font, -done YES touches Done. "edited" also agrees.
+/// -night YES           turns on night reading
 /// -password <word>     unlocks the document
 /// -fresh YES           first forgets every document and setting, like a new installation
 /// -typing YES          brings up the keyboard for a password
@@ -91,7 +93,7 @@ enum ScreenshotScenario {
     @MainActor
     private static func show(_ reader: ReaderSession) async {
         let defaults = UserDefaults.standard
-        reader.isNight = current == "night"
+        reader.isNight = current == "night" || defaults.bool(forKey: "night")
         let page = defaults.integer(forKey: "page")
         if page > 0 { reader.go(to: page - 1) }
         await reader.prepare()
@@ -113,15 +115,37 @@ enum ScreenshotScenario {
             reader.canvas?.zoomForScreenshot(page: reader.currentPage)
         case "pages":
             reader.mode = .pages
-        case "edit", "edited":
+        case "edit", "edited", "compare", "history":
             reader.mode = .edit
-            guard let editing = reader.editing, let words = defaults.string(forKey: "line"), let page = try? await editing.editor.page(reader.currentPage),
-                  let line = page.lines.first(where: { $0.text == words }) else { return }
-            guard current == "edited" else { return editing.line = line }
-            // As if the text was typed and applied.
-            if let text = defaults.string(forKey: "text"), let plan = try? await editing.editor.plan(line, text: text, options: EditOptions()) {
-                try? await editing.apply(plan, accepting: plan.requiredConsent)
+            let editing = reader.editing
+            guard let words = defaults.string(forKey: "line") else {
+                switch current {
+                case "compare": editing.compare(true)
+                case "history": break
+                default:
+                    guard defaults.bool(forKey: "tap"), let canvas = reader.canvas else { return }
+                    let size = reader.document.pageSizes[reader.currentPage], middle = CGPoint(x: size.width / 2, y: size.height / 2)
+                    editing.tapped(page: reader.currentPage, at: middle, place: canvas.place(middle, onPage: reader.currentPage), reach: 4)
+                }
+                return
             }
+            guard let editor = editing.editor, let page = try? await editor.page(reader.currentPage),
+                  let line = page.lines.first(where: { $0.text == words }) else { return }
+            guard line.isEditable else {
+                let corner = CGPoint(x: line.bounds.midX, y: line.bounds.midY)
+                return editing.tapped(page: line.page, at: corner, place: reader.canvas?.place(corner, onPage: line.page) ?? .zero, reach: 4)
+            }
+            editing.choose(line)
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard let session = editing.session else { return }
+            // As if it was typed and chosen.
+            if let text = defaults.string(forKey: "text") { session.type(text, selection: text.utf16.count..<text.utf16.count) }
+            if defaults.double(forKey: "size") > 0 { session.choose(size: defaults.double(forKey: "size")) }
+            if let color = defaults.string(forKey: "color").flatMap({ UInt32($0, radix: 16) }) { session.choose(color: color) }
+            await session.settle()
+            if defaults.bool(forKey: "match"), let best = session.candidates.first { session.choose(best.face) }
+            await session.settle()
+            if defaults.bool(forKey: "done") || current == "edited" { editing.finish(accepting: current == "edited") }
         case "search", "search-hit":
             reader.search.open()
             reader.search.query = defaults.string(forKey: "words") ?? ""
