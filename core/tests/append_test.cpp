@@ -222,7 +222,7 @@ static void form(Form kind, bool directForm) {
     qc_doc *doc = nullptr;
     std::vector<uint8_t> px(200 * 200 * 4);
     qc_doc_open_bytes(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), nullptr, &doc);
-    check(doc && qc_page_render(doc, 0, 1, px.data(), 200, 200, 800) == QC_OK, what + ": is drawn");
+    check(doc && qc_page_draw(doc, 0, 200, 200, 0, 0, px.data(), 200, 200, 800, nullptr, nullptr) == QC_OK, what + ": is drawn");
     int green = 0;
     for (size_t i = 0; i < px.size(); i += 4) green += px[i] == 0 && px[i + 1] == 255 && px[i + 2] == 0;
     check(green == kFields * round * 9, what + ": PDFium shows the looks of " + word + ", " + to_string(green));
