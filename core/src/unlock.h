@@ -5,12 +5,17 @@
 #include "password.h"
 #include "quire_unlock.h"
 
+class QPDF;
+
 namespace qc {
 
 struct UnlockFailure {
   qc_unlock_status status;
   std::string message;
 };
+
+// A signature in a form field, or one that certifies the document.
+bool hasSignature(QPDF &pdf);
 
 // Compares the copy with the original, opened with the password. Throws an
 // UnlockFailure at the first difference. Fills in the counts and warnings.

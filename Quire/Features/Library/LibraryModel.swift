@@ -14,11 +14,13 @@ final class LibraryModel {
     /// A document that is kept but can't be shown.
     private(set) var blocked: UUID?
     var message: String?
+    /// Something to know that isn't a failure.
+    var notice: String?
 
     @ObservationIgnored let store: LibraryStore
     @ObservationIgnored let covers: CoverStore
-    @ObservationIgnored private let engine: any DocumentEngine
-    @ObservationIgnored private let gate = WriteGate()
+    @ObservationIgnored let engine: any DocumentEngine
+    @ObservationIgnored let gate = WriteGate()
     @ObservationIgnored private var waiting: [URL] = []
     @ObservationIgnored private var isImporting = false
     /// What was taken in from the Inbox at launch. The same file can also arrive through `open`.
@@ -107,25 +109,46 @@ final class LibraryModel {
         busyWith = nil
         isImporting = false
         measureStorage()
-        if let last { await open(last) }
+        guard let last else { return }
+        if let pages = reader?.pages, pages.isBusy {
+            notice = "“\(record(last)?.title ?? "")” is in your library."
+        } else if let pages = reader?.pages, pages.hasChanges {
+            pages.store(in: self) { Task { await self.open(last) } }
+        } else {
+            await open(last)
+        }
     }
 
-    func open(_ id: UUID) async {
+    /// With `inPlace`, the reader stays on the screen until the document is there again in its new state.
+    func open(_ id: UUID, inPlace: Bool = false) async {
         guard let record = record(id) else { return }
         opening += 1
         let request = opening
-        closeReader()
+        if !inPlace { closeReader() }
         busyWith = record.title
-        UserDefaults.standard.set(id.uuidString, forKey: Self.openingKey)
+        // One that is already on the screen has shown that it can be opened. Away from the screen it wouldn't be drawn,
+        // and would count as the one that ended the app.
+        if !inPlace { UserDefaults.standard.set(id.uuidString, forKey: Self.openingKey) }
         defer { if request == opening { busyWith = nil } }
         do {
             await gate.wait(for: id)
             guard request == opening else { return }
             let copy = try store.copy(of: record)
-            let document = try await engine.open(copy.working)
+            try await gate.run(id) { await PageSaver.finish(copy, avoiding: record.lostBookmarks) }
+            guard request == opening else { return }
+            var mark = Self.mark(copy.working)
+            var document = try await engine.open(copy.working)
+            // Replaced while it was being read, for example by pages that were being stored.
+            while request == opening, mark != Self.mark(copy.working) {
+                mark = Self.mark(copy.working)
+                document = try await engine.open(copy.working)
+            }
             guard request == opening, self.record(id)?.deletedAt == nil else { return }
             guard let first = document.pageSizes.first else { throw DocumentError.unreadable("it has no pages") }
+            let order = VersionStore(copy: copy).pageOrder()
             update(id) {
+                // Different only if the app ended between storing the pages and noting it.
+                $0.pagesMoved(to: order)
                 $0.status = .ready
                 $0.problem = nil
                 $0.pageCount = document.pageSizes.count
@@ -151,22 +174,32 @@ final class LibraryModel {
             session.onClose = { [weak self] in self?.closeReader() }
             session.editing.reopen = { [weak self] change in
                 guard let self else { return }
-                try await self.gate.run(id) { try await Task.detached(priority: .userInitiated) { try change() }.value }
-                self.update(id) { $0.editedAt = Date() }
+                try await self.changeHistory(of: id, change)
                 guard self.reader?.id == id else { return }
-                await self.open(id)
+                await self.open(id, inPlace: true)
                 self.reader?.mode = .edit
             }
             UserDefaults.standard.set(id.uuidString, forKey: Self.lastDocumentKey)
-            withAppAnimation { reader = session }
+            if inPlace {
+                reader?.editing.close()
+                reader?.pages.ended()
+                reader = session
+            } else {
+                withAppAnimation { reader = session }
+            }
         } catch {
             guard request == opening else { return }
             UserDefaults.standard.removeObject(forKey: Self.openingKey)
+            // That says nothing about the document.
+            if error is CancellationError { return }
             update(id) {
                 $0.status = (error as? DocumentError) == .needsPassword ? .locked : .unreadable
                 $0.problem = error.localizedDescription
             }
-            withAppAnimation { blocked = id }
+            withAppAnimation {
+                reader = nil
+                blocked = id
+            }
         }
     }
 
@@ -203,6 +236,7 @@ final class LibraryModel {
         UserDefaults.standard.removeObject(forKey: Self.lastDocumentKey)
         UserDefaults.standard.removeObject(forKey: Self.openingKey)
         reader?.editing.close()
+        reader?.pages.ended()
         withAppAnimation {
             reader = nil
             blocked = nil
@@ -305,9 +339,24 @@ final class LibraryModel {
         }
     }
 
+    /// Changes whenever the file is replaced.
+    nonisolated static func mark(_ file: URL) -> [String] {
+        let attributes = (try? FileManager.default.attributesOfItem(atPath: file.path)) ?? [:]
+        return [FileAttributeKey.size, .modificationDate, .systemFileNumber].map { "\(attributes[$0] ?? "")" }
+    }
+
     private static func key(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
 
-    private func update(_ id: UUID, _ change: (inout DocumentRecord) -> Void) {
+    /// Puts a file that the app made on the shelf. The file is copied.
+    func add(_ file: URL, titled title: String) async throws -> DocumentRecord {
+        let store = store
+        let record = try await Task.detached(priority: .userInitiated) { try store.importDocument(at: file, named: title) }.value
+        withAppAnimation { records.append(record) }
+        measureStorage()
+        return record
+    }
+
+    func update(_ id: UUID, _ change: (inout DocumentRecord) -> Void) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         var record = records[index]
         change(&record)

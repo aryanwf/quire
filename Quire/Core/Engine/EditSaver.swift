@@ -62,6 +62,8 @@ struct EditSaver: Sendable {
     private func show(_ file: URL?, storing store: @escaping @Sendable () throws -> Void) async throws -> EditingState {
         try await withoutCancellation {
             guard let file else { return withStoredSteps(try await editor.state()) }
+            // Bookmarks and the place in the book have to follow their pages.
+            guard versions.pageOrder() == versions.pageOrder(of: file) else { throw EngineError.needsReopening }
             let state = try await editor.replace(with: file)
             try await orTakeBack(store)
             return withStoredSteps(state)

@@ -6,6 +6,7 @@ class TouchTestCase: XCTestCase {
     enum Sample {
         static let lease = "Lease, 14 Alder Street"
         static let invoice = "Invoice 2041"
+        static let atlas = "An Atlas of Small Islands"
         static let novel = "The Night Garden"
         static let locked = "Bank Statement"
         static let damaged = "Old Scan"
@@ -144,8 +145,20 @@ class TouchTestCase: XCTestCase {
     func pick(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
         see(openButton, "Open", file: file, line: line)
         openButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        browse(app, until: self.file(name, in: app), file: file, line: line)
-        tap(file: name, in: app, file: file, line: line)
+        choose(file: name, file: file, line: line)
+    }
+
+    /// In the system's picker, which is already there. On a new simulator it can ignore taps because the system doesn't
+    /// find the file (see scripts/qa/touch.sh). One with a new date is looked up again, so then the tap is repeated.
+    func choose(file name: String, file: StaticString = #filePath, line: UInt = #line) {
+        let cell = self.file(name, in: app)
+        browse(app, until: cell, file: file, line: line)
+        for _ in 0..<5 {
+            tap(file: name, in: app, file: file, line: line)
+            if cell.waitForNonExistence(timeout: 8) { return }
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: onMyPhone.appendingPathComponent(name + ".pdf").path)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 3))
+        }
     }
 
     // MARK: The reader

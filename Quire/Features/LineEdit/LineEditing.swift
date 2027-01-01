@@ -28,6 +28,8 @@ final class LineEditing {
     private(set) var steps = HistorySteps()
     /// There are earlier versions to look at.
     private(set) var hasHistory = false
+    /// The last changes were to lines, so there is a page before them to show.
+    private(set) var canCompare = false
     private(set) var isStoring = false
     private(set) var isComparing = false
     /// The author forbids changes. The owner password lifts that.
@@ -57,7 +59,7 @@ final class LineEditing {
     @ObservationIgnored private var comparing: Task<Void, Never>?
     @ObservationIgnored private var before: (url: URL, pictures: PagePictures)?
     /// Whether an unfinished line from last time was looked for. Another one has to wait for that.
-    @ObservationIgnored private var hasLooked = false
+    @ObservationIgnored private(set) var hasLooked = false
     @ObservationIgnored private var isClosed = false
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
@@ -95,6 +97,7 @@ final class LineEditing {
     private func readSteps() {
         steps = versions.steps()
         hasHistory = !versions.list().isEmpty
+        canCompare = versions.stateBeforeLineEdits() != nil
     }
 
     private func modeChanged() {

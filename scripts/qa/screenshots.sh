@@ -72,6 +72,13 @@ for mode in light dark; do
   shot 4 "$mode-export" -document "Lease, 14 Alder Street" -screenshot export
   shot 3 "$mode-settings" -screenshot settings
   shot 7 "$mode-edit" -document "Invoice 2041" -screenshot edit -line "2041" -text "1042"
+  shot 6 "$mode-pages" -document "$novel" -page 15 -screenshot pages
+  shot 6 "$mode-pages-select" -document "$novel" -page 15 -screenshot pages-select
+  shot 6 "$mode-pages-changed" -document "$novel" -page 15 -screenshot pages-changed
+  shot 6 "$mode-pages-crop" -document "$novel" -page 15 -screenshot pages-crop
+  shot 5 "$mode-pages-library" -document "$novel" -page 15 -screenshot pages-library
+  shot 5 "$mode-pages-split" -document "$novel" -page 15 -screenshot pages-split
+  shot 5 "$mode-join" -screenshot join
   shot 3 "$mode-locked" -document "Bank Statement" -screenshot locked
 done
 
@@ -88,7 +95,9 @@ shot 5 light-reader-mixed -document "$mixed" -page 2
 shot 5 light-reader-mixed-rotated -document "$mixed" -page 3
 shot 5 light-reader-mixed-night -document "$mixed" -page 4 -screenshot night
 shot 5 light-contents -document "$novel" -page 40 -screenshot contents
-shot 6 light-pages -document "$novel" -page 15 -screenshot pages
+shot 6 light-pages-mixed -document "$mixed" -screenshot pages
+shot 6 light-pages-refused -document "$mixed" -screenshot pages-refused
+shot 6 light-pages-thousand -document "$atlas" -page 998 -screenshot pages
 shot 4 light-unreadable -document "Old Scan" -screenshot unreadable
 shot 3 light-message -screenshot message
 shot 3 light-updates -screenshot updates
@@ -110,27 +119,41 @@ shot 6 large-search-list -document "$novel" -screenshot search -words "garden"
 shot 4 large-search-hit -document "$novel" -screenshot search-hit -words "garden"
 shot 4 large-contents -document "$novel" -page 40 -screenshot contents
 shot 4 large-export -document "$novel" -screenshot export
+shot 6 large-pages -document "$novel" -page 15 -screenshot pages
+shot 6 large-pages-select -document "$novel" -page 15 -screenshot pages-select
+shot 6 large-pages-changed -document "$novel" -page 15 -screenshot pages-changed
+shot 6 large-pages-crop -document "$novel" -page 15 -screenshot pages-crop
+shot 5 large-pages-library -document "$novel" -page 15 -screenshot pages-library
+shot 5 large-pages-split -document "$novel" -page 15 -screenshot pages-split
+shot 5 large-join -screenshot join
 shot 4 large-settings -screenshot settings
 shot 4 large-updates -screenshot updates
 shot 4 large-locked -document "Bank Statement" -screenshot locked
 xcrun simctl ui "$device" content_size large
 
 shot 5 light-landscape-reader -document "$novel" -page 15 -landscape YES
+shot 6 light-landscape-pages -document "$novel" -page 15 -screenshot pages -landscape YES
 shot 5 light-landscape-library -screenshot library -landscape YES
 
-# Memory after a walk through a thousand pages and a deep zoom. The simulator counts more than a phone would.
-launched="$(xcrun simctl launch --terminate-running-process "$device" "$bundle" -document "$atlas" -screenshot tour)"
-pid="${launched##* }" peak=0
-for _ in $(seq 40); do
-  sleep 1
-  now="$(ps -o rss= -p "$pid" | tr -d ' ')"
-  [ -n "$now" ] || { echo "The app ended during the walk"; exit 1; }
-  if [ "$now" -gt "$peak" ]; then peak="$now"; fi
-done
-echo "Memory during the walk: at most $((peak / 1024)) MB, at the end $((now / 1024)) MB"
-# What a phone would count, without the system's own code, and the largest parts of it.
-footprint "$pid" | grep -E "phys_footprint|^ *[0-9]+ MB" | sort -u || true
-xcrun simctl io "$device" screenshot "$out/light-reader-after-walk.png" >/dev/null 2>&1
+# Memory after a walk through a thousand pages: read one by one with a deep zoom, and all at once on the light table.
+# The simulator counts more than a phone would.
+walk() { # scenario, name of the picture
+  local launched pid peak=0 now
+  launched="$(xcrun simctl launch --terminate-running-process "$device" "$bundle" -document "$atlas" -screenshot "$1")"
+  pid="${launched##* }"
+  for _ in $(seq 40); do
+    sleep 1
+    now="$(ps -o rss= -p "$pid" | tr -d ' ')"
+    [ -n "$now" ] || { echo "The app ended during the walk"; exit 1; }
+    if [ "$now" -gt "$peak" ]; then peak="$now"; fi
+  done
+  echo "Memory during the walk ($1): at most $((peak / 1024)) MB, at the end $((now / 1024)) MB"
+  # What a phone would count, without the system's own code, and the largest parts of it.
+  footprint "$pid" | grep -E "phys_footprint|^ *[0-9]+ MB" | sort -u || true
+  xcrun simctl io "$device" screenshot "$out/$2.png" >/dev/null 2>&1
+}
+walk tour light-reader-after-walk
+walk pages-tour light-pages-after-walk
 
 # Files that "Open in" left behind, one of them locked and one damaged, belong to the library after a launch.
 data="$(xcrun simctl get_app_container "$device" "$bundle" data)"
@@ -156,6 +179,15 @@ cmp -s "$folder/Original/Invoice 2041.pdf" "$folder/Working/Invoice 2041.pdf" &&
 cmp "$folder/Original/Invoice 2041.pdf" "$work"/samples/*/"Invoice 2041.pdf"
 cmp "$folder/Original/Invoice 2041.pdf" "$folder"/Versions/*.pdf
 echo "The edit was stored, with the state before it"
+
+shot 14 light-pages-saved -document "$novel" -page 15 -screenshot pages-saved
+folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"$novel.pdf")")/.."
+cmp "$folder/Original/$novel.pdf" "$work"/samples/*/"$novel.pdf"
+cmp "$folder/Original/$novel.pdf" "$folder"/Versions/*.pdf
+cmp -s "$folder/Original/$novel.pdf" "$folder/Working/$novel.pdf" && { echo "The new order wasn't stored"; exit 1; }
+echo "The new order was stored, with the state before it"
+shot 8 light-pages-extracted -document "$novel" -page 30 -screenshot pages-extracted
+ls "$data/Library/Application Support/Documents"/*/Original/"Three pages.pdf" >/dev/null
 
 shot 5 light-unlock-wrong-password -document "Bank Statement" -password "simple"
 shot 6 light-unlocked -document "Bank Statement" -password "sample"

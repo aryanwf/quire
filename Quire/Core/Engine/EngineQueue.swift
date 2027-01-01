@@ -100,3 +100,35 @@ extension Thread {
         thread.start()
     }
 }
+
+/// Work that takes long and gives way to drawing after every page gets a thread of its own.
+func onEngineThread<T: Sendable>(named name: String, _ work: @escaping @Sendable (CancelFlag) throws -> T) async throws -> T {
+    let flag = CancelFlag()
+    return try await withTaskCancellationHandler {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            Thread.startEngineThread(named: name) { continuation.resume(with: Result { try work(flag) }) }
+        }
+    } onCancel: {
+        flag.cancel()
+    }
+}
+
+/// Passed through C to report how far such work is, and to stop it.
+final class ProgressWatcher {
+    private let flag: CancelFlag
+    private let progress: @Sendable (Int, Int) -> Void
+
+    init(flag: CancelFlag, progress: @escaping @Sendable (Int, Int) -> Void) {
+        self.flag = flag
+        self.progress = progress
+    }
+
+    static let callback: @convention(c) (UnsafeMutableRawPointer?, Int32, Int32) -> Int32 = { context, done, count in
+        guard let context else { return 0 }
+        let watcher = Unmanaged<ProgressWatcher>.fromOpaque(context).takeUnretainedValue()
+        if watcher.flag.isCancelled { return 1 }
+        watcher.progress(Int(done), Int(count))
+        return 0
+    }
+}

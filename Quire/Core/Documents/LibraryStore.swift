@@ -41,7 +41,7 @@ struct LibraryStore: Sendable {
     }
 
     /// Stores a file. The same file opened again brings back the document that is already there, unless that one was edited.
-    func importDocument(at source: URL, existing: [DocumentRecord] = [], now: Date = Date()) throws -> DocumentRecord {
+    func importDocument(at source: URL, named title: String? = nil, existing: [DocumentRecord] = [], now: Date = Date()) throws -> DocumentRecord {
         if var known = existing.first(where: { $0.editedAt == nil && isSameFile($0, source) }) {
             if known.deletedAt != nil {
                 known.deletedAt = nil
@@ -49,8 +49,8 @@ struct LibraryStore: Sendable {
             }
             return known
         }
-        let copy = try files.importDocument(at: source)
-        var record = DocumentRecord(id: copy.id, title: Self.title(for: copy.fileName), addedAt: now)
+        let copy = try files.importDocument(at: source, named: title.map(Self.exportName))
+        var record = DocumentRecord(id: copy.id, title: title ?? Self.title(for: copy.fileName), addedAt: now)
         if !WorkingCopyStore.looksLikePDF(copy.original) {
             record.status = .unreadable
             record.problem = DocumentError.notAPDF.localizedDescription
@@ -70,6 +70,10 @@ struct LibraryStore: Sendable {
         duplicate.coverAspect = record.coverAspect
         duplicate.position = record.position
         duplicate.bookmarks = record.bookmarks
+        duplicate.lostBookmarks = record.lostBookmarks
+        duplicate.order = record.order
+        // Without it, the copy's pages would count as those of the original.
+        try VersionStore(copy: copy).begin(with: record.order)
         try save(duplicate)
         return duplicate
     }

@@ -49,7 +49,7 @@ struct EditDock: View {
             }
             if editing.hasHistory {
                 Menu("More") {
-                    if editing.steps.canUndo { Button("Show the page before my edits") { editing.compare(true) } }
+                    if editing.canCompare { Button("Show the page before my edits") { editing.compare(true) } }
                     Button("Earlier versions", action: showHistory)
                 }
                 .menuStyle(.button)
