@@ -1,5 +1,6 @@
 module CQuireCore {
   header "quire_core.h"
   header "quire_unlock.h"
+  header "quire_pages.h"
   export *
 }

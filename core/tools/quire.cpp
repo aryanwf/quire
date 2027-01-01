@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "pages.h"
 #include "quire_core.h"
 #include "unlock.h"
 
@@ -37,9 +38,12 @@ static int usage() {
           "       quire edit FILE PAGE LINE TEXT OUT.pdf\n"
           "       quire protection FILE\n"
           "       quire unlock FILE OUT.pdf   (reads the password from standard input)\n"
+          "       quire examine FILE\n"
+          "       quire pages OUT.pdf ITEMS FILE...   (ITEMS such as 0:0-4,1:z@90,0:5#0.1/0.1/0.9/0.9,blank:612x792)\n"
           "options: --password P  --font FILE[:INDEX] (repeatable)  --match FONT_ID\n"
           "         --anchor auto|left|center|right  --allow collision|signature (repeatable)\n"
           "         --size POINTS  --color RRGGBB\n"
+          "         --extract   (pages: the result is a document of its own)\n"
           "PAGE and LINE start at 0.\n");
   return 2;
 }
@@ -59,10 +63,12 @@ int main(int argc, char **argv) {
   qc_edit_options opt{};
   opt.match_font_id = -1;
   uint32_t consent = 0;
+  bool extract = false;
   for (int i = 1; i < argc; i++) {
     std::string s = argv[i];
     auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (s == "--password") password = value();
+    else if (s == "--extract") extract = true;
     else if (s == "--font") fonts.push_back(value());
     else if (s == "--size") opt.size = atof(value().c_str());
     else if (s == "--color") opt.has_color = 1, opt.color = uint32_t(strtoul(value().c_str(), nullptr, 16)) << 8;
@@ -80,6 +86,11 @@ int main(int argc, char **argv) {
   if (a.size() < 2) return usage();
   if (a[0] == "protection" && a.size() == 2) return protectionCommand(a[1].c_str());
   if (a[0] == "unlock" && a.size() == 3) return unlockCommand(a[1].c_str(), a[2].c_str());
+  if (a[0] == "examine" && a.size() == 2) return examineCommand(a[1].c_str());
+  if (a[0] == "pages") {
+    const int code = pagesCommand({a.begin() + 1, a.end()}, extract, consent & QC_ALLOW_BREAK_SIGNATURE);
+    return code == 2 ? usage() : code;
+  }
   qc_doc *doc = nullptr;
   qc_status st = qc_doc_open_file(a[1].c_str(), password.empty() ? nullptr : password.c_str(), &doc);
   if (st != QC_OK) {

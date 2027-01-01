@@ -13,7 +13,8 @@ option(QUIRE_BUILD_TOOLS "Build the command-line tool" ON)
 option(QUIRE_BUILD_TESTS "Build the tests" ON)
 
 add_library(quire_core STATIC
-  src/capi.cpp src/content.cpp src/edit.cpp src/fonts.cpp src/lexer.cpp src/lines.cpp
+  src/capi.cpp src/content.cpp src/edit.cpp src/files.cpp src/fonts.cpp src/lexer.cpp src/lines.cpp
+  src/pages.cpp src/pages_book.cpp src/pages_check.cpp src/pages_join.cpp src/pages_tree.cpp
   src/password.cpp src/pdffont.cpp src/preview.cpp src/unlock.cpp src/util.cpp src/verify.cpp src/view.cpp)
 target_include_directories(quire_core PUBLIC include PRIVATE src)
 target_include_directories(quire_core SYSTEM PRIVATE
@@ -32,7 +33,7 @@ foreach(lib qpdf harfbuzz-subset harfbuzz freetype jpeg z)
 endforeach()
 
 if(QUIRE_BUILD_TOOLS)
-  add_executable(quire tools/quire.cpp tools/unlock.cpp)
+  add_executable(quire tools/quire.cpp tools/pages.cpp tools/unlock.cpp)
   target_link_libraries(quire PRIVATE quire_core)
 endif()
 if(QUIRE_BUILD_TESTS)

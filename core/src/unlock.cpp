@@ -1,11 +1,9 @@
 // Reports how a PDF is protected and writes unlocked copies.
 #include "unlock.h"
 
-#include <fcntl.h>
 #include <fpdf_attachment.h>
 #include <fpdfview.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <cmath>
@@ -20,9 +18,9 @@
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFWriter.hh>
-#include <random>
 #include <set>
 
+#include "files.h"
 #include "lock.h"
 #include "view.h"
 
@@ -30,52 +28,12 @@ using namespace qc;
 
 namespace {
 
-using Bytes = std::shared_ptr<const std::string>;
 using Guard = std::lock_guard<std::recursive_mutex>;
 
 using Failure = UnlockFailure;
 
 void setText(char *to, size_t size, const std::string &s) {
   snprintf(to, size, "%s", s.c_str());
-}
-
-struct File {
-  explicit File(int f) : fd(f) {}
-  ~File() {
-    if (fd >= 0) close(fd);
-  }
-  File(const File &) = delete;
-  File &operator=(const File &) = delete;
-  int fd;
-};
-
-Bytes readAll(const char *path) {
-  // Without O_NONBLOCK, opening a pipe would wait for a writer.
-  File file(open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK));
-  const int fd = file.fd;
-  if (fd < 0) return nullptr;
-  auto out = std::make_shared<std::string>();
-  struct stat st;
-  bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
-  if (ok) out->resize(size_t(st.st_size));
-  for (size_t at = 0; ok && at < out->size();) {
-    ssize_t n = read(fd, &(*out)[at], out->size() - at);
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) ok = false;
-    else at += size_t(n);
-  }
-  return ok ? out : nullptr;
-}
-
-// Some downloads carry junk after their end. qpdf looks for the end only in the
-// last kilobyte, so leave out a long tail that holds no objects.
-Bytes readPdf(const char *path) {
-  Bytes b = readAll(path);
-  size_t end = b ? b->rfind("%%EOF") : std::string::npos;
-  if (end == std::string::npos || b->size() - end < 1000 || b->find("obj", end) != std::string::npos ||
-      b->find("xref", end) != std::string::npos)
-    return b;
-  return std::make_shared<const std::string>(b->substr(0, end + 5) + "\n");
 }
 
 // ---- State -----------------------------------------------------------------
@@ -128,28 +86,6 @@ std::string handlerName(QPDFObjectHandle name) {
     for (char c : name.getName().substr(1))
       if (out.size() < 60) out += isalnum(static_cast<unsigned char>(c)) || strchr("._-", c) ? c : '_';
   return out;
-}
-
-bool hasSignature(QPDF &pdf) {
-  auto isSignature = [](QPDFObjectHandle v) { return v.isDictionary() && v.hasKey("/ByteRange"); };
-  auto root = pdf.getRoot();
-  auto perms = root.getKey("/Perms");
-  if (perms.isDictionary())
-    for (auto &k : perms.getKeys())
-      if (isSignature(perms.getKey(k))) return true;
-  auto form = root.getKey("/AcroForm");
-  if (!form.isDictionary() || !form.getKey("/Fields").isArray()) return false;
-  auto todo = form.getKey("/Fields").getArrayAsVector();
-  std::set<QPDFObjGen> seen;
-  while (!todo.empty()) {
-    auto field = todo.back();
-    todo.pop_back();
-    if (!field.isDictionary() || (field.isIndirect() && !seen.insert(field.getObjGen()).second)) continue;
-    if (isSignature(field.getKey("/V"))) return true;
-    if (field.getKey("/Kids").isArray())
-      for (auto &k : field.getKey("/Kids").getArrayAsVector()) todo.push_back(k);
-  }
-  return false;
 }
 
 // A readable cover file can carry the real document as an encrypted payload.
@@ -663,6 +599,28 @@ class SamePages {
 
 }  // namespace
 
+bool qc::hasSignature(QPDF &pdf) {
+  auto isSignature = [](QPDFObjectHandle v) { return v.isDictionary() && v.hasKey("/ByteRange"); };
+  auto root = pdf.getRoot();
+  auto perms = root.getKey("/Perms");
+  if (perms.isDictionary())
+    for (auto &k : perms.getKeys())
+      if (isSignature(perms.getKey(k))) return true;
+  auto form = root.getKey("/AcroForm");
+  if (!form.isDictionary() || !form.getKey("/Fields").isArray()) return false;
+  auto todo = form.getKey("/Fields").getArrayAsVector();
+  std::set<QPDFObjGen> seen;
+  while (!todo.empty()) {
+    auto field = todo.back();
+    todo.pop_back();
+    if (!field.isDictionary() || (field.isIndirect() && !seen.insert(field.getObjGen()).second)) continue;
+    if (isSignature(field.getKey("/V"))) return true;
+    if (field.getKey("/Kids").isArray())
+      for (auto &k : field.getKey("/Kids").getArrayAsVector()) todo.push_back(k);
+  }
+  return false;
+}
+
 void qc::checkUnlocked(const Bytes &original, const Password &password, const Bytes &copy, qc_unlock_progress progress,
                        void *context, qc_unlock_result &out) {
   bool ownFilter = false;
@@ -697,71 +655,8 @@ namespace {
   throw Failure{QC_UNLOCK_CANT_WRITE, "The copy couldn't be written."};
 }
 
-// Moves a file without ever replacing another one.
-int moveNew(const std::string &from, const std::string &to) {
-#if defined(__APPLE__)
-  if (renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0) return 0;
-#elif defined(RENAME_NOREPLACE)
-  if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) return 0;
-#else
-  errno = ENOTSUP;
-#endif
-  if (errno != ENOTSUP && errno != EINVAL && errno != ENOSYS) return errno;
-  // Some file systems can't do that in one step.
-  struct stat st;
-  if (lstat(to.c_str(), &st) == 0) return EEXIST;
-  return rename(from.c_str(), to.c_str()) == 0 ? 0 : errno;
-}
-
 void saveNew(const std::string &path, const Bytes &bytes) {
-  size_t slash = path.rfind('/');
-  const std::string dir = slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
-  std::random_device random;
-  std::string temp;
-  int fd = -1;
-  for (int tries = 0; fd < 0 && tries < 16; tries++) {
-    char name[48];
-    snprintf(name, sizeof name, "/.quire-unlock-%08x%08x", random(), random());
-    temp = dir + name;
-    fd = open(temp.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0 && errno != EEXIST) cantWrite(errno);
-  }
-  if (fd < 0) throw Failure{QC_UNLOCK_CANT_WRITE, "The copy couldn't be written."};
-  struct Remover {
-    const std::string &path;
-    bool armed = true;
-    ~Remover() {
-      if (armed) unlink(path.c_str());
-    }
-  } remover{temp};
-  {
-    File file(fd);
-    for (size_t at = 0; at < bytes->size();) {
-      ssize_t n = write(fd, bytes->data() + at, std::min(bytes->size() - at, size_t(1) << 20));
-      if (n >= 0) at += size_t(n);
-      else if (errno != EINTR) cantWrite(errno);
-    }
-    if (fsync(fd) != 0) cantWrite(errno);
-    std::vector<char> back(1 << 16);
-    size_t at = 0;
-    for (;;) {
-      ssize_t n = pread(fd, back.data(), back.size(), off_t(at));
-      if (n < 0 && errno == EINTR) continue;
-      if (n < 0 || size_t(n) > bytes->size() - at || memcmp(back.data(), bytes->data() + at, size_t(n)) != 0) cantWrite(EIO);
-      if (n == 0) break;
-      at += size_t(n);
-    }
-    if (at != bytes->size()) cantWrite(EIO);
-    file.fd = -1;
-    if (close(fd) != 0) cantWrite(errno);
-  }
-  if (int error = moveNew(temp, path)) cantWrite(error);
-  remover.armed = false;
-  // Best effort: makes the new name survive a power cut.
-  if (int d = open(dir.c_str(), O_RDONLY | O_CLOEXEC); d >= 0) {
-    fsync(d);
-    close(d);
-  }
+  if (int error = qc::saveNew(path, *bytes, ".quire-unlock-")) cantWrite(error);
 }
 
 // ---- Unlocking -------------------------------------------------------------
