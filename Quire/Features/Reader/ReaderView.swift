@@ -130,7 +130,7 @@ struct ReaderView: View {
                 .font(AppFont.ui(15, relativeTo: .subheadline))
                 .padding(.horizontal, Spacing.md)
                 .frame(maxWidth: 480, minHeight: 52)
-                .floatingSurface()
+                .floatingSurface(in: RoundedRectangle(cornerRadius: Radius.floating, style: .continuous), isSolid: true)
                 .padding(.horizontal, Spacing.md)
                 .padding(.bottom, Spacing.xxs)
                 .appTransition(.opacity)

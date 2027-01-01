@@ -30,7 +30,7 @@ struct LineBar: View {
         }
         .padding(.horizontal, Spacing.md)
         .frame(maxWidth: 560)
-        .floatingSurface()
+        .floatingSurface(in: RoundedRectangle(cornerRadius: Radius.floating, style: .continuous), isSolid: true)
         .padding(.horizontal, Spacing.xs)
         .padding(.bottom, Spacing.xs)
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
