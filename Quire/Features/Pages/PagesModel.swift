@@ -296,17 +296,17 @@ final class PagesModel {
             selection.formIntersection(last.items.map(\.id))
             UIAccessibility.post(notification: .announcement, argument: "Undone")
         } else {
-            travel("Undoing", "Undone", in: library) { [versions] in try versions.undo() }
+            travel("Undoing", "Undone", in: library) { [versions] in _ = try await EditSaver.undo(closed: versions.copy) }
         }
     }
 
     func redoStep(in library: LibraryModel) {
-        travel("Redoing", "Redone", in: library) { [versions] in try versions.redo() }
+        travel("Redoing", "Redone", in: library) { [versions] in _ = try await EditSaver.redo(closed: versions.copy) }
     }
 
-    private func travel(_ title: String, _ done: String, in library: LibraryModel, _ step: @escaping @Sendable () throws -> Bool) {
+    private func travel(_ title: String, _ done: String, in library: LibraryModel, _ step: @escaping @Sendable () async throws -> Void) {
         run(title, canCancel: false) { [self] in
-            try await library.changeHistory(of: document) { _ = try step() }
+            try await library.changeHistory(of: document, step)
             await reopen(in: library, note: nil)
             UIAccessibility.post(notification: .announcement, argument: done)
         }
@@ -465,7 +465,7 @@ final class PagesModel {
 
 /// Time to finish when the app is left. When there is no more, the app is suspended and goes on later.
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     private var id = UIBackgroundTaskIdentifier.invalid
 
     init(_ name: String) {
