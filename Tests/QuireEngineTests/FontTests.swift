@@ -148,6 +148,7 @@ final class FontTests: EngineTestCase {
         let listing = -start.timeIntervalSinceNow
         XCTAssertGreaterThan(faces.count, 100)
         XCTAssertNil(installed.face(named: "No Such Font"), "a substitute must not pass for the font")
+        XCTAssertNil(installed.face(named: "InstrumentSans-Regular"), "that one is the app's")
         start = Date()
         let names = ["Helvetica", "ArialMT", "TimesNewRomanPSMT", "TimesNewRomanPS-BoldItalicMT", "Georgia", "CourierNewPSMT", "Verdana"]
         for name in names {

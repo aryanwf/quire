@@ -62,6 +62,9 @@ final class InstalledFonts: FontProvider, @unchecked Sendable {
         guard let name = text(kCTFontNameAttribute), !name.hasPrefix("."), let family = text(kCTFontFamilyNameAttribute), !family.hasPrefix(".") else {
             return nil
         }
+        // iOS lists the app's own fonts too. They come from the app's folder.
+        if let file = CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute) as? URL,
+           file.resolvingSymlinksInPath().path.hasPrefix(Bundle.main.bundleURL.resolvingSymlinksInPath().path + "/") { return nil }
         let traits = CTFontDescriptorCopyAttribute(descriptor, kCTFontTraitsAttribute) as? [String: Any] ?? [:]
         let bits = (traits[kCTFontSymbolicTrait as String] as? NSNumber)?.uint32Value ?? 0
         let weight = (traits[kCTFontWeightTrait as String] as? NSNumber)?.doubleValue ?? 0
