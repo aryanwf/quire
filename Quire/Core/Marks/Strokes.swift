@@ -91,9 +91,10 @@ enum StrokeThinning {
                 let first = kept[part - 1], last = kept[part]
                 defer { next.append(last) }
                 guard last > first + 1 else { continue }
+                let a = samples[first].place, b = samples[last].place
+                let before = part > 1 ? samples[kept[part - 2]].place : nil, after = part + 1 < kept.count ? samples[kept[part + 1]].place : nil
                 let curve = curve(
-                    part > 1 ? samples[kept[part - 2]].place : nil, samples[first].place, samples[last].place,
-                    part + 1 < kept.count ? samples[kept[part + 1]].place : nil
+                    before.flatMap { turnsBack($0, a, b) ? nil : $0 }, a, b, after.flatMap { turnsBack(a, b, $0) ? nil : $0 }
                 )
                 var worst = tolerance, found: Int?
                 for index in first + 1..<last {
@@ -108,6 +109,12 @@ enum StrokeThinning {
             kept = next
         }
         return kept.map { samples[$0] }
+    }
+
+    /// Where the pen turns back, the engine ends the line and begins a new one.
+    private static func turnsBack(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> Bool {
+        let lengths = MarkGeometry.distance(a, b) * MarkGeometry.distance(b, c)
+        return lengths > 0 && ((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)) / lengths < -0.8
     }
 
     /// The part of a centripetal Catmull-Rom curve from `a` to `b`, in short straight pieces.

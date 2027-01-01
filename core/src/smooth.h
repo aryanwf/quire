@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "quire_path.h"
@@ -9,8 +11,10 @@ namespace qc {
 using Path = std::vector<qc_ink_step>;
 
 // Adds the line a pen would draw through the points: a centripetal Catmull-Rom curve, which has no loops or cusps where
-// points lie unevenly. One point is a dot, two are a straight line. Another point at the end changes only the last two
-// curves, so a stroke that is still being drawn doesn't wobble.
+// points lie unevenly. One point is a dot, two are a straight line. Otherwise there is one curve for each point after the
+// first, which depends on the point before its beginning and the one after its end, and a new line begins where the pen
+// turns back. So another point at the end changes only the last two curves, and a stroke that is still being drawn
+// doesn't wobble. StrokeThinning in the app predicts exactly this curve.
 void smoothStroke(const Point *points, size_t count, Path &out);
 
 inline qc_ink_step moveTo(Point p) { return {QC_INK_MOVE, {p.x, 0, 0}, {p.y, 0, 0}}; }
