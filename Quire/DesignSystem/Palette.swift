@@ -8,6 +8,8 @@ enum Palette {
 
     /// Oxblood itself is 1.7:1 on Ink. This is the same hue at 7:1.
     static let oxbloodDark: UInt32 = 0xD98E96
+    /// A large area of the light accent glares at night, so the main button stays deep there.
+    static let oxbloodFillDark: UInt32 = 0x86303C
     /// Stone is only 3.2:1 on Paper, so small secondary text uses these.
     static let stoneTextLight: UInt32 = 0x5F5B51
     static let stoneTextDark: UInt32 = 0xB5AFA1

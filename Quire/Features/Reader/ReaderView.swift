@@ -1,160 +1,267 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// The one plain screen: open a PDF, read it, export it.
+enum ReaderMetrics {
+    static let topBar: CGFloat = 52
+    static let dock: CGFloat = 104
+}
+
 struct ReaderView: View {
-    @Bindable var model: ReaderModel
-    @Binding var isSettingsPresented: Bool
-    @State private var isPickerPresented = false
+    let session: ReaderSession
+    let library: LibraryModel
+    @State private var isContentsPresented = false
+    @State private var isExportPresented = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var title: String { library.record(session.id)?.title ?? "" }
 
     var body: some View {
-        NavigationStack {
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .safeAreaInset(edge: .top, spacing: 0) { UpdateNotices() }
-                .paperBackground()
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Settings") { isSettingsPresented = true }
-                    }
-                    if let loaded = model.loaded {
-                        ToolbarItemGroup(placement: .topBarTrailing) {
-                            Button("Open") { isPickerPresented = true }
-                            ShareLink("Export", item: loaded.copy.working)
-                                .labelStyle(.titleOnly)
-                        }
-                    }
+        GeometryReader { proxy in
+            ZStack {
+                PageCanvas(
+                    session: session, insets: proxy.safeAreaInsets, isNight: session.isNight,
+                    bookmarks: session.bookmarks, highlights: session.search.highlights
+                )
+                    .ignoresSafeArea()
+                    .accessibilityHidden(session.mode != .read || session.search.phase == .list)
+                if session.mode == .pages {
+                    PagesView(session: session)
+                        .transition(.opacity)
                 }
-        }
-        .fileImporter(isPresented: $isPickerPresented, allowedContentTypes: [.pdf]) { result in
-            switch result {
-            case .success(let url): Task { await model.open(url) }
-            case .failure(let error): model.errorMessage = error.localizedDescription
+                if session.mode == .read {
+                    PageTab(session: session)
+                        .opacity(isPageTabVisible ? 1 : 0)
+                        .allowsHitTesting(isPageTabVisible)
+                        .accessibilityHidden(!isPageTabVisible)
+                }
+                controls
+                if session.search.phase == .list {
+                    ReaderSearchList(session: session)
+                        .transition(.opacity)
+                }
             }
         }
-        .alert("Couldn't open the file", isPresented: Binding(
-            get: { model.errorMessage != nil },
-            set: { if !$0 { model.errorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.errorMessage ?? "")
+        .paperBackground()
+        .statusBarHidden(!areControlsVisible)
+        .persistentSystemOverlays(areControlsVisible ? .automatic : .hidden)
+        .accessibilityAction(.escape) { session.close() }
+        .task { await session.prepare() }
+        .sheet(isPresented: $isContentsPresented) { ContentsView(session: session) }
+        .sheet(isPresented: $isExportPresented) { ExportView(library: library, id: session.id) }
+        .alert("Open this link?", isPresented: Binding(get: { session.pendingLink != nil }, set: { if !$0 { session.pendingLink = nil } }), presenting: session.pendingLink) { url in
+            Button("Open") { UIApplication.shared.open(url) }
+            Button("Cancel", role: .cancel) {}
+        } message: { url in
+            Text("\(url.absoluteString)\n\nIt leads out of \(AppInfo.name).")
         }
+        #if targetEnvironment(simulator)
+        .onAppear {
+            isContentsPresented = ScreenshotScenario.current == "contents"
+            isExportPresented = ScreenshotScenario.current == "export"
+        }
+        #endif
+    }
+
+    private var areControlsVisible: Bool { session.areControlsVisible || session.mode != .read }
+    private var isPageTabVisible: Bool { session.pageCount > 1 && (session.areControlsVisible || session.isScrolling) && session.search.phase == .closed }
+
+    private var controls: some View {
+        VStack(spacing: 0) {
+            if areControlsVisible {
+                topBar.appTransition(.move(edge: .top).combined(with: .opacity))
+            }
+            Spacer(minLength: 0)
+            if session.search.phase == .page {
+                SearchHitBar(session: session)
+                    .appTransition(.move(edge: .bottom).combined(with: .opacity))
+            } else if areControlsVisible {
+                dock.appTransition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    private var topBar: some View {
+        HStack(spacing: Spacing.sm) {
+            Button("Library") { session.close() }
+                .buttonStyle(.word)
+                .accessibilityHint("Closes this document")
+            Text(title)
+                .font(AppFont.display(20, relativeTo: .headline))
+                .foregroundStyle(AppColor.ink)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .accessibilityAddTraits(.isHeader)
+            Button("Export") { isExportPresented = true }
+                .buttonStyle(.word)
+        }
+        .padding(.horizontal, Spacing.screen)
+        .frame(minHeight: ReaderMetrics.topBar)
+        .background { AppColor.paper.ignoresSafeArea(edges: .top) }
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private var dock: some View {
+        // On its side the phone is short, so everything goes in one row.
+        let isShort = verticalSizeClass == .compact
+        let layout = isShort ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
+            if session.mode == .read {
+                ReaderTools(session: session, isContentsPresented: $isContentsPresented)
+                if !isShort { Hairline().padding(.horizontal, Spacing.md) }
+            }
+            HStack(spacing: 0) {
+                ForEach(ReaderMode.available) { mode in
+                    ModeButton(mode: mode, isSelected: session.mode == mode) {
+                        withAppAnimation { session.mode = mode }
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Modes")
+            .frame(maxWidth: isShort ? 200 : .infinity)
+        }
+        .frame(maxWidth: isShort ? 660 : 480)
+        .floatingSurface()
+        .padding(.horizontal, Spacing.md)
+        .padding(.bottom, Spacing.xxs)
+    }
+}
+
+private struct ModeButton: View {
+    let mode: ReaderMode
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(mode.title)
+                .font(AppFont.display(21, relativeTo: .body))
+                .foregroundStyle(isSelected ? AppColor.ink : AppColor.inkSoft)
+                .padding(.bottom, 2)
+                .overlay(alignment: .bottom) {
+                    if isSelected { AppColor.accent.frame(height: 1.5) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// The tools of Read. Tools that this document can't support are left out.
+private struct ReaderTools: View {
+    let session: ReaderSession
+    @Binding var isContentsPresented: Bool
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { tools }
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 0) { tools }
+        }
+        .padding(.horizontal, Spacing.xs)
     }
 
     @ViewBuilder
-    private var content: some View {
-        if let loaded = model.loaded {
-            PageList(title: loaded.copy.fileName, document: loaded.document)
-                .id(loaded.copy.id)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if loaded.document.textEditor == nil { EditingUnavailableNote() }
-                }
-        } else if model.isOpening {
-            ProgressView("Opening…")
-        } else {
-            EmptyReader { isPickerPresented = true }
+    private var tools: some View {
+        tool("Contents") { isContentsPresented = true }
+        if session.navigator != nil {
+            tool("Search") { session.search.open() }
         }
+        tool(session.isBookmarked ? "Bookmarked" : "Bookmark", isOn: session.isBookmarked) { session.toggleBookmark() }
+            .accessibilityLabel("Bookmark")
+            .accessibilityValue(session.isBookmarked ? "On" : "Off")
+        tool("Night", isOn: session.isNight) { withAppAnimation { session.isNight.toggle() } }
+            .accessibilityLabel("Night reading")
+            .accessibilityValue(session.isNight ? "On" : "Off")
+    }
+
+    private func tool(_ title: String, isOn: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.word(size: 15, weight: isOn ? .semibold : .medium, color: isOn ? AppColor.accent : AppColor.ink))
     }
 }
 
-private struct EmptyReader: View {
-    let onOpen: () -> Void
+/// The page number at the right edge. It is also the way to travel: drag it, tap it, or swipe up and down in VoiceOver.
+private struct PageTab: View {
+    let session: ReaderSession
+    @State private var isDragging = false
+    @State private var isAsking = false
+    @State private var draft = ""
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.lg) {
-                Text("Open a PDF")
-                    .displayStyle(44)
-                    .accessibilityAddTraits(.isHeader)
-                Text("\(AppInfo.name) works on its own copy. The file you pick is never changed.")
-                    .font(AppFont.body)
-                    .foregroundStyle(AppColor.inkSoft)
-                Button("Open", action: onOpen)
-                    .buttonStyle(.appPrimary)
+        GeometryReader { proxy in
+            let top = ReaderMetrics.topBar + Spacing.lg
+            let length = max(1, proxy.size.height - top - ReaderMetrics.dock - Spacing.xl - minimumTarget)
+            let fraction = CGFloat(session.currentPage) / CGFloat(max(session.pageCount - 1, 1))
+            label
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .offset(y: top + length * fraction)
+                .gesture(
+                    DragGesture(minimumDistance: 4, coordinateSpace: .named("pages"))
+                        .onChanged { value in
+                            if !isDragging { withAppAnimation { isDragging = true } }
+                            let place = (value.location.y - top - minimumTarget / 2) / length
+                            session.scrub(to: Int((min(max(place, 0), 1) * CGFloat(session.pageCount - 1)).rounded()))
+                        }
+                        .onEnded { _ in
+                            withAppAnimation { isDragging = false }
+                            session.endScrubbing()
+                        }
+                )
+        }
+        .coordinateSpace(name: "pages")
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .alert("Go to page", isPresented: $isAsking) {
+            TextField("1 to \(session.pageCount)", text: $draft)
+                .keyboardType(.numberPad)
+            Button("Go") {
+                if let page = Int(draft.trimmingCharacters(in: .whitespaces)) { session.go(to: page - 1) }
             }
-            .padding(.horizontal, Spacing.screen)
-            .padding(.top, Spacing.xxl)
+            Button("Cancel", role: .cancel) {}
         }
     }
-}
 
-private struct EditingUnavailableNote: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Editing isn't available yet")
-                .font(AppFont.ui(15, weight: .semibold, relativeTo: .subheadline))
+    private var label: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.xxs) {
+            Text("\(session.currentPage + 1)")
+                .font(isDragging ? AppFont.display(44, relativeTo: .body) : AppFont.ui(15, weight: .semibold, relativeTo: .subheadline))
                 .foregroundStyle(AppColor.ink)
-            Text("This version can only show and export the file.")
-                .font(AppFont.footnote)
+            Text("of \(session.pageCount)")
+                .font(AppFont.ui(13, relativeTo: .subheadline))
                 .foregroundStyle(AppColor.inkSoft)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Spacing.screen)
-        .padding(.vertical, Spacing.sm)
-        .background(AppColor.paper)
-        .overlay(alignment: .top) { AppColor.hairline.frame(height: 1) }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct PageList: View {
-    let title: String
-    let document: any OpenDocument
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: Spacing.md) {
-                Text(title)
-                    .labelStyle()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityAddTraits(.isHeader)
-                ForEach(document.pageSizes.indices, id: \.self) { index in
-                    PageView(document: document, index: index)
-                }
-            }
-            .padding(Spacing.md)
+        .monospacedDigit()
+        .padding(.leading, Spacing.sm)
+        .padding(.trailing, Spacing.sm)
+        .frame(minHeight: isDragging ? 64 : 36)
+        .floatingSurface(in: UnevenRoundedRectangle(topLeadingRadius: Radius.md, bottomLeadingRadius: Radius.md, style: .continuous), isSolid: true)
+        .frame(minHeight: minimumTarget)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            draft = ""
+            isAsking = true
         }
-    }
-}
-
-private struct PageView: View {
-    let document: any OpenDocument
-    let index: Int
-
-    @Environment(\.displayScale) private var displayScale
-    @State private var image: CGImage?
-    @State private var failed = false
-
-    var body: some View {
-        let size = document.pageSizes[index]
-        GeometryReader { proxy in
-            ZStack {
-                Color.white
-                if let image {
-                    Image(decorative: image, scale: displayScale).resizable()
-                } else if failed {
-                    Text("This page couldn't be drawn.")
-                        .font(AppFont.footnote)
-                        .foregroundStyle(.black)
-                }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Page")
+        .accessibilityValue("\(session.currentPage + 1) of \(session.pageCount)")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Goes to a page by its number")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: session.go(to: session.currentPage + 1)
+            case .decrement: session.go(to: session.currentPage - 1)
+            @unknown default: break
             }
-            .task(id: proxy.size.width) {
-                let width = Int((proxy.size.width * displayScale).rounded())
-                guard width > 0 else { return }
-                do {
-                    let rendered = try await document.renderPage(index, pixelWidth: width)
-                    if !Task.isCancelled { image = rendered }
-                } catch {
-                    failed = !Task.isCancelled && image == nil
-                }
-            }
-            .onDisappear { image = nil }
         }
-        .aspectRatio(size.width / size.height, contentMode: .fit)
-        .overlay { Rectangle().strokeBorder(AppColor.hairline, lineWidth: 1) }
-        .accessibilityElement()
-        .accessibilityLabel("Page \(index + 1) of \(document.pageSizes.count)")
+        .accessibilityAction {
+            draft = ""
+            isAsking = true
+        }
     }
 }

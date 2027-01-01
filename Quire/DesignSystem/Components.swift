@@ -45,14 +45,14 @@ struct AppButtonStyle: ButtonStyle {
         configuration.label
             .font(AppFont.button)
             .multilineTextAlignment(.center)
-            .foregroundStyle(prominent ? AppColor.onAccent : AppColor.ink)
+            .foregroundStyle(prominent ? AppColor.onButton : AppColor.ink)
             .padding(.vertical, 14)
             .padding(.horizontal, Spacing.lg)
             .frame(maxWidth: .infinity, minHeight: 50)
             .background {
                 let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
                 if prominent {
-                    shape.fill(AppColor.accent)
+                    shape.fill(AppColor.button)
                 } else {
                     shape.strokeBorder(AppColor.hairline, lineWidth: 1)
                 }
@@ -81,5 +81,77 @@ struct ProgressRing: View {
         }
         .appAnimation(value: progress)
         .accessibilityLabel("\(Int((progress * 100).rounded())) percent")
+    }
+}
+
+/// A control that is just its word, with a full-size touch area.
+struct WordButtonStyle: ButtonStyle {
+    var size: CGFloat = 17
+    var weight: AppFont.Weight = .medium
+    var color = AppColor.ink
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(AppFont.ui(size, weight: weight))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .frame(minWidth: minimumTarget, minHeight: minimumTarget)
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.5 : 1) : 0.35)
+    }
+}
+
+extension ButtonStyle where Self == WordButtonStyle {
+    static var word: WordButtonStyle { WordButtonStyle() }
+    static var accentWord: WordButtonStyle { WordButtonStyle(weight: .semibold, color: AppColor.accent) }
+    static func word(size: CGFloat, weight: AppFont.Weight = .medium, color: Color = AppColor.ink) -> WordButtonStyle {
+        WordButtonStyle(size: size, weight: weight, color: color)
+    }
+}
+
+struct Hairline: View {
+    var body: some View {
+        AppColor.hairline.frame(height: 1).accessibilityHidden(true)
+    }
+}
+
+struct WordField: View {
+    let prompt: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 0) {
+            TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(AppColor.inkSoft))
+                .font(AppFont.body)
+                .foregroundStyle(AppColor.ink)
+                .autocorrectionDisabled()
+                .frame(minHeight: minimumTarget)
+            if !text.isEmpty {
+                Button("Clear") { text = "" }
+                    .buttonStyle(.word(size: 15, color: AppColor.inkSoft))
+            }
+        }
+    }
+}
+
+/// The head of a sheet: what it is, and the way out.
+struct SheetHeader: View {
+    let title: String
+    var close = "Close"
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .displayStyle(32)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: Spacing.md)
+            Button(close, action: onClose).buttonStyle(.word)
+        }
+        .padding(.horizontal, Spacing.screen)
+        .padding(.top, Spacing.lg)
+        .padding(.bottom, Spacing.xs)
     }
 }

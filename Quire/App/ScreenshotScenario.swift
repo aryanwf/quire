@@ -2,17 +2,49 @@
 import SwiftUI
 
 /// Puts the app into a state for CI screenshots: `simctl launch <device> <bundle id> -screenshot settings`.
-/// Simulator only, so it isn't part of the released app. The states are real: the update messages come from a
-/// real check and a real attempt.
+/// Simulator only, so it isn't part of the released app. The states are real: documents are imported and opened the
+/// normal way, and the update messages come from a real check and a real attempt.
+///
+/// -documents <folder>  imports every PDF in it, in the order of their paths
+/// -document <title>    opens that one
+/// -page <number>       goes to that page
+/// -landscape YES       turns the phone
 enum ScreenshotScenario {
+    static var current: String? { UserDefaults.standard.string(forKey: "screenshot") }
+
+    /// Returns whether the scenario decides what is on the screen.
     @MainActor
-    static func run(reader: ReaderModel, isSettingsPresented: Binding<Bool>) async {
+    static func run(library: LibraryModel, isSettingsPresented: Binding<Bool>) async -> Bool {
         let defaults = UserDefaults.standard
-        if let path = defaults.string(forKey: "document") {
-            await reader.open(URL(fileURLWithPath: path))
+        await library.load()
+        if defaults.bool(forKey: "landscape"), let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+            try? await Task.sleep(for: .seconds(1))
         }
-        switch defaults.string(forKey: "screenshot") {
-        case "settings":
+        if let folder = defaults.string(forKey: "documents") {
+            let paths = (try? FileManager.default.subpathsOfDirectory(atPath: folder)) ?? []
+            for path in paths.filter({ $0.hasSuffix(".pdf") }).sorted() {
+                await library.open(URL(fileURLWithPath: folder).appendingPathComponent(path))
+                // Long documents look as if someone is reading them.
+                if let reader = library.reader, reader.pageCount > 20 {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    reader.go(to: reader.pageCount / 7)
+                }
+            }
+            library.closeReader()
+        }
+        if let title = defaults.string(forKey: "document"), let record = library.records.first(where: { $0.title == title }) {
+            await library.open(record.id)
+            try? await Task.sleep(for: .seconds(1))
+        }
+        if let reader = library.reader { await show(reader) }
+
+        switch current {
+        case "deleted":
+            if let record = library.shelf.last { library.delete(record.id) }
+        case "message":
+            library.message = DocumentError.cannotStore("there is no space left on this iPhone").localizedDescription
+        case "settings", "updates", "acknowledgements":
             isSettingsPresented.wrappedValue = true
         case "update-check":
             await UpdateManager.shared.checkForUpdates(userInitiated: true)
@@ -20,6 +52,42 @@ enum ScreenshotScenario {
         case "update-failed":
             UpdateManager.shared.presentSheet()
             UpdateManager.shared.startUpdate()
+        default:
+            break
+        }
+        return current != nil
+    }
+
+    @MainActor
+    private static func show(_ reader: ReaderSession) async {
+        let defaults = UserDefaults.standard
+        reader.isNight = current == "night"
+        let page = defaults.integer(forKey: "page")
+        if page > 0 { reader.go(to: page - 1) }
+        await reader.prepare()
+        try? await Task.sleep(for: .milliseconds(300))
+        switch current {
+        case "bare", "night":
+            reader.setControls(visible: false)
+        case "zoomed":
+            reader.setControls(visible: false)
+            reader.canvas?.zoomForScreenshot(page: reader.currentPage)
+        case "bookmark":
+            if !reader.isBookmarked { reader.toggleBookmark() }
+        case "tour":
+            // Every seventh page, long enough for each to be drawn, then far into one of them.
+            for page in stride(from: 0, to: reader.pageCount, by: 7) {
+                reader.go(to: page)
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            reader.canvas?.zoomForScreenshot(page: reader.currentPage)
+        case "pages":
+            reader.mode = .pages
+        case "search", "search-hit":
+            reader.search.open()
+            reader.search.query = defaults.string(forKey: "words") ?? ""
+            try? await Task.sleep(for: .seconds(2))
+            if current == "search-hit" { reader.showHit(1) }
         default:
             break
         }

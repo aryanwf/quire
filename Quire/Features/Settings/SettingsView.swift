@@ -1,27 +1,42 @@
 import SwiftUI
 
 struct SettingsView: View {
+    let library: LibraryModel
     @Environment(\.dismiss) private var dismiss
+    @State private var path: [Page] = []
+
+    enum Page: Hashable { case updates, recentlyDeleted, acknowledgements }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                UpdateSettingsSection()
-                    .listRowBackground(AppColor.surface)
+        NavigationStack(path: $path) {
+            List {
+                Section {
+                    Text("Your documents stay on this iPhone. There is no account and no tracking, and only the check for updates goes online.")
+                    Text("Inside LiveContainer, other apps can read \(AppInfo.name)'s files. For sensitive documents, install \(AppInfo.name) separately with SideStore.")
+                } header: {
+                    SettingsHead("Privacy")
+                }
+                .plainRow()
 
                 Section {
-                    NavigationLink("Font licences") { FontLicencesView() }
+                    ValueRow("Documents", library.storageUsed.formatted(.byteCount(style: .file)))
+                    NavigationLink(value: Page.recentlyDeleted) {
+                        ValueRow("Recently deleted", library.recentlyDeleted.isEmpty ? "None" : "\(library.recentlyDeleted.count)")
+                    }
                 } header: {
-                    Text("About").foregroundStyle(AppColor.inkSoft)
-                } footer: {
-                    Text("Inside LiveContainer, other apps can read \(AppInfo.name)'s files. For sensitive documents, install \(AppInfo.name) separately with SideStore.")
-                        .foregroundStyle(AppColor.inkSoft)
+                    SettingsHead("Storage")
                 }
-                .listRowBackground(AppColor.surface)
+                .plainRow()
+
+                Section {
+                    NavigationLink(value: Page.updates) { ValueRow("Updates", updateState) }
+                    NavigationLink("Acknowledgements", value: Page.acknowledgements)
+                } header: {
+                    SettingsHead("About")
+                }
+                .plainRow()
             }
-            .font(AppFont.body)
-            .scrollContentBackground(.hidden)
-            .paperBackground()
+            .settingsList()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -29,14 +44,83 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .navigationDestination(for: Page.self) { page in
+                switch page {
+                case .updates:
+                    List { UpdateSettingsSection().plainRow() }
+                        .settingsList()
+                        .navigationTitle("Updates")
+                        .navigationBarTitleDisplayMode(.inline)
+                case .recentlyDeleted:
+                    RecentlyDeletedList(library: library)
+                        .paperBackground()
+                        .navigationTitle("Recently deleted")
+                        .navigationBarTitleDisplayMode(.inline)
+                case .acknowledgements:
+                    AcknowledgementsView()
+                }
+            }
         }
         .tint(AppColor.accent)
+        #if targetEnvironment(simulator)
+        .onAppear {
+            switch ScreenshotScenario.current {
+            case "updates", "update-check": path = [.updates]
+            case "acknowledgements": path = [.acknowledgements]
+            default: break
+            }
+        }
+        #endif
+    }
+
+    private var updateState: String {
+        let updater = UpdateManager.shared
+        if updater.installState == .installed { return "Restart to finish" }
+        if updater.isUpdateAvailable, let manifest = updater.manifest { return "\(manifest.version) is ready" }
+        return LocalVersion.display
+    }
+}
+
+struct SettingsHead: View {
+    let title: String
+
+    init(_ title: String) {
+        self.title = title
+    }
+
+    var body: some View {
+        Text(title)
+            .font(AppFont.display(24, relativeTo: .title3))
+            .foregroundStyle(AppColor.ink)
+            .textCase(nil)
+            .padding(.top, Spacing.md)
+            .listRowInsets(EdgeInsets(top: Spacing.xs, leading: Spacing.screen, bottom: Spacing.xs, trailing: Spacing.screen))
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+extension View {
+    /// Rows lie on the paper, divided by hairlines.
+    func plainRow() -> some View {
+        listRowBackground(AppColor.paper)
+            .listRowSeparatorTint(AppColor.hairline)
+            .listRowInsets(EdgeInsets(top: Spacing.sm, leading: Spacing.screen, bottom: Spacing.sm, trailing: Spacing.screen))
+    }
+
+    func settingsList() -> some View {
+        listStyle(.grouped)
+            .listSectionSpacing(Spacing.xs)
+            .font(AppFont.body)
+            .foregroundStyle(AppColor.ink)
+            .scrollContentBackground(.hidden)
+            .paperBackground()
     }
 }
 
 struct ValueRow: View {
     let title: String
     let value: String
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ title: String, _ value: String) {
         self.title = title
@@ -44,32 +128,16 @@ struct ValueRow: View {
     }
 
     var body: some View {
-        LabeledContent(title) {
-            Text(value).foregroundStyle(AppColor.inkSoft)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Spacing.md))
+        layout {
+            Text(title)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(value)
+                .foregroundStyle(AppColor.inkSoft)
+                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
         }
-    }
-}
-
-private struct FontLicencesView: View {
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.lg) {
-                ForEach(["OFL-InstrumentSerif", "OFL-InstrumentSans"], id: \.self) { name in
-                    Text(text(name))
-                        .font(AppFont.footnote)
-                        .foregroundStyle(AppColor.ink)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Spacing.screen)
-        }
-        .paperBackground()
-        .navigationTitle("Font licences")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func text(_ name: String) -> String {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "txt") else { return "" }
-        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        .accessibilityElement(children: .combine)
     }
 }

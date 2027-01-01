@@ -2,34 +2,57 @@ import SwiftUI
 
 @main
 struct QuireApp: App {
-    @State private var reader = ReaderModel()
+    init() {
+        Appearance.useAppFonts()
+    }
+
+    @State private var library = LibraryModel()
 
     var body: some Scene {
         WindowGroup {
-            RootView(reader: reader)
+            RootView(library: library)
         }
     }
 }
 
 struct RootView: View {
-    let reader: ReaderModel
+    @Bindable var library: LibraryModel
     @State private var isSettingsPresented = false
 
     var body: some View {
-        ReaderView(model: reader, isSettingsPresented: $isSettingsPresented)
-            .tint(AppColor.accent)
-            .sheet(isPresented: $isSettingsPresented) { SettingsView() }
-            .modifier(UpdateHost())
-            .onOpenURL { url in
-                guard url.isFileURL else { return }
-                isSettingsPresented = false
-                Task { await reader.open(url) }
+        ZStack {
+            LibraryView(library: library, isSettingsPresented: $isSettingsPresented)
+                .accessibilityHidden(isDocumentOpen)
+            if let reader = library.reader {
+                ReaderView(session: reader, library: library)
+                    .id(ObjectIdentifier(reader))
+                    .transition(.opacity)
+            } else if let id = library.blocked, let record = library.record(id) {
+                BlockedDocumentView(library: library, record: record)
+                    .transition(.opacity)
             }
-            .task {
-                #if targetEnvironment(simulator)
-                await ScreenshotScenario.run(reader: reader, isSettingsPresented: $isSettingsPresented)
-                #endif
-                await reader.restoreLastDocument()
-            }
+        }
+        .tint(AppColor.accent)
+        .onChange(of: library.reader?.isNight == true, initial: true) { _, isNight in Appearance.setNight(isNight) }
+        .sheet(isPresented: $isSettingsPresented) { SettingsView(library: library) }
+        .alert("That didn't work", isPresented: Binding(get: { library.message != nil }, set: { if !$0 { library.message = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(library.message ?? "")
+        }
+        .modifier(UpdateHost())
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            isSettingsPresented = false
+            Task { await library.open(url) }
+        }
+        .task {
+            #if targetEnvironment(simulator)
+            if await ScreenshotScenario.run(library: library, isSettingsPresented: $isSettingsPresented) { return }
+            #endif
+            await library.restoreLastDocument()
+        }
     }
+
+    private var isDocumentOpen: Bool { library.reader != nil || library.blocked != nil }
 }
