@@ -143,6 +143,7 @@ typedef struct qc_letter {
   qc_step step;
   const char *font_name;
   const char *detail;    /* why it was refused, or where the font came from */
+  int unsupported;       /* refused, and no other font would change that: a script that needs shaping, an emoji */
 } qc_letter;
 
 typedef struct qc_candidate {

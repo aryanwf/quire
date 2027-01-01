@@ -173,7 +173,7 @@ struct LineBar: View {
                 Hairline()
                 MatchLine(session: session, importFont: importFont)
             }
-            if session.label.action == .importFont, !isStyling { putBack.frame(maxWidth: .infinity, alignment: .leading) }
+            if [.importFont, .takeAway].contains(session.label.action), !isStyling { putBack.frame(maxWidth: .infinity, alignment: .leading) }
             if let note = editing.fontNote { sentence(note) }
             if !session.notes.isEmpty { sentence(session.notes.map(\.text).joined(separator: " ")) }
         }

@@ -600,7 +600,7 @@ qc_status qc_plan_get_info(const qc_plan *p, qc_plan_info *out) {
 qc_status qc_plan_get_letter(const qc_plan *p, int i, qc_letter *out) {
   if (!p || !out || i < 0 || i >= int(p->plan.letters.size())) return QC_ERR_ARGUMENT;
   const PlanLetter &l = p->plan.letters[i];
-  *out = {p->letterText[i].c_str(), l.step, l.font.c_str(), l.detail.c_str()};
+  *out = {p->letterText[i].c_str(), l.step, l.font.c_str(), l.detail.c_str(), l.unsupported};
   return QC_OK;
 }
 

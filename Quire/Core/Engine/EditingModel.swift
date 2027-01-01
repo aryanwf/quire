@@ -163,6 +163,8 @@ struct PlannedLetter: Equatable, Sendable {
     let fontName: String
     /// Why it was refused, or where its font came from. Can be empty.
     let explanation: String
+    /// Refused, and no other font would change that.
+    var isUnsupported = false
 }
 
 /// A font that could draw the missing letters, compared with the one in the file.

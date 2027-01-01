@@ -513,9 +513,12 @@ bool Planner::resolve(NewLetter &n, PlanLetter &report) {
     return true;
   }
   char32_t c = n.text[0];
-  if (c == U'\uFFFD' || isComplexScript(c)) {
+  const bool emoji = c >= 0x1F000 && c < 0x20000;
+  if (c == U'\uFFFD' || isComplexScript(c) || emoji) {
     report.step = QC_STEP_REFUSED;
+    report.unsupported = true;
     report.detail = c == U'\uFFFD' ? "The new text contains an unknown letter."
+                    : emoji         ? "Emoji are pictures, which a line of text can't hold."
                                    : "This script needs shaping, which isn't supported yet.";
     return false;
   }
@@ -929,7 +932,8 @@ Plan Planner::run() {
     plan_.letters.push_back(std::move(l));
   }
   if (!missing.empty()) {
-    rankCandidates(missing);
+    if (std::none_of(plan_.letters.begin(), plan_.letters.end(), [](const PlanLetter &l) { return l.unsupported; }))
+      rankCandidates(missing);
     plan_.message = firstWhy;
     for (auto &s : plan_.slots)
       if (s.kept < 0 && s.fresh.source == NewLetter::Gap && !s.fresh.isSpace()) s.fresh.width = usualWidth(*opOf(s.fresh.style).font);

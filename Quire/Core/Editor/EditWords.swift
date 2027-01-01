@@ -2,7 +2,7 @@ import Foundation
 
 /// The label above the keyboard: which font draws the line, and how it came to have every letter.
 struct FontLabel: Equatable, Sendable {
-    enum Action: Equatable, Sendable { case none, chooseMatch, importFont }
+    enum Action: Equatable, Sendable { case none, chooseMatch, importFont, takeAway }
 
     let font: String
     let source: String
@@ -28,6 +28,8 @@ struct FontLabel: Equatable, Sendable {
             self.init(font: original, source: "Completed from your fonts")
         case .matched:
             self.init(font: original, source: "\(Self.quoted(plan.letters.filter { $0.step == .matched })) from \(plan.fontName)")
+        case .refused where plan.refusedLetters.contains(where: \.isUnsupported):
+            self.init(font: Self.quoted(plan.refusedLetters.filter(\.isUnsupported)), source: "Can't be added yet", action: .takeAway)
         case .refused:
             let missing = Self.quoted(plan.refusedLetters), few = Set(plan.refusedLetters.map(\.text)).count == 1
             let canMatch = plan.candidates.contains { $0.isAllowed }

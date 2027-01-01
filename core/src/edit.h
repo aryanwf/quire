@@ -37,6 +37,7 @@ struct Slot {
 struct PlanLetter {
   std::u32string text;
   qc_step step = QC_STEP_KEPT;
+  bool unsupported = false;  // no font would help
   std::string font, detail;
 };
 

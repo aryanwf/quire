@@ -313,6 +313,19 @@ final class LineSessionTests: EngineTestCase {
         XCTAssertEqual(session.label.action, .importFont)
     }
 
+    func testNoFontIsOfferedForLettersThatNoneCanGive() async throws {
+        let (session, _) = try await begin(fonts: appFonts("Instrument"))
+        for letter in ["ש", "😀", "ن"] {
+            type("Invoice total 120 " + letter, session)
+            await session.settle()
+            XCTAssertEqual(session.label.text, "“\(letter)” – Can't be added yet")
+            XCTAssertEqual(session.candidates, [])
+            await session.finish()
+            XCTAssertEqual(session.phase, .typing)
+        }
+        XCTAssertEqual(VersionStore(copy: copy).list(), [])
+    }
+
     func testAsksBeforeCoveringSomething() async throws {
         let (session, _) = try await begin(in: "obstacle.pdf")
         type("Invoice total 120 and thirty", session)

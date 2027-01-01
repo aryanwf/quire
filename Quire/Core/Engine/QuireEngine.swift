@@ -399,7 +399,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
             try check(qc_plan_get_letter(pointer, index, &letter))
             return PlannedLetter(
                 text: String(engine: letter.text), step: FontStep(letter.step), fontName: String(engine: letter.font_name),
-                explanation: String(engine: letter.detail)
+                explanation: String(engine: letter.detail), isUnsupported: letter.unsupported != 0
             )
         }
         let places = (0..<info.letter_count).compactMap { index -> LetterPlace? in
