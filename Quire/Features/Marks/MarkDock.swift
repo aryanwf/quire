@@ -1,0 +1,291 @@
+import PhotosUI
+import SwiftUI
+
+extension Marking {
+    /// Something to say or to ask takes the place of the tools.
+    var hasSentence: Bool { question != nil || problem != nil || isWaiting }
+}
+
+/// The row above the modes while marking. It is always one row, which shows what can be done next: the tools, the kinds of
+/// shapes or stamps, the colours, or what belongs to the selected mark.
+struct MarkDock: View {
+    let marking: Marking
+    let unlock: () -> Void
+    @State private var isPicking = false
+    @State private var picked: PhotosPickerItem?
+
+    var body: some View {
+        Group {
+            if let question = marking.question {
+                sentence(question) {
+                    word("Mark anyway", isMain: true) { marking.answer(true) }
+                    word("Cancel") { marking.answer(false) }
+                }
+            } else if marking.isWaiting {
+                sentence("Saving…") {}
+            } else if let problem = marking.problem {
+                sentence(problem) {
+                    if marking.draft?.refused.isEmpty == false {
+                        word("Try again") { marking.tryAgain() }
+                        word("Remove") { marking.removeRefused() }
+                    } else if marking.hasPending {
+                        word("Try again") { marking.tryAgain() }
+                    }
+                    word("OK") { marking.problem = nil }
+                }
+            } else if let obstacle = marking.obstacle {
+                sentence(obstacle) { if marking.isRestricted { word("Unlock", isMain: true, action: unlock) } }
+            } else if let selection = marking.selection {
+                row { selected(selection) }
+            } else {
+                switch marking.row {
+                case .tools: row { tools }
+                case .shapes: row { shapes }
+                case .stamps: row { stamps }
+                case .look: row { look }
+                }
+            }
+        }
+        .frame(minHeight: minimumTarget)
+        .photosPicker(isPresented: $isPicking, selection: $picked, matching: .images)
+        .onChange(of: picked) { _, item in
+            guard let item else { return }
+            picked = nil
+            Task {
+                guard let data = try? await item.loadTransferable(type: Data.self) else { return marking.problem = "This picture can't be read." }
+                await marking.placePicture(from: data)
+            }
+        }
+    }
+
+    // MARK: Layout
+
+    /// Spread over the width if it fits, otherwise a little smaller, and with large type it moves sideways.
+    private func row<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { content() }.environment(\.markRow, MarkRowStyle(size: 15, margin: 6, fills: true))
+            HStack(spacing: 0) { content() }.environment(\.markRow, MarkRowStyle(size: 14, margin: 3, fills: true))
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) { content() }.environment(\.markRow, MarkRowStyle(size: 15, margin: 12, fills: false))
+            }
+            .scrollIndicators(.hidden)
+        }
+        .padding(.horizontal, Spacing.xxs)
+    }
+
+    private func sentence<Buttons: View>(_ text: String, @ViewBuilder buttons: () -> Buttons) -> some View {
+        let label = Text(text)
+            .font(AppFont.ui(15, relativeTo: .subheadline))
+            .foregroundStyle(AppColor.inkSoft)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.updatesFrequently)
+        let choices = buttons()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.md) {
+                label.lineLimit(3).minimumScaleFactor(0.85).frame(minWidth: 150)
+                HStack(spacing: Spacing.sm) { choices }.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                label.fixedSize(horizontal: false, vertical: true).padding(.top, Spacing.sm)
+                HStack(spacing: Spacing.lg) { choices }
+            }
+        }
+        .padding(.horizontal, Spacing.md)
+    }
+
+    private func word(_ title: String, isMain: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).buttonStyle(.word(size: 15, weight: isMain ? .semibold : .medium, color: isMain ? AppColor.accent : AppColor.ink))
+    }
+
+    // MARK: Rows
+
+    @ViewBuilder
+    private var tools: some View {
+        MarkWord("Pen", isOn: marking.tool == .pen) { marking.choose(.pen) }
+            .accessibilityHint("With VoiceOver, double-tap and hold on the page, then draw")
+        MarkWord("Highlight", isOn: marking.tool == .highlight) { marking.choose(.highlight) }
+        MarkWord("Shapes", isOn: marking.tool.isShape) { marking.choose(marking.settings.shape) }
+        MarkWord("Note", isOn: marking.tool == .note) { marking.choose(.note) }
+        MarkWord("Stamp", isOn: marking.tool == .stamp) { marking.choose(.stamp) }
+        MarkWord("Erase", isOn: marking.tool == .erase) { marking.choose(.erase) }
+        colorDot
+    }
+
+    @ViewBuilder
+    private var colorDot: some View {
+        if marking.tool.hasColor {
+            let color = marking.settings[marking.tool.kind].color
+            MarkDot(color: color, isOn: false) { withAppAnimation { marking.row = .look } }
+                .accessibilityLabel("Colour, \(MarkColors.name(color))")
+        }
+    }
+
+    @ViewBuilder
+    private var shapes: some View {
+        back
+        ForEach(MarkTool.shapes, id: \.self) { shape in
+            MarkWord(shape.title, isOn: marking.tool == shape) { marking.choose(shape) }
+        }
+        colorDot
+    }
+
+    @ViewBuilder
+    private var stamps: some View {
+        back
+        ForEach(StampMaker.words, id: \.self) { stamp in
+            MarkWord(stamp, isOn: false) { marking.placeStamp(stamp) }
+        }
+        MarkWord("Picture", isOn: false) { isPicking = true }
+    }
+
+    private var back: some View {
+        MarkWord("Tools", isOn: false, isSoft: true) { withAppAnimation { marking.row = .tools } }
+    }
+
+    @ViewBuilder
+    private var look: some View {
+        let style = marking.settings[marking.tool.kind]
+        colors(style.color, of: marking.tool.kind)
+        if marking.tool.kind.isLine { widths(style.width) }
+    }
+
+    @ViewBuilder
+    private func selected(_ selection: PageMark) -> some View {
+        if selection.abilities.contains(.recolor) {
+            colors(selection.mark.color, of: selection.mark.kind)
+        }
+        if selection.mark.kind == .note, selection.abilities.contains(.write) || selection.mark.text != nil {
+            MarkWord("Edit", isOn: false) { if let page = marking.selected?.page { marking.open(selection, onPage: page) } }
+        }
+        if selection.abilities.contains(.delete) {
+            MarkWord("Delete", isOn: false) { if let page = marking.selected?.page { marking.delete(selection, onPage: page) } }
+        }
+        MarkWord("Done", isOn: false) { marking.select(nil) }
+    }
+
+    @ViewBuilder
+    private func colors(_ current: UInt32, of kind: Mark.Kind) -> some View {
+        ForEach(MarkColors.choices(for: kind), id: \.self) { color in
+            MarkDot(color: color, isOn: color == current) {
+                marking.setLook { $0.color = color }
+                leaveLook()
+            }
+            .accessibilityLabel(MarkColors.name(color).capitalizedFirst)
+            .accessibilityAddTraits(color == current ? .isSelected : [])
+        }
+    }
+
+    @ViewBuilder
+    private func widths(_ current: Double) -> some View {
+        AppColor.hairline.frame(width: 1, height: 22).padding(.horizontal, 2).accessibilityHidden(true)
+        ForEach(MarkSettings.widths, id: \.self) { choice in
+            MarkWidth(width: choice.width, isOn: choice.width == current) {
+                marking.setLook { $0.width = choice.width }
+                leaveLook()
+            }
+            .accessibilityLabel(choice.name)
+            .accessibilityAddTraits(choice.width == current ? .isSelected : [])
+        }
+    }
+
+    private func leaveLook() {
+        guard marking.selection == nil else { return }
+        withAppAnimation { marking.row = marking.tool.isShape ? .shapes : .tools }
+    }
+}
+
+// MARK: Parts of the row
+
+private struct MarkRowStyle {
+    var size: CGFloat = 15
+    /// Beside a word.
+    var margin: CGFloat = 6
+    /// The parts share the whole width.
+    var fills = true
+}
+
+private struct MarkRowKey: EnvironmentKey {
+    static let defaultValue = MarkRowStyle()
+}
+
+private extension EnvironmentValues {
+    var markRow: MarkRowStyle {
+        get { self[MarkRowKey.self] }
+        set { self[MarkRowKey.self] = newValue }
+    }
+}
+
+private struct MarkWord: View {
+    let title: String
+    let isOn: Bool
+    let isSoft: Bool
+    let action: () -> Void
+    @Environment(\.markRow) private var row
+
+    init(_ title: String, isOn: Bool, isSoft: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.isOn = isOn
+        self.isSoft = isSoft
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(AppFont.ui(row.size, weight: .medium, relativeTo: .subheadline))
+                .foregroundStyle(isSoft ? AppColor.inkSoft : AppColor.ink)
+                .lineLimit(1)
+                .fixedSize()
+                .overlay(alignment: .bottom) { if isOn { AppColor.accent.frame(height: 1.5).offset(y: 3) } }
+                .padding(.horizontal, row.margin)
+                .frame(maxWidth: row.fills ? .infinity : nil, minHeight: minimumTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+private struct MarkDot: View {
+    let color: UInt32
+    let isOn: Bool
+    let action: () -> Void
+    @Environment(\.markRow) private var row
+
+    var body: some View {
+        Button(action: action) {
+            Circle()
+                .fill(Color(cgColor: MarkLayers.color(color, isNight: false)))
+                .overlay { Circle().strokeBorder(AppColor.ink.opacity(0.25), lineWidth: 1) }
+                .frame(width: 20, height: 20)
+                .padding(3)
+                .overlay { if isOn { Circle().strokeBorder(AppColor.accent, lineWidth: 1.5) } }
+                .padding(.horizontal, row.fills ? 2 : 9)
+                .frame(maxWidth: row.fills ? .infinity : nil, minHeight: minimumTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// A piece of a line as thick as it draws.
+private struct MarkWidth: View {
+    let width: Double
+    let isOn: Bool
+    let action: () -> Void
+    @Environment(\.markRow) private var row
+
+    var body: some View {
+        Button(action: action) {
+            Capsule()
+                .fill(AppColor.ink)
+                .frame(width: 20, height: CGFloat(width) * 1.5)
+                .frame(height: 20)
+                .overlay(alignment: .bottom) { if isOn { AppColor.accent.frame(height: 1.5).offset(y: 3) } }
+                .padding(.horizontal, row.fills ? 3 : 12)
+                .frame(maxWidth: row.fills ? .infinity : nil, minHeight: minimumTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}

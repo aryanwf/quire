@@ -50,7 +50,9 @@ final class LineEditing {
     /// The page and everything else that reads the file have to be loaded again.
     @ObservationIgnored var onChange: (() -> Void)?
     /// Changes the stored file while it is closed, and opens it again. For states that the open document can't show.
-    @ObservationIgnored var reopen: ((@escaping @Sendable () throws -> Void) async throws -> Void)?
+    @ObservationIgnored var reopen: ((@escaping @Sendable () async throws -> Void) async throws -> Void)?
+    /// Stores marks that are waiting, so that they come before the next change. Lines are read after that.
+    @ObservationIgnored var beforeReading: (() async -> Void)?
     @ObservationIgnored private let pageSizes: [CGSize]
     @ObservationIgnored private let gate: WriteGate
     /// Called once the change is on the disk, also if the reader was closed in the meantime.
@@ -94,10 +96,15 @@ final class LineEditing {
     /// The page whose lines VoiceOver finds.
     var spokenPage: Int? { isOn && session == nil && editor != nil && !isStoring ? page : nil }
 
-    private func readSteps() {
+    func readSteps() {
         steps = versions.steps()
         hasHistory = !versions.list().isEmpty
         canCompare = versions.stateBeforeLineEdits() != nil
+    }
+
+    /// Marks were stored, which is a step, too.
+    func stepsChanged(to steps: HistorySteps) {
+        if steps != self.steps { self.steps = steps }
     }
 
     private func modeChanged() {
@@ -111,7 +118,8 @@ final class LineEditing {
         guard let editor else { return note = problem ?? "" }
         note = Self.hint
         Task {
-            guard let state = try? await editor.state() else { return }
+            await beforeReading?()
+            guard isOn, let state = try? await editor.state() else { return }
             isRestricted = !state.isEditingAllowed
             if isRestricted { note = EngineError.notAllowed.localizedDescription }
             // Read ahead, so that the first tap is answered at once.
@@ -140,6 +148,7 @@ final class LineEditing {
         finding = Task {
             guard let editor else { return show(Callout(text: problem ?? "", page: page, point: place)) }
             do {
+                await beforeReading?()
                 let found = try await editor.page(page)
                 try Task.checkCancellation()
                 if let line = LineFinder.line(at: point, in: found.lines, reach: reach) {
@@ -163,11 +172,17 @@ final class LineEditing {
         guard !isStoring, !isTyping, hasLooked else { return }
         if let refusal = line.refusal { return announce(refusal.explanation) }
         finding?.cancel()
-        finding = Task { await open(line, among: lines(onPage: line.page)) }
+        finding = Task {
+            let lines = await lines(onPage: line.page)
+            // Found before marks were stored, it would be out of date.
+            guard let now = lines.first(where: { $0.id == line.id && $0.text == line.text }) else { return }
+            await open(now, among: lines)
+        }
     }
 
     func lines(onPage page: Int) async -> [EditableLine] {
-        (try? await editor?.page(page).lines) ?? []
+        await beforeReading?()
+        return (try? await editor?.page(page).lines) ?? []
     }
 
     private func show(_ callout: Callout) {
@@ -312,45 +327,57 @@ final class LineEditing {
 
     // MARK: Undo, redo and earlier versions
 
-    func undo() {
-        let versions = versions
-        step("Undone", { try await $0.undo() }, closed: { _ = try versions.undo() })
-    }
+    func undo() { Task { await travel(isBack: true) } }
+    func redo() { Task { await travel(isBack: false) } }
 
-    func redo() {
-        let versions = versions
-        step("Redone", { try await $0.redo() }, closed: { _ = try versions.redo() })
+    /// One step through the stored history. Returns what there is to tell beyond that it was done, as a sentence.
+    @discardableResult
+    func travel(isBack: Bool) async -> String? {
+        let copy = copy
+        if isBack { return await step("Undone", { try await $0.undo() }, closed: { _ = try await EditSaver.undo(closed: copy) }) }
+        return await step("Redone", { try await $0.redo() }, closed: { _ = try await EditSaver.redo(closed: copy) })
     }
 
     /// nil is the original.
     func restore(_ version: DocumentVersion?) {
         let versions = versions
-        if let version {
-            step("The earlier version is back", { try await $0.restore(version) }, closed: { try versions.restore(version) })
-        } else {
-            step("The original is back", { try await $0.restoreOriginal() }, closed: { try versions.restoreOriginal() })
+        Task {
+            if let version {
+                await step("The earlier version is back", { try await $0.restore(version) }, closed: { try versions.restore(version) })
+            } else {
+                await step("The original is back", { try await $0.restoreOriginal() }, closed: { try versions.restoreOriginal() })
+            }
         }
     }
 
+    @discardableResult
     private func step(
-        _ done: String, _ work: @escaping @Sendable (EditSaver) async throws -> EditingState, closed: @escaping @Sendable () throws -> Void
-    ) {
-        guard !isStoring, !isTyping else { return }
+        _ done: String, _ work: @escaping @Sendable (EditSaver) async throws -> EditingState, closed: @escaping @Sendable () async throws -> Void
+    ) async -> String? {
+        guard !isStoring, !isTyping else { return nil }
         callout = nil
-        Task {
+        isStoring = true
+        await beforeReading?()
+        isStoring = false
+        do {
+            guard let saver else { throw EngineError.needsReopening }
+            let state = try await change { try await work(saver) }
+            note = state.note ?? done
+            Haptics.impact()
+            return state.note
+        } catch EngineError.needsReopening {
+            isStoring = true
+            defer { isStoring = false }
             do {
-                guard let saver else { throw EngineError.needsReopening }
-                try await change { try await work(saver) }
-                note = done
-                Haptics.impact()
-            } catch EngineError.needsReopening {
-                isStoring = true
-                defer { isStoring = false }
-                do { try await reopen?(closed) } catch { note = error.localizedDescription }
+                try await reopen?(closed)
+                return nil
             } catch {
                 note = error.localizedDescription
             }
+        } catch {
+            note = error.localizedDescription
         }
+        return note
     }
 
     @discardableResult

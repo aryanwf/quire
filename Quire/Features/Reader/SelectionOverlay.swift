@@ -12,6 +12,8 @@ final class SelectionOverlay: UIView, PageOverlay, UIEditMenuInteractionDelegate
     private var anchor: CGPoint?
     /// What the finger first rested on.
     private var word: PageSelection?
+    /// Which way it runs, for marks on it.
+    private var turn = 0
     private var finding: Task<Void, Never>?
     private var wanted: CGPoint?
 
@@ -54,6 +56,7 @@ final class SelectionOverlay: UIView, PageOverlay, UIEditMenuInteractionDelegate
                 self.selected = word
                 self.word = word
                 Haptics.selection()
+                self.findTurn(of: word)
             }
         case .changed:
             // The finger goes on without having left the page.
@@ -74,6 +77,14 @@ final class SelectionOverlay: UIView, PageOverlay, UIEditMenuInteractionDelegate
                 UIAccessibility.post(notification: .announcement, argument: self?.selected?.text)
             }
         default: break
+        }
+    }
+
+    private func findTurn(of word: PageSelection) {
+        turn = 0
+        Task { [weak self] in
+            let turn = await self?.session?.marking.turn(of: word) ?? 0
+            if self?.word == word { self?.turn = turn }
         }
     }
 
@@ -146,17 +157,33 @@ final class SelectionOverlay: UIView, PageOverlay, UIEditMenuInteractionDelegate
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
         guard let selected, let session else { return nil }
-        // One line at a time is what can be changed, and the word says so.
-        var actions = [UIAction(title: selected.areas.count > 1 ? "Edit first line" : "Edit") { [weak self] _ in
-            self?.clear()
-            session.edit(selected)
-        }]
+        let marking = session.marking, turn = turn
+        var actions: [UIAction] = []
+        func mark(_ kind: Mark.Kind, _ title: String, _ removal: String) {
+            guard marking.canMark else { return }
+            actions.append(UIAction(title: marking.isMarked(selected, as: kind, turn: turn) ? removal : title) { [weak self] _ in
+                self?.clear()
+                // Usually known by now.
+                Task {
+                    await marking.look(at: selected.page)
+                    marking.mark(selected, as: kind, turn: await marking.turn(of: selected))
+                }
+            })
+        }
+        mark(.highlight, "Highlight", "Remove highlight")
         if selected.canCopy {
             actions.append(UIAction(title: "Copy") { [weak self] _ in
                 UIPasteboard.general.string = selected.text
                 self?.clear()
             })
         }
+        // One line at a time is what can be changed, and the word says so.
+        actions.append(UIAction(title: selected.areas.count > 1 ? "Edit first line" : "Edit") { [weak self] _ in
+            self?.clear()
+            session.edit(selected)
+        })
+        mark(.underline, "Underline", "Remove underline")
+        mark(.strikeout, "Strike through", "Remove strikethrough")
         return UIMenu(children: actions)
     }
 

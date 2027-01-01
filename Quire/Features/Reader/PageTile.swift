@@ -8,6 +8,8 @@ final class PageTile: UIView {
     var onPicture: (() -> Void)?
     /// Shows what the document says now, at the sharpness asked for.
     var isCurrent: Bool { !isDrawing && !isSharpening }
+    /// Called once, as soon as that is so, or when the page goes away.
+    var onCurrent: (() -> Void)?
     private var isDrawing = false
     private var isSharpening = false
     private let detail = CALayer()
@@ -51,9 +53,19 @@ final class PageTile: UIView {
         drawing?.cancel()
         sharpening?.cancel()
         reading?.cancel()
+        isDrawing = false
+        isSharpening = false
+        tellIfCurrent()
     }
 
-    func draw(with pictures: PagePictures, pixelWidth: Int, isNight: Bool, after delay: Duration?) {
+    func tellIfCurrent() {
+        guard isCurrent, let tell = onCurrent else { return }
+        onCurrent = nil
+        tell()
+    }
+
+    /// With `keepsDetail`, the sharp picture stays until the next one, because only a little has changed.
+    func draw(with pictures: PagePictures, pixelWidth: Int, isNight: Bool, after delay: Duration?, keepsDetail: Bool = false) {
         drawing?.cancel()
         sharpening?.cancel()
         backgroundColor = isNight ? AppColor.nightPage : .white
@@ -65,7 +77,7 @@ final class PageTile: UIView {
         }
         isDrawing = true
         // The old picture stays until the new one is ready, so nothing flashes.
-        removeDetail()
+        if keepsDetail { isSharpening = false } else { removeDetail() }
         drawing = Task { [weak self, page] in
             do {
                 if let delay { try await Task.sleep(for: delay) }
@@ -74,7 +86,9 @@ final class PageTile: UIView {
             } catch {
                 if !Task.isCancelled, !(error is CancellationError) { self?.showFailure(isNight: isNight) }
             }
-            if !Task.isCancelled { self?.isDrawing = false }
+            guard !Task.isCancelled, let self else { return }
+            self.isDrawing = false
+            self.tellIfCurrent()
         }
     }
 
@@ -83,7 +97,12 @@ final class PageTile: UIView {
         let width = bounds.width
         isSharpening = true
         sharpening = Task { [weak self, page] in
-            defer { if !Task.isCancelled { self?.isSharpening = false } }
+            defer {
+                if !Task.isCancelled {
+                    self?.isSharpening = false
+                    self?.tellIfCurrent()
+                }
+            }
             guard let (image, area) = try? await pictures.detail(page, region: region, pageWidth: width, scale: scale, maxPixels: maxPixels, isNight: isNight),
                   !Task.isCancelled, let self else { return }
             self.detail.frame = CGRect(

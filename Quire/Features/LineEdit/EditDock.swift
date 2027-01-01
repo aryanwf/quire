@@ -93,7 +93,7 @@ struct CalloutView: View {
 }
 
 /// Above a point, or below it where there is no room, and always inside the screen.
-private struct NextToPoint: Layout {
+struct NextToPoint: Layout {
     let point: CGPoint
     let insets: EdgeInsets
 

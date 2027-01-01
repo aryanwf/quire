@@ -21,6 +21,9 @@ final class PagePictures: @unchecked Sendable {
 
     private let document: any OpenDocument
     private let recent = NSCache<NSString, CGImage>()
+    private let lock = NSLock()
+    /// How often a page looked different. Pictures from before have another name.
+    private var changes: [Int: Int] = [:]
 
     init(document: any OpenDocument) {
         self.document = document
@@ -67,12 +70,14 @@ final class PagePictures: @unchecked Sendable {
         return (image, area)
     }
 
+    func forget(_ index: Int) { lock.withLock { changes[index, default: 0] += 1 } }
+
     func forgetAll() {
         recent.removeAllObjects()
     }
 
     private func key(_ index: Int, _ pixelWidth: Int, _ isNight: Bool) -> NSString {
-        "\(index)/\(pixelWidth)/\(isNight)" as NSString
+        "\(index)/\(lock.withLock { changes[index] ?? 0 })/\(pixelWidth)/\(isNight)" as NSString
     }
 
     static func night(_ image: CGImage) async -> CGImage {
