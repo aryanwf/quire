@@ -1,0 +1,7 @@
+add_executable(append_test append_test.cpp)
+target_link_libraries(append_test PRIVATE quire_core)
+target_include_directories(append_test PRIVATE ../src)
+target_include_directories(append_test SYSTEM PRIVATE "${QUIRE_DEPS}/include")
+target_compile_options(append_test PRIVATE -Wall -Wextra)
+add_test(NAME append COMMAND append_test "${CMAKE_CURRENT_BINARY_DIR}/append")
+set_tests_properties(append PROPERTIES TIMEOUT 300)

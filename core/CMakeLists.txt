@@ -13,7 +13,7 @@ option(QUIRE_BUILD_TOOLS "Build the command-line tool" ON)
 option(QUIRE_BUILD_TESTS "Build the tests" ON)
 
 add_library(quire_core STATIC
-  src/capi.cpp src/content.cpp src/edit.cpp src/files.cpp src/fonts.cpp src/lexer.cpp src/lines.cpp
+  src/append.cpp src/capi.cpp src/content.cpp src/edit.cpp src/files.cpp src/fonts.cpp src/lexer.cpp src/lines.cpp
   src/pages.cpp src/pages_book.cpp src/pages_check.cpp src/pages_join.cpp src/pages_tree.cpp
   src/password.cpp src/pdffont.cpp src/preview.cpp src/unlock.cpp src/util.cpp src/verify.cpp src/view.cpp)
 target_include_directories(quire_core PUBLIC include PRIVATE src)
