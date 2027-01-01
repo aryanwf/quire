@@ -173,55 +173,82 @@ struct Builder {
     return out;
   }
 
-  // Joins superscripts and subscripts to the line they sit in.
+  // Joins superscripts and subscripts to the line they sit in. Several of them
+  // at one height first look like a line of their own, so each group of letters
+  // is placed separately.
   void attachScripts(std::vector<Line> &lines) {
     for (auto &s : lines) {
-      if (s.items.empty()) continue;
-      Line *best = nullptr;
-      size_t at = 0;
-      for (auto &m : lines) {
-        if (&m == &s || m.items.empty() || s.size > 1.1 * m.size) continue;
-        // Letters of full size belong here only if they fill a hole, as in the TeX logo.
-        const bool full = s.size > 0.85 * m.size;
-        if (full && (s.items.size() > 2 || m.items.size() <= s.items.size())) continue;
-        if (std::fabs(m.ux - s.ux) > 2e-3 || std::fabs(m.uy - s.uy) > 2e-3) continue;
-        Point p = s.at(s.start(), 0);
-        double up = m.above(p), from = m.along(p), to = from + (s.end() - s.start());
-        if (up > 0.55 * m.size || up < -0.35 * m.size) continue;
-        if (from < m.start() || from > m.end() + 0.35 * m.size) continue;
-        size_t k = 0;
-        while (k < m.items.size() && m.items[k].pos < from) k++;
-        if (k == 0) continue;
-        // The raised "A" of the LaTeX logo reaches far over the "L".
-        const double reach = up > 0.1 * m.size ? 0.42 : full ? 0.25 : 0.15;
-        if (from < m.items[k - 1].end - reach * m.size) continue;
-        if (k < m.items.size() && to > m.items[k].pos + (full || up > 0.1 * m.size ? 0.2 : 0.1) * m.size) continue;
-        if (full && (k == m.items.size() || from > m.items[k - 1].end + 0.1 * m.size || to < m.items[k].pos - 0.1 * m.size ||
-                     std::fabs(up) > 0.35 * m.size))
-          continue;
-        best = &m;
-        at = k;
+      std::vector<std::vector<Item>> groups;
+      for (auto &i : s.items) {
+        if (groups.empty() || (!i.isSpace() && i.pos - lastEnd(groups.back()) > 0.6 * s.size)) groups.emplace_back();
+        groups.back().push_back(i);
       }
-      if (!best) continue;
-      std::vector<Item> moved = s.items;
-      for (auto &i : moved) {
-        const Glyph &g = page.content.glyphs[i.glyph];
-        i.pos = best->along(g.origin);
-        i.end = best->along(g.end);
+      std::vector<Item> rest;
+      for (auto &g : groups) {
+        while (!g.empty() && g.back().isSpace() && groups.size() > 1) g.pop_back();
+        if (g.empty() || ((groups.size() > 1 && g.size() > 4) || !attach(lines, s, g))) rest.insert(rest.end(), g.begin(), g.end());
       }
-      best->items.insert(best->items.begin() + at, moved.begin(), moved.end());
-      s.items.clear();
+      s.items = std::move(rest);
     }
   }
 
-  void crossCheck(Line &l) {
+  static double lastEnd(const std::vector<Item> &items) {
+    for (size_t k = items.size(); k-- > 0;)
+      if (!items[k].isSpace()) return items[k].end;
+    return items.back().end;
+  }
+
+  bool attach(std::vector<Line> &lines, const Line &s, std::vector<Item> group) {
+    Line *best = nullptr;
+    size_t at = 0;
+    for (auto &m : lines) {
+      if (&m == &s || m.items.empty() || s.size > 1.1 * m.size) continue;
+      // Letters of full size belong here only if they fill a hole, as in the TeX logo.
+      const bool full = s.size > 0.85 * m.size;
+      if (full && (group.size() > 2 || m.items.size() <= group.size())) continue;
+      if (std::fabs(m.ux - s.ux) > 2e-3 || std::fabs(m.uy - s.uy) > 2e-3) continue;
+      Point p = s.at(group.front().pos, 0);
+      double up = m.above(p), from = m.along(p), to = from + (lastEnd(group) - group.front().pos);
+      if (up > (full ? 0.55 : 0.75) * m.size || up < -0.35 * m.size) continue;
+      if (from < m.start() || from > m.end() + 0.35 * m.size) continue;
+      size_t k = 0;
+      while (k < m.items.size() && m.items[k].pos < from) k++;
+      if (k == 0) continue;
+      // The raised "A" of the LaTeX logo reaches far over the "L".
+      const double reach = up > 0.1 * m.size ? 0.42 : full ? 0.25 : 0.15;
+      if (from < m.items[k - 1].end - reach * m.size) continue;
+      if (k < m.items.size() && to > m.items[k].pos + (full || up > 0.1 * m.size ? 0.2 : 0.1) * m.size) continue;
+      if (full && (k == m.items.size() || from > m.items[k - 1].end + 0.1 * m.size || to < m.items[k].pos - 0.1 * m.size ||
+                   std::fabs(up) > 0.35 * m.size))
+        continue;
+      best = &m;
+      at = k;
+    }
+    if (!best) return false;
+    for (auto &i : group) {
+      const Glyph &g = page.content.glyphs[i.glyph];
+      i.pos = best->along(g.origin);
+      i.end = best->along(g.end);
+    }
+    best->items.insert(best->items.begin() + long(at), group.begin(), group.end());
+    return true;
+  }
+
+  void crossCheck(Line &l, std::vector<int> &seen) {
+    // PDFium rounds letter widths, so along a line its letters drift away from
+    // where the file puts them. Follow that from one letter to the next.
+    Point lag;
     for (auto &i : l.items) {
       if (i.isGap()) continue;
-      const Glyph &g = page.content.glyphs[i.glyph];
-      for (int c : index.near(g.origin, 0.02 + 0.03 * l.size)) {
+      const Point o = page.content.glyphs[i.glyph].origin;
+      auto found = index.near({o.x + lag.x, o.y + lag.y}, 0.02 + 0.03 * l.size);
+      if (found.empty()) found = index.near(o, 0.02 + 0.03 * l.size);
+      for (int c : found) {
         i.seen += page.chars[c].text;
         i.seenIndex = c;
       }
+      if (!found.empty()) lag = {page.chars[found[0]].origin.x - o.x, page.chars[found[0]].origin.y - o.y};
+      seen.insert(seen.end(), found.begin(), found.end());
     }
   }
 
@@ -498,14 +525,12 @@ PageText readLines(QPDF &pdf, int pageIndex, FontCache &fonts, View &view) {
   bool visible = false;
   for (auto &l : parts) {
     if (l.items.empty()) continue;
-    b.crossCheck(l);
+    std::vector<int> seen;
+    b.crossCheck(l, seen);
     b.addGaps(l);
     b.judge(l);
     b.describe(l);
-    for (auto &i : l.items) {
-      if (i.isGap()) continue;
-      for (int c : index.near(page.content.glyphs[i.glyph].origin, 0.02 + 0.03 * l.size)) used[c] = true;
-    }
+    for (int c : seen) used[c] = true;
     b.lookAt(l, picture, toView, scale);
     visible |= l.reason != QC_REASON_INVISIBLE_TEXT && l.reason != QC_REASON_HIDDEN_LAYER;
     page.lines.push_back(std::move(l));

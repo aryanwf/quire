@@ -227,6 +227,7 @@ class Checker {
     int last = -1;            // PDFium's index of the previous letter
     bool spaceSince = false;  // a space belongs between it and the next one
     bool spaceIsNew = false, lastNew = false;
+    Point lag;  // see Builder::crossCheck
     for (auto &s : plan_.slots) {
       const bool fresh = s.kept < 0;
       const std::u32string &text = fresh ? s.fresh.text : line_.items[s.kept].text;
@@ -250,7 +251,13 @@ class Checker {
         continue;
       }
       int index = -1;
-      std::u32string seen = seenAt(p, index);
+      std::u32string seen = seenAt({p.x + lag.x, p.y + lag.y}, index);
+      if (seen.empty()) seen = seenAt(p, index);
+      for (auto &c : after_.chars)
+        if (index >= 0 && c.index == index) {
+          lag = {c.origin.x - p.x, c.origin.y - p.y};
+          spots_[&s] = {c.origin, index};
+        }
       if (fresh) {
         if (!sameLetter(seen, text))
           return fail("PDFium reads " + (seen.empty() ? std::string("nothing") : quoted(seen)) + " where " +
@@ -278,13 +285,14 @@ class Checker {
     std::u32string text;
     const Face *face = nullptr;
     int gid = 0;
+    Outline outline;  // instead of face, when the viewer supplies the font
     Matrix shape;  // 1 em to page user space
     double pos = 0, end = 0;
     bool fresh = false;
     int mode = 0;
   };
 
-  std::vector<Placed> placedLetters() const {
+  std::vector<Placed> placedLetters() {
     std::vector<Placed> out;
     for (auto &s : plan_.slots) {
       Placed l;
@@ -313,12 +321,10 @@ class Checker {
       l.end = s.end;
       Point p = slotPoint(s);
       // PDFium rounds letter widths, so take the place where it draws this one.
-      double least = 0.02 + 0.03 * line_.size;
       Point at = p;
-      for (auto &c : after_.chars) {
-        const double d = std::hypot(c.origin.x - p.x, c.origin.y - p.y);
-        if (!c.generated && d < least) least = d, at = c.origin;
-      }
+      int index = -1;
+      if (auto it = spots_.find(&s); it != spots_.end()) at = it->second.first, index = it->second.second;
+      if (!l.face && index >= 0 && l.text.size() == 1) l.outline = view_.outline(in_.request->page, index, l.text[0]);
       l.shape = g.trm;
       l.shape.e = at.x;
       l.shape.f = at.y;
@@ -365,30 +371,16 @@ class Checker {
       };
       const Matrix m = l.shape * pixels;
       Rect box;
-      if (l.face) {
-        Rect b = glyphBox(*l.face, l.gid);
-        for (double u : {b.x0, b.x1})
-          for (double v : {b.y0, b.y1}) box.add(m.apply(u, v));
-      } else {
-        for (double u : {l.pos, l.end})
-          for (double v : {-0.3 * line_.size, line_.size}) {
-            Point q = line_.at(u, v);
-            box.add(pixels.apply(q.x, q.y));
-          }
-      }
+      const Rect em = l.face ? glyphBox(*l.face, l.gid) : l.outline.box();
+      if (em.empty()) return fail("The shape of " + quoted(l.text) + " is unknown, so the result can't be checked.");
+      for (double u : {em.x0, em.x1})
+        for (double v : {em.y0, em.y1}) box.add(m.apply(u, v));
       const int left = std::max(0, int(box.x0) - 2), top = std::max(0, int(box.y0) - 2);
       const int cw = std::min(w, int(box.x1) + 3) - left, ch = std::min(h, int(box.y1) + 3) - top;
       if (cw <= 0 || ch <= 0) return hidden(true);
-      if (!l.face) {
-        exact = false;
-        int inkPixels = 0;
-        for (int v = 0; v < ch; v++)
-          for (int u = 0; u < cw; u++) inkPixels += drawnAt(left + u, top + v) > 6;
-        if (inkPixels < 4) return hidden(true);
-        continue;
-      }
       exact &= l.mode == 0;
-      Gray g = drawGlyph(*l.face, l.gid, m * Matrix{1, 0, 0, 1, double(-left), double(-top)}, cw, ch);
+      const Matrix local = m * Matrix{1, 0, 0, 1, double(-left), double(-top)};
+      Gray g = l.face ? drawGlyph(*l.face, l.gid, local, cw, ch) : drawOutline(l.outline, local, cw, ch);
       const uint8_t darkest = *std::max_element(g.px.begin(), g.px.end());
       const int solid = std::min(170, int(darkest * 0.8));
       const auto size = std::count_if(g.px.begin(), g.px.end(), [&](uint8_t v) { return v >= solid; });
@@ -430,7 +422,7 @@ class Checker {
     for (auto &s : plan_.slots) {
       if (s.kept < 0 || line_.items[s.kept].isSpace() || s.pos != line_.items[s.kept].pos) continue;
       const Glyph &g = page_.content.glyphs[line_.items[s.kept].glyph];
-      if (!g.font->face) continue;
+      if (!g.font->face) return true;  // may sit a pixel apart in the two drawings
       const Point at = pixels.apply(g.origin.x, g.origin.y);
       if (at.x < -200 || at.x > w + 200 || at.y < -200 || at.y > h + 200) continue;
       Gray k = drawGlyph(*g.font->face, g.font->info(g.code.value).gid, g.trm * pixels, w, h);
@@ -551,6 +543,7 @@ class Checker {
   View view_;
   FontCache fonts_;
   PageText after_;
+  std::map<const Slot *, std::pair<Point, int>> spots_;  // where PDFium puts each letter of the line
   CheckReport report_;
 };
 

@@ -58,6 +58,42 @@ Gray drawGlyph(const Face &face, int gid, const Matrix &m, int w, int h) {
   return g;
 }
 
+Gray drawOutline(const Outline &outline, const Matrix &m, int w, int h) {
+  Gray g;
+  g.w = w;
+  g.h = h;
+  g.px.assign(size_t(w) * h, 0);
+  std::vector<FT_Vector> points;
+  std::vector<unsigned char> tags;
+  std::vector<unsigned short> ends;
+  for (auto &c : outline.contours) {
+    if (c.size() < 2) continue;
+    for (auto &n : c) {
+      Point p = m.apply(n.p.x, n.p.y);
+      points.push_back({FT_Pos(std::lround(std::clamp(p.x, -4000.0, 12000.0) * 64)),
+                        FT_Pos(std::lround((h - std::clamp(p.y, -4000.0, 12000.0)) * 64))});
+      tags.push_back(n.on ? FT_CURVE_TAG_ON : FT_CURVE_TAG_CUBIC);
+    }
+    ends.push_back((unsigned short)(points.size() - 1));
+  }
+  if (points.empty() || points.size() > 30000) return g;
+  FT_Outline o{};
+  o.n_points = decltype(o.n_points)(points.size());
+  o.n_contours = decltype(o.n_contours)(ends.size());
+  o.points = points.data();
+  o.tags = tags.data();
+  o.contours = ends.data();
+  FT_Bitmap bmp{};
+  bmp.rows = h;
+  bmp.width = w;
+  bmp.pitch = w;
+  bmp.buffer = g.px.data();
+  bmp.num_grays = 256;
+  bmp.pixel_mode = FT_PIXEL_MODE_GRAY;
+  FT_Outline_Get_Bitmap(freetype(), &o, &bmp);
+  return g;
+}
+
 namespace {
 
 constexpr int kEm = 96;

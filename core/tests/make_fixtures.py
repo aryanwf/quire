@@ -809,6 +809,27 @@ def files():
         f = body(pdf)
         write(n, document(pdf, [logo(t)], {"F1": f}))
 
+    w = lambda t, size: sum(width(FULL, c) for c in t) * size / 1000
+    def runs(y, *parts):  # (text, size, rise), one after the other
+        x, o = 72, ""
+        for t, size, up in parts:
+            o += "BT /F1 %d Tf %.3f %.3f Td %s Tj ET\n" % (size, x, y + up, lit(t))
+            x += w(t, size)
+        return o
+    def both(name, old, new):
+        pages(name, lambda t: FIRST + (new if t == NEW else old) + LAST)
+    both("subscripts", runs(600, ("Use a", 24, 0), ("1", 15, -5), (" and b", 24, 0), ("2", 15, -5), (" now", 24, 0)),
+         runs(600, ("Use a", 24, 0), ("1", 15, -5), (" b", 24, 0), ("2", 15, -5), (" now", 24, 0)))
+    both("two_sizes", runs(600, ("Auto ", 24, 0), ("for each one", 17, 0)), runs(600, ("Auto ", 24, 0), ("for all one", 17, 0)))
+    both("dagger", runs(600, ("Invoice", 24, 0), ("1", 15, 9)), runs(600, ("Invoice", 24, 0), ("1", 15, 9), (" sum", 24, 0)))
+    mid = lambda t, size, y: "BT /F1 %d Tf %.3f %d Td %s Tj ET\n" % (size, 300 - w(t, size) / 2, y, lit(t))
+    both("centred", mid("Invoice total", 24, 600) + mid("Invoice number 12345", 15, 575),
+         mid("Invoice", 24, 600) + mid("Invoice number 12345", 15, 575))
+    # White letters on a dark box that is just wide enough, in a font the viewer supplies.
+    pdf = Pdf()
+    f = pdf.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    write("white_on_box.pdf", document(pdf, ["0.5 0 0 rg 60 590 146 30 re f 1 g BT /F1 24 Tf 72 600 Td (Number:) Tj ET 0 g\n"], {"F1": f}))
+
     qpdf = shutil.which("qpdf")
     if not qpdf:
         return

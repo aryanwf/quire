@@ -156,6 +156,7 @@ struct Options {
   std::string want;   // file showing the right result
   std::string reads;  // text expected afterwards, if not the typed one
   int nth = 0;
+  bool moves = false;          // the line doesn't keep its left edge
   bool lookUnchecked = false;  // the file's lie can't be detected, only disclosed
 };
 
@@ -193,7 +194,7 @@ void checkResult(Doc &d, const std::string &before, const std::vector<std::vecto
       const bool edited = p == o.page && i == line;
       const std::string expect = edited ? text : r.text;
       auto at = std::find_if(now.begin(), now.end(), [&](const Row &n) {
-        const bool start = std::fabs(n.x - r.x) < 0.02 || (edited && o.anchor > QC_ANCHOR_LEFT);
+        const bool start = std::fabs(n.x - r.x) < 0.02 || (edited && (o.moves || o.anchor > QC_ANCHOR_LEFT));
         return n.text == expect && start && std::fabs(n.y - r.y) < 0.02;
       });
       std::string all;
@@ -319,7 +320,7 @@ Outcome fixture(const std::string &name, const std::string &from, const std::str
 bool contains(const std::string &a, const std::string &b) { return a.find(b) != std::string::npos; }
 
 // What another reader extracts; empty when pdftotext isn't installed.
-std::string poppler(const std::string &pdf) {
+std::string poppler(const std::string &pdf, const std::string &how = "") {
   char name[] = "/tmp/quire-test-XXXXXX";
   int fd = mkstemp(name);
   if (fd < 0) return "";
@@ -327,7 +328,7 @@ std::string poppler(const std::string &pdf) {
   fwrite(pdf.data(), 1, pdf.size(), f);
   fclose(f);
   std::string out;
-  if (FILE *p = popen(("pdftotext -q " + std::string(name) + " - 2>/dev/null").c_str(), "r")) {
+  if (FILE *p = popen(("pdftotext -q " + how + " " + std::string(name) + " - 2>/dev/null").c_str(), "r")) {
     char b[4096];
     while (size_t n = fread(b, 1, sizeof b, p)) out.append(b, n);
     pclose(p);
@@ -574,6 +575,24 @@ TEST(moved_under_cover) {
 }
 // Raised and lowered letters belong to the line and move with it.
 CASE(logo, "Use LATEX now", "I use LATEX now", Done)
+CASE(subscripts, "Use a1 and b2 now", "Use a1 b2 now", Done)
+// A smaller word on the same baseline isn't a superscript: new text takes its size.
+CASE(two_sizes, "Auto for each one", "Auto for all one", Done)
+TEST(centred) {
+  Options o;
+  o.moves = true;
+  fixture("centred", "Invoice total", "Invoice", Done, 0, o);
+}
+CASE(dagger, "Invoice1", "Invoice1 sum", Done)
+TEST(pushed_off_its_background) {
+  // The box ends right after the colon, which would end up white on white paper.
+  for (const char *t : {"Call Number:", "Call a Number:"}) {
+    Options o;
+    o.consent = QC_ALLOW_COLLISION;
+    Outcome r = fixture("white_on_box", "Number:", t, NotDone, 0, o);
+    CHECK(skipped || r.status == QC_ERR_REFUSED);
+  }
+}
 TEST(moved_under_clip) { CHECK(fixture("clipped", "Invoice", "tota Invoice", NotDone).status == QC_ERR_REFUSED); }
 TEST(neighbour) {
   Options o;
@@ -1005,6 +1024,13 @@ TEST(insertion_order) {
   CHECK(p.apply() == QC_OK);
   const std::string text = poppler(d.bytes());
   CHECK_MSG(text.empty() || contains(text, "Invoice sum total 120"), text);
+}
+TEST(order_after_a_raised_letter) {
+  Doc d(read(dir + "/dagger.pdf"));
+  Plan p(d.d, "Invoice1", "Invoice1 sum");
+  CHECK(p.apply() == QC_OK);
+  const std::string text = poppler(d.bytes(), "-raw");
+  CHECK_MSG(text.empty() || text.find("sum") > text.find("1"), text);
 }
 TEST(api_two_documents) {
   Doc a(read(dir + "/plain.pdf")), b(read(dir + "/cff_cid.pdf"));

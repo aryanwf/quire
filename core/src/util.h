@@ -44,6 +44,21 @@ struct Rect {
   Rect grown(double m) const { return {x0 - m, y0 - m, x1 + m, y1 + m}; }
 };
 
+// A letter's shape in 1-em space. Control points as in TrueType and CFF.
+struct Outline {
+  struct Node {
+    Point p;
+    bool on = true;  // on the curve, or a cubic control point
+  };
+  std::vector<std::vector<Node>> contours;
+  Rect box() const {
+    Rect r;
+    for (auto &c : contours)
+      for (auto &n : c) r.add(n.p);
+    return r;
+  }
+};
+
 std::string toUtf8(const std::u32string &s);
 std::string toUtf8(char32_t c);
 // Returns false on malformed UTF-8.

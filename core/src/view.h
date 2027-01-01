@@ -43,12 +43,17 @@ class View {
   Image render(int page, double scale, double left, double top, int w, int h, bool annotations);
   std::vector<ViewChar> chars(int page);
   std::vector<ViewObject> objects(int page);
+  // The shape PDFium draws for the character at an index, also when the font
+  // isn't in the file and PDFium supplies one. Empty when it can't say.
+  Outline outline(int page, int charIndex, char32_t letter);
 
  private:
   fpdf_page_t__ *load(int page);
   std::shared_ptr<const std::string> bytes_;
   fpdf_document_t__ *doc_ = nullptr;
   fpdf_page_t__ *page_ = nullptr;
+  fpdf_textpage_t__ *text_ = nullptr;
+  fpdf_textpage_t__ *loadText(int page);
   int pageIndex_ = -1;
   unsigned long error_ = 0;
 };

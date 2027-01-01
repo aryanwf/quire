@@ -22,6 +22,7 @@ struct NewLetter {
   double width = 0;        // thousandths
   int style = -1;          // glyph on the page whose font state is used
   int anchor = -1;         // glyph next to which it is written, in an operator of the same style
+  bool restyle = false;    // the anchor's style differs, so it is switched and restored
   bool before = false;     // written before the anchor rather than after it
   double advance = 0;      // user space, along the line
   bool isSpace() const { return text == U" "; }

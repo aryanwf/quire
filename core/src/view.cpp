@@ -21,6 +21,7 @@ View::View(std::shared_ptr<const std::string> bytes, const std::string &password
 }
 
 View::~View() {
+  if (text_) FPDFText_ClosePage(text_);
   if (page_) FPDF_ClosePage(page_);
   if (doc_) FPDF_CloseDocument(doc_);
 }
@@ -31,10 +32,18 @@ int View::pageCount() const { return doc_ ? FPDF_GetPageCount(doc_) : 0; }
 
 fpdf_page_t__ *View::load(int page) {
   if (pageIndex_ == page) return page_;
+  if (text_) FPDFText_ClosePage(text_);
+  text_ = nullptr;
   if (page_) FPDF_ClosePage(page_);
   page_ = doc_ ? FPDF_LoadPage(doc_, page) : nullptr;
   pageIndex_ = page_ ? page : -1;
   return page_;
+}
+
+fpdf_textpage_t__ *View::loadText(int page) {
+  auto *p = load(page);
+  if (p && !text_) text_ = FPDFText_LoadPage(p);
+  return p ? text_ : nullptr;
 }
 
 bool View::pageSize(int page, double &w, double &h) {
@@ -65,9 +74,7 @@ Image View::render(int page, double scale, double left, double top, int w, int h
 
 std::vector<ViewChar> View::chars(int page) {
   std::vector<ViewChar> out;
-  auto *p = load(page);
-  if (!p) return out;
-  FPDF_TEXTPAGE tp = FPDFText_LoadPage(p);
+  FPDF_TEXTPAGE tp = loadText(page);
   if (!tp) return out;
   int n = FPDFText_CountChars(tp);
   for (int i = 0; i < n; i++) {
@@ -89,7 +96,29 @@ std::vector<ViewChar> View::chars(int page) {
     }
     out.push_back(std::move(c));
   }
-  FPDFText_ClosePage(tp);
+  return out;
+}
+
+Outline View::outline(int page, int charIndex, char32_t letter) {
+  Outline out;
+  FPDF_TEXTPAGE tp = loadText(page);
+  if (!tp) return out;
+  FPDF_PAGEOBJECT object = FPDFText_GetTextObject(tp, charIndex);
+  FPDF_FONT font = object ? FPDFTextObj_GetFont(object) : nullptr;
+  FPDF_GLYPHPATH path = font ? FPDFFont_GetGlyphPath(font, letter, 1) : nullptr;
+  const int n = path ? FPDFGlyphPath_CountGlyphSegments(path) : 0;
+  int controls = 0;
+  for (int i = 0; i < n; i++) {
+    FPDF_PATHSEGMENT s = FPDFGlyphPath_GetGlyphPathSegment(path, i);
+    float x = 0, y = 0;
+    if (!s || !FPDFPathSegment_GetPoint(s, &x, &y)) continue;
+    const int type = FPDFPathSegment_GetType(s);
+    if (type == FPDF_SEGMENT_MOVETO || out.contours.empty()) out.contours.emplace_back();
+    // Three Bezier points in a row: two controls, then the end.
+    const bool control = type == FPDF_SEGMENT_BEZIERTO && controls++ % 3 != 2;
+    if (type != FPDF_SEGMENT_BEZIERTO) controls = 0;
+    out.contours.back().push_back({{x, y}, !control});
+  }
   return out;
 }
 

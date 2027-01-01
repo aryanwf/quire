@@ -52,6 +52,34 @@ double medianOf(std::vector<double> v) {
   return v[v.size() / 2];
 }
 
+// Text state that draws letters in the style of one operator from within another.
+struct Restyle {
+  double size = 0, scale = 1, rise = 0, charSpace = 0;
+};
+
+bool restyle(const PageContent &pc, const Line &line, int host, int style, Restyle &out) {
+  const Glyph &h = pc.glyphs[host], &s = pc.glyphs[style];
+  const ShowOp &x = pc.ops[h.op], &y = pc.ops[s.op];
+  if (x.context != y.context || x.paint != y.paint || x.renderMode != y.renderMode || x.renderMode != 0 || x.alt != y.alt ||
+      x.fontResource.empty() || y.fontResource.empty())
+    return false;
+  const Matrix &b = x.base;
+  const double det = b.det();
+  if (std::fabs(det) < 1e-12) return false;
+  const Matrix inverse{b.d / det, -b.b / det, -b.c / det, b.a / det, 0, 0};
+  const Matrix em{s.trm.a, s.trm.b, s.trm.c, s.trm.d, 0, 0};
+  const Matrix m = em * inverse;
+  if (std::fabs(m.b) > 1e-4 * std::fabs(m.a) || std::fabs(m.c) > 1e-4 * std::fabs(m.d) || m.d == 0 || m.a == 0) return false;
+  const double up = line.above(s.origin) - line.above(h.origin);
+  const Matrix offset = Matrix{1, 0, 0, 1, -line.uy * up, line.ux * up} * inverse;
+  out.size = m.d;
+  out.scale = m.a / m.d;
+  out.rise = x.rise + offset.f;
+  const double across = std::hypot(y.base.a, y.base.b) / std::hypot(b.a, b.b);
+  out.charSpace = y.charSpace * y.scale * across / out.scale;
+  return std::isfinite(out.size + out.scale + out.rise + out.charSpace);
+}
+
 class Planner {
  public:
   Planner(const PageText &page, const EditRequest &rq, const SuppliedFonts &fonts, View &view)
@@ -195,8 +223,7 @@ void Planner::chooseStyles() {
   auto &slots = plan_.slots;
   auto usable = [&](int item) { return item >= 0 && item < int(line_.items.size()) && !line_.items[item].isGap() && !line_.items[item].isSpace(); };
   auto isScript = [&](int item) {
-    const Matrix &m = glyph(item).trm;
-    return std::hypot(m.c, m.d) < 0.85 * line_.size || std::fabs(line_.above(glyph(item).origin)) > 0.08 * line_.size;
+    return std::fabs(line_.above(glyph(item).origin)) > 0.08 * line_.size;
   };
   auto level = [&](int item) { return isScript(item); };
   // The text is written after the letter before it where that has the same
@@ -254,7 +281,12 @@ void Planner::chooseStyles() {
       if (replaced.empty()) {
         int p = previous;
         while (p >= 0 && line_.items[p].isGap()) p--;
-        if (p >= 0 && sameStyle(line_.items[p].glyph, n.style)) n.anchor = line_.items[p].glyph, n.before = false;
+        Restyle r;
+        if (p >= 0 && sameStyle(line_.items[p].glyph, n.style)) {
+          n.anchor = line_.items[p].glyph, n.before = false;
+        } else if (p >= 0 && restyle(page_.content, line_, line_.items[p].glyph, n.style, r)) {
+          n.anchor = line_.items[p].glyph, n.before = false, n.restyle = true;
+        }
       }
     }
     k = end;
@@ -624,17 +656,21 @@ void Planner::place() {
 
 struct Neighbour {
   double start, end, up;
+  bool alike;  // of about the same size
 };
 
-std::vector<Neighbour> neighbours(const PageText &page, const Line &line) {
+// Lines close above and below. Headings often change size from line to line.
+std::vector<Neighbour> neighbours(const PageText &page, const Line &line, bool anySize = false) {
   std::vector<Neighbour> out;
   for (auto &l : page.lines) {
-    if (&l == &line || l.items.empty()) continue;
+    if (&l == &line || l.items.empty() || l.reason == QC_REASON_NOT_VISIBLE) continue;
     if (std::fabs(l.ux - line.ux) > 2e-3 || std::fabs(l.uy - line.uy) > 2e-3) continue;
-    if (std::fabs(l.size - line.size) > 0.25 * line.size) continue;
-    double up = line.above(l.origin), start = line.along(l.origin), end = start + l.end();
-    if (std::fabs(up) < 0.5 * line.size || std::fabs(up) > 3.2 * line.size) continue;
-    if (start < line.end() && end > 0) out.push_back({start, end, up});
+    const bool alike = std::fabs(l.size - line.size) <= 0.25 * line.size;
+    if (!alike && (!anySize || l.size > 2.2 * line.size || line.size > 2.2 * l.size)) continue;
+    const double up = line.above(l.origin), start = line.along(l.origin), end = start + l.end();
+    const double size = std::max(l.size, line.size);
+    if (std::fabs(up) < 0.5 * line.size || std::fabs(up) > (alike ? 3.2 : 2.2) * size) continue;
+    if (start < line.end() && end > 0) out.push_back({start, end, up, alike});
   }
   return out;
 }
@@ -643,9 +679,9 @@ qc_anchor Planner::pickAnchor() const {
   int left = 0, right = 0, center = 0;
   const double tol = 0.08 * line_.size + 0.2, mid = line_.end() / 2;
   double least = 1e30, most = -1e30;  // where the lines with the same right edge start
-  for (auto &n : neighbours(page_, line_)) {
+  for (auto &n : neighbours(page_, line_, true)) {
     left += std::fabs(n.start) < tol;
-    if (std::fabs(n.end - line_.end()) < tol) {
+    if (n.alike && std::fabs(n.end - line_.end()) < tol) {
       right++;
       least = std::min(least, n.start);
       most = std::max(most, n.start);
@@ -709,8 +745,11 @@ void Planner::findConsequences() {
       return std::max(0.0, std::min(a1, to) - std::max(a0, from));
     };
     double before = 0, after = 0;
-    for (auto &i : line_.items)
-      if (!i.isSpace()) before += shared(i.pos, i.end, i.glyph);
+    int last = line_.items.front().glyph;
+    for (auto &i : line_.items) {
+      if (!i.isGap()) last = i.glyph;
+      before += shared(i.pos, i.end, last);  // word gaps too: the line ran across there already
+    }
     for (auto &s : plan_.slots)
       if (!(s.kept >= 0 ? line_.items[s.kept].isSpace() : s.fresh.isSpace()))
         after += shared(s.pos, s.end, s.kept >= 0 ? line_.items[s.kept].glyph : s.fresh.style);
@@ -1089,25 +1128,42 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
       array += t;
       pen -= strtod(t.c_str(), nullptr) * quantum;
     };
+    auto fontName = [&](const NewLetter &n) {
+      const Bundle &b = bundleOf(n);
+      for (auto &f : ce.fonts)
+        if (f.second.getObjGen() == b.font.dict.getObjGen()) return f.first;
+      const std::string name = freeName(pc.contexts[op.context].resources, "/Font", "QF", ce.fonts);
+      ce.fonts[name] = b.font.dict;
+      return name;
+    };
     auto insert = [&](const Slot &s) {
       const NewLetter &n = s.fresh;
       if (omitNew) return;
       moveTo((s.pos - start) / unit);
+      if (n.restyle) {
+        Restyle r;
+        if (!restyle(pc, line, n.anchor, n.style, r)) throw std::runtime_error("the style can't be switched here");
+        const ShowOp &from = pc.ops[pc.glyphs[n.style].op];
+        flushArray();
+        auto state = [&](const std::string &font, const Restyle &t, double wordSpace) {
+          return font + " " + formatNumber(t.size, 6) + " Tf " + formatNumber(t.scale * 100, 5) + " Tz " +
+                 formatNumber(t.rise, 6) + " Ts " + formatNumber(t.charSpace, 6) + " Tc " + formatNumber(wordSpace, 6) + " Tw ";
+        };
+        const bool own = n.source == NewLetter::Encoded && !n.sibling;
+        out += state(own ? escapeName(from.fontResource) : fontName(n), r, 0) + "[" +
+               hexString(own ? from.font->encode(n.code) : bundleOf(n).font.codes[bundleOf(n).index.at(n.text)]) + "]TJ " +
+               state(escapeName(op.fontResource), {op.size, op.scale, op.rise, op.charSpace}, op.wordSpace);
+        pen += (n.width / 1000 * r.size + r.charSpace) * r.scale;
+        return;
+      }
       if (n.source == NewLetter::Encoded && !n.sibling) {
         bytes += op.font->encode(n.code);
         pen += (n.width / 1000 * op.size + op.charSpace +
                 (n.code.bytes == 1 && n.code.value == 32 ? op.wordSpace : 0)) * op.scale;
         return;
       }
+      const std::string name = fontName(n), size = " " + formatNumber(op.size, 6) + " Tf ";
       Bundle &b = bundleOf(n);
-      std::string name;
-      for (auto &f : ce.fonts)
-        if (f.second.getObjGen() == b.font.dict.getObjGen()) name = f.first;
-      if (name.empty()) {
-        name = freeName(pc.contexts[op.context].resources, "/Font", "QF", ce.fonts);
-        ce.fonts[name] = b.font.dict;
-      }
-      const std::string size = " " + formatNumber(op.size, 6) + " Tf ";
       flushArray();
       out += name + size + "[" + hexString(b.font.codes[b.index.at(n.text)]) + "]TJ " +
              escapeName(op.fontResource) + size;
