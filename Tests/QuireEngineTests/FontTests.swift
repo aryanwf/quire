@@ -32,6 +32,11 @@ final class FontTests: EngineTestCase {
         XCTAssertEqual(library.fullVersions(of: "InstrumentSans"), added)
         let data = try library.data(for: added[0])
         XCTAssertEqual(try FontFile.all(in: data).map { try $0.face(origin: .imported) }, added)
+        // The same tables with the same checksums, which the font's maker computed.
+        func checksums(_ font: Data) -> [Data] {
+            (0..<Int(font[5])).map { font.subdata(in: 12 + $0 * 16..<20 + $0 * 16) }.filter { $0.prefix(4) != Data("head".utf8) }
+        }
+        XCTAssertEqual(checksums(data), checksums(try Data(contentsOf: file)))
         try library.imported.remove(added[0])
         XCTAssertEqual(library.faces(), [])
         XCTAssertThrowsError(try library.data(for: added[0]))

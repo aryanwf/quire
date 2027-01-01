@@ -140,11 +140,9 @@ struct FontFile {
     private static func checksum(_ table: Data) -> UInt32 {
         table.withUnsafeBytes { bytes in
             var sum: UInt32 = 0
-            for start in stride(from: 0, to: bytes.count, by: 4) {
-                var word: UInt32 = 0
-                for offset in 0..<4 { word = word << 8 | (start + offset < bytes.count ? UInt32(bytes[start + offset]) : 0) }
-                sum &+= word
-            }
+            let whole = bytes.count & ~3
+            for start in stride(from: 0, to: whole, by: 4) { sum &+= UInt32(bigEndian: bytes.loadUnaligned(fromByteOffset: start, as: UInt32.self)) }
+            for start in whole..<bytes.count { sum &+= UInt32(bytes[start]) << UInt32(24 - 8 * (start - whole)) }
             return sum
         }
     }
