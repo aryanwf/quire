@@ -143,20 +143,44 @@ final class FontTests: EngineTestCase {
     #if canImport(CoreText)
     func testReadsInstalledFonts() throws {
         let installed = InstalledFonts()
+        var start = Date()
         let faces = installed.faces()
+        let listing = -start.timeIntervalSinceNow
         XCTAssertGreaterThan(faces.count, 100)
         XCTAssertNil(installed.face(named: "No Such Font"), "a substitute must not pass for the font")
-        var unreadable: [String] = []
-        for name in ["Helvetica", "ArialMT", "TimesNewRomanPSMT", "TimesNewRomanPS-BoldItalicMT", "Georgia", "CourierNewPSMT", "Verdana"] {
-            guard let face = installed.face(named: name) else { unreadable.append(name + " (missing)"); continue }
-            do {
-                let font = try XCTUnwrap(FontFile.all(in: installed.data(for: face)).first)
-                XCTAssertEqual(try font.face(origin: .installed).postScriptName, name)
-            } catch { unreadable.append("\(name) (\(error.localizedDescription))") }
+        start = Date()
+        let names = ["Helvetica", "ArialMT", "TimesNewRomanPSMT", "TimesNewRomanPS-BoldItalicMT", "Georgia", "CourierNewPSMT", "Verdana"]
+        for name in names {
+            let face = try XCTUnwrap(installed.face(named: name), name)
+            let font = try XCTUnwrap(FontFile.all(in: installed.data(for: face)).first)
+            XCTAssertEqual(try font.face(origin: .installed).postScriptName, name)
         }
-        let readable = faces.filter { (try? installed.data(for: $0)) != nil }.count
-        print("MEASURED installed fonts: \(faces.count) listed, \(readable) usable; of the common ones not usable: \(unreadable)")
-        XCTAssertTrue(unreadable.isEmpty, "\(unreadable)")
+        print(String(format: "MEASURED %d installed fonts listed in %.0f ms; one read in %.0f ms",
+                     faces.count, listing * 1000, -start.timeIntervalSinceNow / Double(names.count) * 1000))
+    }
+
+    func testMatchesWithAnInstalledFont() async throws {
+        let library = FontLibrary(imported: FontFolder(folder.appendingPathComponent("imported"), origin: .imported), others: [InstalledFonts()])
+        let document = try await open("letter.pdf", fonts: library)
+        let original = try await line("Invoice total 120", in: document)
+        var start = Date()
+        let refused = try await document.plan(original, text: "Invoice sum 120")
+        let first = -start.timeIntervalSinceNow
+        XCTAssertFalse(refused.canApply)
+        let choice = try XCTUnwrap(refused.candidates.first)
+        XCTAssertTrue(choice.isAllowed && choice.coversAllLetters, "\(choice)")
+        start = Date()
+        let matched = try await document.plan(original, text: "Invoice sum 120", options: EditOptions(match: choice.face))
+        let second = -start.timeIntervalSinceNow
+        XCTAssertEqual(matched.step, .matched, matched.message)
+        _ = try await document.apply(matched)
+        let saved = folder.appendingPathComponent("matched.pdf")
+        try await document.save(to: saved)
+        let reopened = try await QuireEngine(fonts: library).openDocument(saved)
+        let text = try await texts(reopened)
+        XCTAssertTrue(text.contains("Invoice sum 120"), "\(text)")
+        print(String(format: "MEASURED plan with %d installed fonts to choose from: %.0f ms the first time, then %.0f ms; best: %@",
+                     refused.candidates.count, first * 1000, second * 1000, choice.face.postScriptName))
     }
     #endif
 }
