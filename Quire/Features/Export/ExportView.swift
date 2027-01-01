@@ -24,6 +24,7 @@ struct ExportView: View {
                             .foregroundStyle(AppColor.ink)
                             .lineLimit(1...4)
                             .submitLabel(.done)
+                            .accessibilityLabel("Name")
                             .frame(minHeight: minimumTarget)
                             .onChange(of: name) { _, text in
                                 if text.contains(where: \.isNewline) { name = text.filter { !$0.isNewline } }
@@ -37,6 +38,9 @@ struct ExportView: View {
                     }
                     .padding(.vertical, Spacing.md)
                     .accessibilityElement(children: .combine)
+                    if LCRuntime.isFilePickerUnfixed {
+                        FilePickerHint(problem: "If nothing happens when you save")
+                    }
                     if let problem {
                         Text(problem).font(AppFont.footnote).foregroundStyle(AppColor.accent)
                     }

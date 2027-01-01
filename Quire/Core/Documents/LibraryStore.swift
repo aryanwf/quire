@@ -33,6 +33,13 @@ struct LibraryStore: Sendable {
         return copy
     }
 
+    /// Stores the copy of a file that someone chose. Inside LiveContainer the file picker offers folders and
+    /// files of every kind. What isn't a PDF by its name or its content is refused: it is still where it was.
+    func importChosenCopy(at source: URL, existing: [DocumentRecord] = [], now: Date = Date()) throws -> DocumentRecord {
+        guard source.pathExtension.lowercased() == "pdf" || WorkingCopyStore.looksLikePDF(source) else { throw DocumentError.notAPDF }
+        return try importDocument(at: source, existing: existing, now: now)
+    }
+
     /// Stores a file. The same file opened again brings back the document that is already there, unless that one was edited.
     func importDocument(at source: URL, existing: [DocumentRecord] = [], now: Date = Date()) throws -> DocumentRecord {
         if var known = existing.first(where: { $0.editedAt == nil && isSameFile($0, source) }) {
