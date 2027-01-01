@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Takes the place of the reading tools in the dock while lines can be chosen.
+/// Takes the place of the reading tools in the dock while lines can be chosen: one sentence, and the way back once
+/// there is something to go back to.
 struct EditDock: View {
     let editing: LineEditing
     let showHistory: () -> Void
@@ -36,18 +37,25 @@ struct EditDock: View {
             Button("Unlock", action: unlock)
                 .buttonStyle(.word(size: 15, weight: .semibold, color: AppColor.accent))
         } else if editing.editor != nil {
-            if editing.steps.canUndo || editing.steps.canRedo {
+            if editing.steps.canUndo {
                 Button("Undo") { editing.undo() }
                     .buttonStyle(.word(size: 15))
-                    .disabled(editing.isStoring || !editing.steps.canUndo)
+                    .disabled(editing.isStoring)
+            }
+            if editing.steps.canRedo {
                 Button("Redo") { editing.redo() }
                     .buttonStyle(.word(size: 15))
-                    .disabled(editing.isStoring || !editing.steps.canRedo)
+                    .disabled(editing.isStoring)
             }
-            Button("History", action: showHistory)
+            if editing.hasHistory {
+                Menu("More") {
+                    if editing.steps.canUndo { Button("Show the page before my edits") { editing.compare(true) } }
+                    Button("Earlier versions", action: showHistory)
+                }
+                .menuStyle(.button)
                 .buttonStyle(.word(size: 15))
                 .disabled(editing.isStoring)
-                .accessibilityHint("Shows earlier versions of this document")
+            }
         }
     }
 }

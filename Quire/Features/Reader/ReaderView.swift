@@ -52,7 +52,7 @@ struct ReaderView: View {
             }
         }
         .paperBackground()
-        .statusBarHidden(!areControlsVisible)
+        .statusBarHidden(!areControlsVisible || editing.isTyping || editing.isComparing)
         .persistentSystemOverlays(areControlsVisible ? .automatic : .hidden)
         .accessibilityAction(.escape) { session.close() }
         .task { await session.prepare() }
@@ -112,15 +112,6 @@ struct ReaderView: View {
         VStack(spacing: 0) {
             if editing.isTyping {
                 EmptyView()
-            } else if editing.isComparing {
-                Text("Before your edits")
-                    .font(AppFont.ui(15, weight: .medium, relativeTo: .subheadline))
-                    .foregroundStyle(AppColor.ink)
-                    .padding(.horizontal, Spacing.md)
-                    .frame(minHeight: 36)
-                    .floatingSurface(in: Capsule(style: .continuous), isSolid: true)
-                    .padding(.top, Spacing.xs)
-                    .transition(.opacity)
             } else if areControlsVisible {
                 topBar.appTransition(.move(edge: .top).combined(with: .opacity))
             }
@@ -129,6 +120,20 @@ struct ReaderView: View {
                 LineBar(editing: editing, session: line) { isFontPickerPresented = true }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { lineBarTop = $0 }
                     .appTransition(.opacity)
+            } else if editing.isComparing {
+                HStack {
+                    Text("Before your edits").foregroundStyle(AppColor.ink)
+                    Spacer()
+                    Button("Back to now") { editing.compare(false) }
+                        .buttonStyle(.word(size: 15, weight: .semibold, color: AppColor.accent))
+                }
+                .font(AppFont.ui(15, relativeTo: .subheadline))
+                .padding(.horizontal, Spacing.md)
+                .frame(maxWidth: 480, minHeight: 52)
+                .floatingSurface()
+                .padding(.horizontal, Spacing.md)
+                .padding(.bottom, Spacing.xxs)
+                .appTransition(.opacity)
             } else if session.search.phase == .page {
                 SearchHitBar(session: session)
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))

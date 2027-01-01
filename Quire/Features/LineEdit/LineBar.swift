@@ -1,64 +1,41 @@
 import SwiftUI
 
-/// What the label above the keyboard shows. It can be swiped.
-private enum LineTool: String, CaseIterable, Identifiable {
-    case font, size, colour, align
-
-    var id: String { rawValue }
-    var title: String { rawValue.capitalized }
-}
-
-/// Above the keyboard while a line is typed: the font, the consequences, and the end of it.
+/// Above the keyboard while a line is typed: the font's label and Done. Everything else comes only when it is needed,
+/// or when the label is touched.
 struct LineBar: View {
     let editing: LineEditing
     let session: LineSession
     let importFont: () -> Void
-    @State private var tool = LineTool.font
-    @State private var isForward = true
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var isStyling = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    private var isSaving: Bool { session.phase == .saving || session.phase == .closed }
+    private var isSaving: Bool { !session.acceptsChanges }
 
     var body: some View {
         VStack(spacing: 0) {
-            if verticalSizeClass == .compact {
-                // On its side the phone is short, so everything goes in one row.
-                HStack(spacing: Spacing.sm) {
-                    cancel
-                    tools.fixedSize()
-                    content.frame(maxWidth: .infinity)
-                    done
-                }
-            } else if typeSize.isAccessibilitySize {
-                HStack { cancel; Spacer(); done }
-                tools
-                Hairline()
-                content
-            } else {
-                HStack(spacing: Spacing.xs) {
-                    cancel
-                    tools.frame(maxWidth: .infinity)
-                    done
-                }
-                Hairline()
-                content
+            HStack(spacing: Spacing.md) {
+                label
+                Button("Done") { editing.finish() }
+                    .buttonStyle(.word(size: 17, weight: .semibold, color: AppColor.accent))
+                    .fixedSize()
+                    .disabled(isSaving)
             }
-            below
+            if isStyling { style }
+            needs
         }
         .padding(.horizontal, Spacing.md)
-        .frame(maxWidth: verticalSizeClass == .compact ? .infinity : 520)
+        .frame(maxWidth: 560)
         .floatingSurface()
         .padding(.horizontal, Spacing.xs)
         .padding(.bottom, Spacing.xs)
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        #if targetEnvironment(simulator)
+        .onAppear { isStyling = UserDefaults.standard.bool(forKey: "styling") }
+        #endif
         .onChange(of: session.label) { old, new in
             // Never silently: VoiceOver hears every change of the font.
             guard old.source != new.source || old.isProblem != new.isProblem else { return }
-            if new.isProblem {
-                Haptics.warning()
-                show(.font)
-            }
+            if new.isProblem { Haptics.warning() }
             UIAccessibility.post(notification: .announcement, argument: new.text)
         }
         .onChange(of: session.notes) { old, new in
@@ -70,107 +47,122 @@ struct LineBar: View {
         }
     }
 
-    private var cancel: some View {
-        Button("Cancel") { editing.cancel() }
-            .buttonStyle(.word(size: 16, color: AppColor.inkSoft))
-            .disabled(isSaving)
-    }
+    // MARK: The label
 
-    private var done: some View {
-        Button(isSaving ? "Saving" : "Done") { editing.finish() }
-            .buttonStyle(.word(size: 16, weight: .semibold, color: AppColor.accent))
-            .disabled(isSaving || session.phase == .asking)
-            .accessibilityHint("Puts the new text on the page")
-    }
-
-    private var tools: some View {
-        HStack(spacing: 0) {
-            ForEach(LineTool.allCases) { item in
-                Button { show(item) } label: {
-                    Text(item.title)
-                        .font(AppFont.ui(15, weight: tool == item ? .semibold : .regular, relativeTo: .subheadline))
-                        .foregroundStyle(tool == item ? AppColor.ink : AppColor.inkSoft)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .padding(.horizontal, Spacing.xs)
-                        .frame(maxWidth: .infinity, minHeight: minimumTarget)
-                        .contentShape(Rectangle())
+    private var label: some View {
+        Button { toggle() } label: {
+            HStack(spacing: Spacing.xs) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        Text(session.label.font).foregroundStyle(AppColor.ink)
+                        Text(" – ").foregroundStyle(AppColor.inkSoft)
+                        source
+                    }
+                    .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(session.label.font).foregroundStyle(AppColor.ink).lineLimit(1).minimumScaleFactor(0.7)
+                        source.lineLimit(1).minimumScaleFactor(0.7)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(tool == item ? .isSelected : [])
+                if !session.label.isProblem {
+                    Image(systemName: isStyling ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppColor.inkSoft)
+                }
             }
+            .font(AppFont.ui(15, relativeTo: .subheadline))
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .disabled(isSaving)
-    }
-
-    private func show(_ next: LineTool) {
-        guard next != tool, let from = LineTool.allCases.firstIndex(of: tool), let to = LineTool.allCases.firstIndex(of: next) else { return }
-        isForward = to > from
-        withAppAnimation { tool = next }
-    }
-
-    private func turn(by step: Int) {
-        guard let index = LineTool.allCases.firstIndex(of: tool), LineTool.allCases.indices.contains(index + step) else { return }
-        show(LineTool.allCases[index + step])
-        Haptics.selection()
-    }
-
-    private var content: some View {
-        Group {
-            switch tool {
-            case .font: FontLine(label: session.label, importFont: importFont)
-            case .size: SizeLine(session: session)
-            case .colour: ColorLine(session: session, pageColors: editing.pageColors)
-            case .align: AlignLine(session: session)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: minimumTarget)
-        .id(tool)
-        .appTransition(.asymmetric(
-            insertion: .move(edge: isForward ? .trailing : .leading).combined(with: .opacity),
-            removal: .move(edge: isForward ? .leading : .trailing).combined(with: .opacity)
-        ))
-        .clipped()
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 20).onEnded { value in
-            guard abs(value.translation.width) > abs(value.translation.height) else { return }
-            turn(by: value.translation.width < 0 ? 1 : -1)
+        .buttonStyle(.plain)
+        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
+            if value.translation.height < 0 || abs(value.translation.width) > abs(value.translation.height) { setStyling(true) } else { setStyling(false) }
         })
         .disabled(isSaving)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Font")
+        .accessibilityValue(session.label.text)
+        .accessibilityHint("Shows size, colour and alignment")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { toggle() }
     }
 
-    // MARK: Below the label
+    private var source: some View {
+        Text(session.label.source).foregroundStyle(session.label.isProblem ? AppColor.accent : AppColor.inkSoft)
+    }
 
-    /// Only what there is to say: a question, a refusal, fonts to choose from, or what the edit brings with it.
+    private func toggle() {
+        if session.label.action == .importFont { importFont() } else { setStyling(!isStyling) }
+    }
+
+    private func setStyling(_ isOn: Bool) {
+        if isOn != isStyling { withAppAnimation { isStyling = isOn } }
+    }
+
+    // MARK: Behind the label
+
     @ViewBuilder
-    private var below: some View {
+    private var style: some View {
+        Hairline()
+        if verticalSizeClass == .compact {
+            // On its side the phone is short, so everything goes in one row.
+            ScrollView(.horizontal) {
+                HStack(spacing: Spacing.lg) {
+                    SizeLine(session: session)
+                    ColorLine(session: session, pageColors: editing.pageColors)
+                    AlignLine(session: session).frame(width: 220)
+                    putBack
+                }
+            }
+            .scrollIndicators(.hidden)
+            .disabled(isSaving)
+        } else {
+            VStack(spacing: 0) {
+                SizeLine(session: session)
+                ScrollView(.horizontal) { ColorLine(session: session, pageColors: editing.pageColors) }.scrollIndicators(.hidden)
+                AlignLine(session: session)
+                putBack.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .disabled(isSaving)
+        }
+    }
+
+    /// The way out without a change. What was typed can be brought back, so a slip costs nothing.
+    @ViewBuilder
+    private var putBack: some View {
+        if session.canBringBack {
+            Button("Bring my change back") { session.bringBack() }.buttonStyle(.word(size: 15))
+        } else if session.isChanged {
+            Button("Put the line back") { session.putBack() }.buttonStyle(.word(size: 15))
+        }
+    }
+
+    // MARK: Only when needed
+
+    @ViewBuilder
+    private var needs: some View {
         if session.phase == .asking {
             Hairline()
-            VStack(alignment: .leading, spacing: 0) {
-                sentence(session.notes.filter(\.needsConsent).map(\.text).joined(separator: " "))
-                HStack {
-                    Button("Keep typing") { session.reconsider() }
-                        .buttonStyle(.word(size: 16))
-                    Spacer()
-                    Button("Apply anyway") { editing.finish(accepting: true) }
-                        .buttonStyle(.word(size: 16, weight: .semibold, color: AppColor.accent))
-                }
+            sentence(session.notes.filter(\.needsConsent).map(\.text).joined(separator: " "))
+            HStack {
+                putBack
+                Spacer()
+                Button("Apply anyway") { editing.finish(accepting: true) }
+                    .buttonStyle(.word(size: 15, weight: .semibold, color: AppColor.accent))
             }
         } else if let refusal = session.refusal {
             Hairline()
-            sentence(refusal, color: AppColor.accent)
+            HStack(spacing: Spacing.md) {
+                sentence(refusal, color: AppColor.accent)
+                if !isStyling { putBack.fixedSize() }
+            }
         } else {
-            if tool == .font, session.label.isProblem || session.plan?.step == .matched {
+            if session.label.action == .chooseMatch || session.plan?.step == .matched {
                 Hairline()
                 MatchLine(session: session, importFont: importFont)
             }
-            if let note = editing.fontNote, tool == .font {
-                sentence(note)
-            }
-            if !session.notes.isEmpty {
-                Hairline()
-                sentence(session.notes.map(\.text).joined(separator: " "))
-            }
+            if let note = editing.fontNote { sentence(note) }
+            if !session.notes.isEmpty { sentence(session.notes.map(\.text).joined(separator: " ")) }
         }
     }
 
@@ -186,46 +178,7 @@ struct LineBar: View {
     }
 }
 
-/// "Garamond Premier – Original".
-private struct FontLine: View {
-    let label: FontLabel
-    let importFont: () -> Void
-
-    var body: some View {
-        if label.action == .importFont {
-            Button(action: importFont) { text }.buttonStyle(.plain)
-        } else {
-            text
-        }
-    }
-
-    private var text: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
-                Text(label.font).foregroundStyle(AppColor.ink)
-                Text(" – ").foregroundStyle(AppColor.inkSoft)
-                source
-            }
-            .lineLimit(1)
-            VStack(spacing: 0) {
-                Text(label.font).foregroundStyle(AppColor.ink).lineLimit(1).minimumScaleFactor(0.7)
-                source.lineLimit(1).minimumScaleFactor(0.7)
-            }
-        }
-        .font(AppFont.ui(15, weight: .medium, relativeTo: .subheadline))
-        .frame(maxWidth: .infinity, minHeight: minimumTarget)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Font")
-        .accessibilityValue(label.text)
-    }
-
-    private var source: some View {
-        Text(label.source).foregroundStyle(label.isProblem ? AppColor.accent : AppColor.inkSoft)
-    }
-}
-
-/// The closest fonts, best first. Choosing one shows it on the page; nothing is changed before "Done".
+/// The closest fonts, best first. Choosing one shows it on the page; nothing is stored before "Done".
 private struct MatchLine: View {
     let session: LineSession
     let importFont: () -> Void
@@ -233,41 +186,29 @@ private struct MatchLine: View {
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: Spacing.lg) {
-                ForEach(session.candidates) { candidate in
+                // One that its maker forbids is of no use here. Settings says why when it is imported.
+                ForEach(session.candidates.filter(\.isAllowed)) { candidate in
                     let isChosen = session.options.match == candidate.face
                     Button { session.choose(isChosen ? nil : candidate.face) } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(candidate.face.fullName)
-                                .foregroundStyle(candidate.isAllowed ? AppColor.ink : AppColor.inkSoft)
-                                .overlay(alignment: .bottom) { if isChosen { AppColor.accent.frame(height: 1.5).offset(y: 2) } }
-                            if let remark = remark(candidate) {
-                                Text(remark).font(AppFont.ui(12, relativeTo: .caption)).foregroundStyle(AppColor.inkSoft)
-                            }
-                        }
-                        .frame(minHeight: minimumTarget)
-                        .contentShape(Rectangle())
+                        Text(candidate.face.fullName)
+                            .foregroundStyle(candidate.coversAllLetters ? AppColor.ink : AppColor.inkSoft)
+                            .overlay(alignment: .bottom) { if isChosen { AppColor.accent.frame(height: 1.5).offset(y: 3) } }
+                            .frame(minHeight: minimumTarget)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!candidate.isAllowed)
                     .accessibilityAddTraits(isChosen ? .isSelected : [])
-                    .accessibilityHint("Shows the missing letters in this font")
+                    .accessibilityHint(candidate.coversAllLetters ? "Shows the missing letters in this font" : "Lacks some of the letters")
                 }
                 Button("Import a font", action: importFont)
-                    .buttonStyle(.word(size: 15, weight: .semibold, color: AppColor.accent))
+                    .buttonStyle(.word(size: 15, color: AppColor.accent))
             }
-            .font(AppFont.ui(15, weight: .medium, relativeTo: .subheadline))
+            .font(AppFont.ui(15, relativeTo: .subheadline))
             .fixedSize(horizontal: true, vertical: false)
         }
         .scrollIndicators(.hidden)
     }
-
-    private func remark(_ candidate: FontCandidate) -> String? {
-        if !candidate.isAllowed { return "Its maker doesn't allow this" }
-        if !candidate.coversAllLetters { return "Lacks some of the letters" }
-        return candidate == session.candidates.first ? "Closest" : nil
-    }
 }
-
 private struct SizeLine: View {
     let session: LineSession
 
@@ -285,6 +226,7 @@ private struct SizeLine: View {
                 Button("Original") { session.choose(size: nil) }
                     .buttonStyle(.word(size: 15, color: AppColor.inkSoft))
             }
+            Spacer(minLength: 0)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Size")
@@ -311,28 +253,23 @@ private struct ColorLine: View {
 
     var body: some View {
         let current = session.options.color ?? session.line.color >> 8
-        ScrollView(.horizontal) {
-            HStack(spacing: 0) {
-                ForEach(LineColors.choices(original: session.line.color >> 8, page: pageColors), id: \.self) { color in
-                    Button { session.choose(color: color == session.line.color >> 8 ? nil : color) } label: {
-                        Circle()
-                            .fill(Color(rgb: color))
-                            .overlay { Circle().strokeBorder(AppColor.ink.opacity(0.25), lineWidth: 1) }
-                            .frame(width: 24, height: 24)
-                            .padding(3)
-                            .overlay { if color == current { Circle().strokeBorder(AppColor.accent, lineWidth: 1.5) } }
-                            .frame(width: minimumTarget, height: minimumTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(LineColors.name(color))
-                    .accessibilityAddTraits(color == current ? .isSelected : [])
+        HStack(spacing: 0) {
+            ForEach(LineColors.choices(original: session.line.color >> 8, page: pageColors), id: \.self) { color in
+                Button { session.choose(color: color == session.line.color >> 8 ? nil : color) } label: {
+                    Circle()
+                        .fill(Color(rgb: color))
+                        .overlay { Circle().strokeBorder(AppColor.ink.opacity(0.25), lineWidth: 1) }
+                        .frame(width: 24, height: 24)
+                        .padding(3)
+                        .overlay { if color == current { Circle().strokeBorder(AppColor.accent, lineWidth: 1.5) } }
+                        .frame(width: minimumTarget, height: minimumTarget)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(LineColors.name(color))
+                .accessibilityAddTraits(color == current ? .isSelected : [])
             }
-            .frame(maxWidth: .infinity)
         }
-        .scrollIndicators(.hidden)
-        .defaultScrollAnchor(.leading)
     }
 }
 

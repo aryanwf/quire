@@ -13,6 +13,7 @@ import SwiftUI
 /// -landscape YES       turns the phone
 /// -line <words>        with "edit": the line to change. Then -text <words> types, -size <points> and -color <RRGGBB>
 ///                      restyle, -match YES picks the closest font, -done YES touches Done. "edited" also agrees.
+/// -styling YES         opens what is behind the label. "select" holds a finger on the -line words while reading.
 /// -night YES           turns on night reading
 /// -password <word>     unlocks the document
 /// -fresh YES           first forgets every document and setting, like a new installation
@@ -115,9 +116,16 @@ enum ScreenshotScenario {
             reader.canvas?.zoomForScreenshot(page: reader.currentPage)
         case "pages":
             reader.mode = .pages
+        case "select":
+            guard let words = defaults.string(forKey: "line"), let hit = PageTextSearch(words),
+                  let area = await reader.navigator?.hits(for: hit, onPage: reader.currentPage).first?.areas.first else { return }
+            reader.selection?.held(.began, page: reader.currentPage, at: CGPoint(x: area.minX + 0.01, y: area.midY))
+            reader.selection?.held(.ended, page: reader.currentPage, at: .zero)
         case "edit", "edited", "compare", "history":
-            reader.mode = .edit
             let editing = reader.editing
+            // A line that an earlier picture left unfinished.
+            editing.cancel()
+            reader.mode = .edit
             guard let words = defaults.string(forKey: "line") else {
                 switch current {
                 case "compare": editing.compare(true)

@@ -20,8 +20,12 @@ struct PageCanvas: UIViewRepresentable {
         canvas.onScroll = { [weak session] in session?.scrolled() }
         canvas.onSettle = { [weak session] position in session?.settled(at: position) }
         canvas.onSwipeBack = { [weak session] in session?.close() }
-        canvas.onHold = { [weak session] isHeld in session?.held(isHeld) }
-        canvas.overlay = LineOverlay(editing: session.editing, canvas: canvas)
+        let selection = SelectionOverlay(session: session, canvas: canvas)
+        canvas.onHold = { [weak session, weak selection] phase, page, point in
+            guard let session, !session.editing.isTyping, !session.editing.isComparing else { return }
+            selection?.held(phase, page: page, at: point)
+        }
+        canvas.overlays = [selection, LineOverlay(editing: session.editing, canvas: canvas)]
         session.canvas = canvas
         return canvas
     }
@@ -58,13 +62,10 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     var onScroll: (() -> Void)?
     var onSettle: ((ReadingPosition) -> Void)?
     var onSwipeBack: (() -> Void)?
-    /// A finger rests on the page (true) or has left it again.
-    var onHold: ((Bool) -> Void)?
-    var overlay: (any PageOverlay)? {
-        didSet {
-            oldValue?.removeFromSuperview()
-            if let overlay { addSubview(overlay) }
-        }
+    /// A finger rests on a page, moves and leaves again. The point is in fractions of the page.
+    var onHold: ((UIGestureRecognizer.State, Int, CGPoint) -> Void)?
+    var overlays: [any PageOverlay] = [] {
+        didSet { overlays.forEach { addSubview($0) } }
     }
     /// While a line is typed, touches belong to it: they place the caret instead of zooming.
     var isTyping = false {
@@ -83,7 +84,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
                 // The keyboard or the status bar came or went. Zoom and place stay.
                 centre()
                 updateTiles()
-                overlay?.roomChanged()
+                overlays.forEach { $0.roomChanged() }
             } else {
                 setNeedsLayout()
             }
@@ -225,6 +226,8 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         return layout.width / max(document.pageSizes[page].width, 0.01) * scroll.zoomScale
     }
 
+    func pageSize(_ page: Int) -> CGSize { document.pageSizes.indices.contains(page) ? document.pageSizes[page] : .zero }
+
     /// In pixels, at the present zoom.
     var pageWidth: CGFloat { layout.width * scroll.zoomScale * displayScale }
 
@@ -341,10 +344,10 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         tiles = [:]
         isArranging = false
         move(toTop: layout.y(of: position))
-        overlay?.frame = bounds
+        overlays.forEach { $0.frame = bounds }
         if !isFirst {
             settle()
-            overlay?.roomChanged()
+            overlays.forEach { $0.roomChanged() }
         }
     }
 
@@ -401,7 +404,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
             if UIAccessibility.isVoiceOverRunning, let text { tile.readText(text) }
             changed = true
         }
-        overlay?.pagesMoved()
+        overlays.forEach { $0.pagesMoved() }
         if changed {
             content.accessibilityElements = tiles.keys.sorted().compactMap { tiles[$0] }
         }
@@ -476,7 +479,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         updateTiles()
         position = layout.position(at: (scroll.contentOffset.y + scroll.contentInset.top) / scroll.zoomScale)
         sharpen()
-        overlay?.pagesSettled()
+        overlays.forEach { $0.pagesSettled() }
         onSettle?(position)
     }
 
@@ -520,11 +523,16 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     // MARK: Touch
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-        let point = gesture.location(in: content)
         guard layout.pageCount > 0 else { return }
-        let page = layout.page(at: point.y)
-        let frame = layout.frame(of: page)
-        onTap?(page, CGPoint(x: point.x / frame.width, y: (point.y - frame.minY) / frame.height))
+        let (page, point) = place(of: gesture)
+        onTap?(page, point)
+    }
+
+    /// The page under a finger, and where on it, in fractions of the page.
+    func place(of gesture: UIGestureRecognizer) -> (page: Int, point: CGPoint) {
+        guard layout.pageCount > 0 else { return (0, .zero) }
+        let point = gesture.location(in: content), page = layout.page(at: point.y), frame = layout.frame(of: page)
+        return (page, CGPoint(x: point.x / frame.width, y: (point.y - frame.minY) / frame.height))
     }
 
     @objc private func doubleTapped(_ gesture: UITapGestureRecognizer) {
@@ -542,16 +550,13 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     }
 
     @objc private func held(_ gesture: UILongPressGestureRecognizer) {
-        switch gesture.state {
-        case .began: onHold?(true)
-        case .ended, .cancelled, .failed: onHold?(false)
-        default: break
-        }
+        let (page, point) = place(of: gesture)
+        if layout.pageCount > 0 { onHold?(gesture.state, page, point) }
     }
 
     @objc private func voiceOverChanged() {
         readText()
-        overlay?.pagesSettled()
+        overlays.forEach { $0.pagesSettled() }
     }
 
     /// VoiceOver finds the pages, or the lines on them while they can be edited.

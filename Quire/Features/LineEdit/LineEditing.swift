@@ -26,6 +26,8 @@ final class LineEditing {
         didSet { if note != Self.hint { announce(note) } }
     }
     private(set) var steps = HistorySteps()
+    /// There are earlier versions to look at.
+    private(set) var hasHistory = false
     private(set) var isStoring = false
     private(set) var isComparing = false
     /// The author forbids changes. The owner password lifts that.
@@ -79,17 +81,25 @@ final class LineEditing {
 
     /// A line is open and can be typed in.
     var isTyping: Bool { session.map { $0.phase != .closed } ?? false }
-    var canCompare: Bool { steps.canUndo }
+    /// Between two lines too, so that the keyboard doesn't leave and come back.
+    var holdsKeyboard: Bool { isTyping || isMovingOn }
+    private(set) var isMovingOn = false
     /// The page whose lines VoiceOver finds.
     var spokenPage: Int? { isOn && session == nil && editor != nil && !isStoring ? page : nil }
+
+    private func readSteps() {
+        steps = versions.steps()
+        hasHistory = !versions.list().isEmpty
+    }
 
     private func modeChanged() {
         callout = nil
         guard isOn else {
             finding?.cancel()
+            compare(false)
             return before = nil
         }
-        steps = versions.steps()
+        readSteps()
         guard let editor else { return note = problem ?? "" }
         note = Self.hint
         Task {
@@ -114,7 +124,8 @@ final class LineEditing {
     // MARK: Choosing a line
 
     /// `point` is in the page's points, `place` where that is on the screen, `reach` how far a finger may miss.
-    func tapped(page: Int, at point: CGPoint, place: CGPoint, reach: CGFloat) {
+    /// With `end`, everything from `point` to there is selected.
+    func tapped(page: Int, at point: CGPoint, to end: CGPoint? = nil, place: CGPoint, reach: CGFloat) {
         guard !isStoring, !isTyping, hasLooked else { return }
         callout = nil
         finding?.cancel()
@@ -127,10 +138,10 @@ final class LineEditing {
                     if let refusal = line.refusal {
                         show(Callout(text: refusal.explanation, page: page, corners: line.corners, point: place))
                     } else {
-                        await open(line, among: found.lines, caretNear: point)
+                        await open(line, among: found.lines, caretNear: point, to: end)
                     }
                 } else {
-                    show(Callout(text: EditRefusal.sentence(for: found.kind), page: page, point: place))
+                    show(Callout(text: isRestricted ? EngineError.notAllowed.localizedDescription : EditRefusal.sentence(for: found.kind), page: page, point: place))
                 }
             } catch is CancellationError {
             } catch {
@@ -161,12 +172,11 @@ final class LineEditing {
     }
 
     private func open(
-        _ line: EditableLine, among lines: [EditableLine], caretNear point: CGPoint? = nil, resuming draft: LineDraft? = nil, match: FontFace? = nil
+        _ line: EditableLine, among lines: [EditableLine], caretNear point: CGPoint? = nil, to end: CGPoint? = nil, resuming draft: LineDraft? = nil, match: FontFace? = nil
     ) async {
         guard let editor, pageSizes.indices.contains(line.page) else { return }
         callout = nil
         fontNote = nil
-        note = Self.hint
         var uses: [UInt32: Int] = [:]
         for other in lines where other.isEditable { uses[other.color >> 8, default: 0] += other.text.count }
         pageColors = uses.sorted { ($0.value, $0.key) > ($1.value, $1.key) }.map(\.key)
@@ -176,12 +186,15 @@ final class LineEditing {
             guard let self, let saver = self.saver else { throw EngineError.outOfDate }
             let state = try await self.change { try await saver.apply(plan, accepting: consent).state }
             guard state.revision != plan.line.revision else { throw EngineError.failedCheck("Nothing was changed.") }
-            self.note = "Saved. Hold the page to see it as it was."
+            self.note = "Saved"
         }
         // A few milliseconds, and the caret stands where the finger was.
         await next.settle()
         guard !isTyping, !isStoring, !isClosed, !Task.isCancelled else { return next.leave() }
-        if let point, let offset = next.layout?.offset(nearest: point) { next.select(offset..<offset) }
+        if let point, let offset = next.layout?.offset(nearest: point) {
+            let other = end.flatMap { next.layout?.offset(nearest: $0) } ?? offset
+            next.select(min(offset, other)..<max(offset, other))
+        }
         withAppAnimation { session = next }
     }
 
@@ -196,7 +209,7 @@ final class LineEditing {
                 guard let session else { return }
                 let name = faces.first.map { faces.count == 1 ? $0.fullName : "\($0.familyName), \(faces.count) fonts" } ?? ""
                 let helped = session.plan?.step == .completed
-                fontNote = [helped ? nil : "\(name) was added. It isn't this document's own font, so choose it as a match.", note].compactMap { $0 }.joined(separator: " ")
+                fontNote = [helped ? nil : "\(name) was added. It isn't this document's font, but you can choose it as a match.", note].compactMap { $0 }.joined(separator: " ")
                 if fontNote?.isEmpty == true { fontNote = nil }
             case .failed(let reason):
                 fontNote = reason
@@ -208,17 +221,18 @@ final class LineEditing {
     // MARK: Ending a line
 
     func finish(accepting isAccepted: Bool = false) {
-        guard let session, session.phase != .saving else { return }
-        Task {
-            await session.finish(accepting: isAccepted)
-            guard session.phase == .closed else {
-                // The bar says what is missing.
-                Haptics.warning()
-                let asked = session.notes.filter(\.needsConsent).map(\.text).joined(separator: " ")
-                return announce(session.phase == .asking ? "\(asked) Apply anyway?" : session.refusal ?? session.label.text)
-            }
-            await leave(session)
-        }
+        guard let session, session.acceptsChanges, !isMovingOn else { return }
+        Task { if await end(session, accepting: isAccepted) { await leave(session) } }
+    }
+
+    private func end(_ session: LineSession, accepting isAccepted: Bool) async -> Bool {
+        await session.finish(accepting: isAccepted)
+        if session.phase == .closed { return true }
+        // The row above the keyboard says what is missing.
+        Haptics.warning()
+        let asked = session.notes.filter(\.needsConsent).map(\.text).joined(separator: " ")
+        announce(session.phase == .asking ? "\(asked) Apply anyway?" : session.refusal ?? session.label.text)
+        return false
     }
 
     func cancel() {
@@ -228,8 +242,24 @@ final class LineEditing {
         wantsKeyboard = false
     }
 
-    /// A tap next to the line means that it is done, as everywhere else.
-    func tappedBeside(_ point: CGPoint, on canvas: PageCanvasView?) { finish() }
+    /// A tap next to the line means that it is done. If there is another line, that one is next, and the keyboard stays.
+    func tappedBeside(page: Int, at point: CGPoint, place: CGPoint, reach: CGFloat) {
+        guard let current = session, current.acceptsChanges, !isMovingOn else { return }
+        isMovingOn = true
+        Task {
+            defer { isMovingOn = false }
+            guard await end(current, accepting: false), let editor else { return }
+            // Read again, because the page is another one now.
+            let found = try? await editor.page(page)
+            guard let found, let line = LineFinder.line(at: point, in: found.lines, reach: reach) else { return await leave(current) }
+            if let refusal = line.refusal {
+                await leave(current)
+                return show(Callout(text: refusal.explanation, page: page, corners: line.corners, point: place))
+            }
+            await open(line, among: found.lines, caretNear: point)
+            if self.session === current { await leave(current) }
+        }
+    }
 
     private func leave(_ session: LineSession) async {
         // The picture of the line gives way to the page once that shows the same.
@@ -313,18 +343,17 @@ final class LineEditing {
             onStored()
             return state
         }
-        steps = versions.steps()
+        readSteps()
         before = nil
-        note = Self.hint
         onChange?()
         return state
     }
 
     // MARK: Comparing
 
-    /// Shows the pages as they were before the edits, for as long as the finger rests.
-    func compare(_ isHeld: Bool) {
-        guard isHeld else {
+    /// Shows the pages as they were before the edits, until the next touch.
+    func compare(_ isOld: Bool) {
+        guard isOld else {
             comparing?.cancel()
             if isComparing {
                 canvas?.compare(with: nil)
@@ -332,7 +361,7 @@ final class LineEditing {
             }
             return
         }
-        guard isOn, !isTyping, !isStoring, canCompare else { return }
+        guard isOn, !isTyping, !isStoring, steps.canUndo else { return }
         callout = nil
         comparing = Task {
             guard let pictures = await picturesBefore(), !Task.isCancelled else { return }

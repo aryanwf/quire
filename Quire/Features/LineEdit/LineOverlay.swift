@@ -1,31 +1,30 @@
 import SwiftUI
 import UIKit
 
-/// The line being typed, on the page: its picture, the outline, the caret and the selection. All of it is drawn in the
-/// screen's own points, so it is fine at every zoom. The typing itself goes through a text field that can't be seen.
-final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
+/// The line being typed, on the page: its picture, the outline, and the system's own text editing in the places where
+/// the letters really are. All of it is drawn in the screen's points, so it is fine at every zoom.
+final class LineOverlay: UIView, PageOverlay, UITextViewDelegate, UIGestureRecognizerDelegate {
     private let editing: LineEditing
     private weak var canvas: PageCanvasView?
     private var session: LineSession?
 
     private let picture = CALayer()
-    private let selection = CAShapeLayer()
+    /// The picture of the line before this one, until the page shows the same.
+    private let lastPicture = CALayer()
+    private var last: LineSession?
     private let outline = CAShapeLayer()
     private let underlines = CAShapeLayer()
-    private let caret = UIView()
-    private let words = UIView()
-    private let field = LineField()
     private let marker = CAShapeLayer()
-    private var typingGestures: [UIGestureRecognizer] = []
-    private lazy var menu = UIEditMenuInteraction(delegate: self)
-    /// Where the pages were before the line was opened.
+    private let words = UIView()
+    private let field = LineTextView()
+    private let beside = UITapGestureRecognizer()
+    /// Where the pages were before the first line was opened.
     private var cameraBefore: PageCanvasView.Camera?
-    private var isMoving = false
     private var width: CGFloat = 0
+    private var isMoving = false
+    private var isPlacing = false
     private var watches = 0
     private var keptText: String?
-    private var caretBeforeTap: Int?
-    private var isDragging = false
     private var spokenLines: [SpokenLine] = []
     private var speaking: Task<Void, Never>?
 
@@ -34,52 +33,44 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
         self.canvas = canvas
         super.init(frame: canvas.bounds)
         clipsToBounds = true
-        for shape in [selection, outline, underlines, marker] {
+        // Nothing slides or fades by itself.
+        let still: [String: any CAAction] = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "path": NSNull(), "fillColor": NSNull(), "strokeColor": NSNull()]
+        for sublayer in [lastPicture, picture] {
+            sublayer.actions = still
+            sublayer.contentsGravity = .resize
+            layer.addSublayer(sublayer)
+        }
+        addSubview(words)
+        words.isAccessibilityElement = false
+        for shape in [underlines, outline, marker] {
+            shape.actions = still
             shape.fillColor = nil
             shape.lineWidth = 1
             shape.lineJoin = .round
+            layer.addSublayer(shape)
         }
         underlines.lineWidth = 1.5
-        // Nothing slides or fades by itself.
-        let still: [String: any CAAction] = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "path": NSNull(), "fillColor": NSNull(), "strokeColor": NSNull()]
-        picture.actions = still
-        for shape in [selection, outline, underlines, marker] { shape.actions = still }
-        picture.contentsGravity = .resize
-        layer.addSublayer(picture)
-        layer.addSublayer(selection)
-        addSubview(words)
-        for shape in [underlines, outline, marker] { layer.addSublayer(shape) }
-        addSubview(caret)
-        addSubview(field)
         outline.opacity = 0
-        caret.isHidden = true
-        caret.layer.cornerRadius = 1
-        words.isAccessibilityElement = false
-
+        addSubview(field)
+        field.isHidden = true
         field.delegate = self
-        field.addTarget(self, action: #selector(typed), for: .editingChanged)
-        field.onEscape = { [weak self] in self?.editing.cancel() }
+        field.onEscape = { [weak self] in self?.editing.finish() }
 
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-        let twice = UITapGestureRecognizer(target: self, action: #selector(tappedTwice))
-        twice.numberOfTapsRequired = 2
-        let drag = UILongPressGestureRecognizer(target: self, action: #selector(dragged))
-        drag.minimumPressDuration = 0.25
-        typingGestures = [tap, twice, drag]
-        for gesture in typingGestures {
-            gesture.isEnabled = false
-            gesture.delegate = self
-            canvas.addGestureRecognizer(gesture)
-        }
-        canvas.addInteraction(menu)
+        beside.addTarget(self, action: #selector(tappedBeside))
+        beside.isEnabled = false
+        beside.delegate = self
+        canvas.addGestureRecognizer(beside)
         observe()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Not used from a storyboard") }
 
-    /// Touches belong to the pages. The gestures of the line are on the canvas too.
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+    /// Only the line itself takes touches. Everything else belongs to the pages.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let found = super.hitTest(point, with: event)
+        return found === self || found === words ? nil : found
+    }
 
     // MARK: Following the session
 
@@ -106,42 +97,47 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
     }
 
     private func follow() {
-        let isTyping = editing.isTyping
-        if let next = editing.session, next !== session, isTyping {
+        if let next = editing.session, next !== session, editing.isTyping {
             begin(next)
-        } else if let session, !isTyping, canvas?.isTyping == true {
-            end(session)
+        } else if session != nil, !editing.holdsKeyboard, canvas?.isTyping == true {
+            end()
         }
-        if editing.session == nil, session != nil, !isTyping { disappear() }
-        if editing.wantsKeyboard, isTyping, !field.isFirstResponder { focusSoon() }
+        if editing.session == nil, session != nil { disappear() }
+        if let session, editing.isTyping, field.text != session.text, field.markedTextRange == nil { refill(with: session) }
+        if editing.wantsKeyboard, editing.isTyping, !field.isFirstResponder { focusSoon() }
         speakLines(ofPage: editing.spokenPage)
     }
 
     private func begin(_ next: LineSession) {
+        let isNextLine = canvas?.isTyping == true
+        if isNextLine, let session { keepPicture(of: session) } else { cameraBefore = canvas?.camera }
         session = next
-        cameraBefore = canvas?.camera
         width = canvas?.camera.width ?? 0
         canvas?.isTyping = true
-        canvas?.wasMoved = false
-        typingGestures.forEach { $0.isEnabled = true }
-        outline.opacity = 0
+        if !isNextLine { canvas?.wasMoved = false }
+        beside.isEnabled = true
         keptText = nil
         clear()
-        field.text = next.text
-        field.accessibilityLabel = "Line"
-        // A text field puts its caret at the end when it gets the keyboard, now or a moment later.
-        let start = next.selection
-        field.becomeFirstResponder()
-        place(start)
-        DispatchQueue.main.async { [weak self] in
-            if let self, self.session === next, next.text == self.field.text, !next.isChanged { self.place(start) }
-        }
-        // By then the keyboard has said how much of the screen it takes.
+        outline.opacity = 0
+        field.isHidden = false
+        field.undoManager?.removeAllActions()
+        refill(with: next)
         isMoving = true
+        if !field.isFirstResponder { field.becomeFirstResponder() }
+        place(next.selection)
         Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(80))
+            // By then the keyboard has said how much of the screen it takes.
+            if !isNextLine { try? await Task.sleep(for: .milliseconds(80)) }
             self?.approach()
         }
+    }
+
+    private func refill(with session: LineSession) {
+        let selection = session.selection
+        isPlacing = true
+        field.text = session.text
+        isPlacing = false
+        place(selection)
     }
 
     private func approach() {
@@ -157,28 +153,39 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
         }
     }
 
-    /// The keyboard goes at once. The picture of the line stays until the page shows the same.
-    private func end(_ session: LineSession) {
-        typingGestures.forEach { $0.isEnabled = false }
-        caret.isHidden = true
-        menu.dismissMenu()
+    /// The picture of the line stays until the page shows the same.
+    private func end() {
+        beside.isEnabled = false
         field.resignFirstResponder()
+        field.isHidden = true
         canvas?.isTyping = false
     }
 
     private func disappear() {
+        if canvas?.isTyping == true { end() }
         session = nil
         fade(outline, to: 0)
         clear()
-        field.text = ""
-        field.frame = .zero
         if let cameraBefore, let canvas, !canvas.wasMoved, cameraBefore.width == canvas.camera.width { canvas.move(to: cameraBefore, animated: true) }
         cameraBefore = nil
     }
 
+    private func keepPicture(of session: LineSession) {
+        guard session.picture?.kind == .checked else { return }
+        last = session
+        lastPicture.contents = picture.contents
+        lastPicture.frame = picture.frame
+        let page = session.line.page
+        Task { [weak self] in
+            await self?.canvas?.redrawn(page: page)
+            guard let self, self.last === session else { return }
+            self.last = nil
+            self.lastPicture.contents = nil
+        }
+    }
+
     private func clear() {
         picture.contents = nil
-        selection.path = nil
         underlines.path = nil
         words.subviews.forEach { $0.removeFromSuperview() }
     }
@@ -221,9 +228,47 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
         session.shown(pageWidth: canvas.pageWidth, isNight: editing.isNight)
     }
 
+    // MARK: Where things are
+
+    /// The start of the line, how far its carets are along it, all in the page's points.
+    private struct Track {
+        let start: LineLayout.Caret
+        let columns: [(offset: Int, distance: CGFloat)]
+
+        var length: CGFloat { columns.last?.distance ?? 0 }
+
+        func distance(at offset: Int) -> CGFloat { (columns.last { $0.offset <= offset } ?? columns.first)?.distance ?? 0 }
+
+        /// `up` is in parts of 1 em from the baseline.
+        func point(_ distance: CGFloat, up: CGFloat) -> CGPoint {
+            let size = max(hypot(start.up.x, start.up.y), 0.0001)
+            return CGPoint(
+                x: start.point.x - start.up.y / size * distance + start.up.x * up, y: start.point.y + start.up.x / size * distance + start.up.y * up
+            )
+        }
+    }
+
+    private func track(of session: LineSession) -> Track {
+        if session.standIn == nil, let layout = session.layout { return Track(start: layout.caret(at: 0), columns: layout.columns) }
+        // In the app's own type, because the edit is refused.
+        let line = session.line, corners = line.corners, text = (session.standIn ?? line.text)
+        var up = CGPoint(x: 0, y: -line.fontSize)
+        if corners.count == 4 {
+            let x = corners[3].x - corners[0].x, y = corners[3].y - corners[0].y, length = max(hypot(x, y), 0.001)
+            up = CGPoint(x: x / length * line.fontSize, y: y / length * line.fontSize)
+        }
+        let font = Self.font(100)
+        var columns: [(offset: Int, distance: CGFloat)] = [(0, 0)], offset = 0
+        for index in text.indices {
+            offset += text[index].utf16.count
+            columns.append((offset, (String(text[...index]) as NSString).size(withAttributes: [.font: font]).width / 100 * line.fontSize))
+        }
+        return Track(start: LineLayout.Caret(point: line.baselineStart, up: up), columns: columns)
+    }
+
     private func caretPoint(of session: LineSession) -> CGPoint {
-        let place = caretPlace(of: session)
-        return CGPoint(x: place.point.x + place.up.x * 0.35, y: place.point.y + place.up.y * 0.35)
+        let track = track(of: session)
+        return track.point(track.distance(at: session.selection.upperBound), up: 0.35)
     }
 
     // MARK: Drawing
@@ -232,102 +277,59 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
 
     private func draw() {
         drawCallout()
+        if let last { lay(lastPicture, over: last) }
         // While the pages fly to the line, only the page itself is to be seen.
         guard let session, let canvas, !isMoving else { return }
-        let page = session.line.page, size = session.pageSize
+        let page = session.line.page
         func place(_ point: CGPoint) -> CGPoint { canvas.place(point, onPage: page) }
 
-        if let shown = session.picture {
-            let area = shown.part.area, first = place(CGPoint(x: area.minX * size.width, y: area.minY * size.height))
-            let last = place(CGPoint(x: area.maxX * size.width, y: area.maxY * size.height))
-            picture.contents = shown.image
-            picture.frame = CGRect(x: first.x, y: first.y, width: last.x - first.x, height: last.y - first.y)
-        } else {
-            picture.contents = nil
-        }
-        guard editing.isTyping else {
-            selection.path = nil
-            underlines.path = nil
-            return
-        }
+        picture.contents = session.picture?.image
+        lay(picture, over: session)
+        guard editing.isTyping else { return underlines.path = nil }
 
         words.subviews.forEach { $0.removeFromSuperview() }
-        var edge = session.layout?.outline ?? session.line.corners
+        let track = track(of: session)
         if let text = session.standIn {
-            let start = standInStart(of: session)
-            let label = word(text, at: place(start.point), up: screen(start.up), color: editing.isNight ? .lightGray : .darkGray)
+            let label = word(text, at: place(track.start.point), up: screen(track.start.up), color: editing.isNight ? .lightGray : .darkGray)
             if session.picture == nil { label.backgroundColor = editing.isNight ? AppColor.nightPage : .white }
-            let end = standInCaret(of: session, at: text.utf16.count).point
-            edge = edge.indices.map { index in
-                let up = index < 2 ? -0.25 : 0.92, base = index == 1 || index == 2 ? end : start.point
-                return CGPoint(x: base.x + start.up.x * up, y: base.y + start.up.y * up)
-            }
         }
-        for mark in session.standIn == nil ? session.layout?.missing ?? [] : [] {
-            let label = word(mark.text, at: place(mark.place.start), up: screen(mark.place.up), color: ink)
-            let wanted = distance(place(mark.place.start), place(mark.place.end))
-            if label.bounds.width > wanted, wanted > 1 { label.transform = label.transform.scaledBy(x: wanted / label.bounds.width, y: 1) }
-        }
-
         let lines = UIBezierPath()
-        for mark in session.standIn == nil ? session.layout?.foreign ?? [] : [] {
-            let drop = 0.16
-            lines.move(to: place(CGPoint(x: mark.place.start.x - mark.place.up.x * drop, y: mark.place.start.y - mark.place.up.y * drop)))
-            lines.addLine(to: place(CGPoint(x: mark.place.end.x - mark.place.up.x * drop, y: mark.place.end.y - mark.place.up.y * drop)))
+        if session.standIn == nil, let layout = session.layout {
+            for mark in layout.missing {
+                let label = word(mark.text, at: place(mark.place.start), up: screen(mark.place.up), color: ink)
+                let wanted = distance(place(mark.place.start), place(mark.place.end))
+                if label.bounds.width > wanted, wanted > 1 { label.transform = label.transform.scaledBy(x: wanted / label.bounds.width, y: 1) }
+            }
+            for mark in layout.foreign {
+                let drop = 0.16
+                lines.move(to: place(CGPoint(x: mark.place.start.x - mark.place.up.x * drop, y: mark.place.start.y - mark.place.up.y * drop)))
+                lines.addLine(to: place(CGPoint(x: mark.place.end.x - mark.place.up.x * drop, y: mark.place.end.y - mark.place.up.y * drop)))
+            }
         }
         underlines.path = lines.cgPath
         underlines.strokeColor = ink.cgColor
 
-        outline.path = frame(around: edge.map(place), by: 4)
-        outline.strokeColor = ink.withAlphaComponent(0.75).cgColor
-        let corners = session.standIn == nil ? session.layout?.corners(of: session.selection) : nil
-        selection.path = corners.map { frame(around: $0.map(place), by: 0) }
-        selection.fillColor = ink.withAlphaComponent(0.2).cgColor
+        let corners = [track.point(0, up: -0.25), track.point(track.length, up: -0.25), track.point(track.length, up: 0.92), track.point(0, up: 0.92)].map(place)
+        outline.path = frame(around: corners, by: 4)
+        outline.strokeColor = ink.withAlphaComponent(0.45).cgColor
 
-        drawCaret(of: session)
-        let box = (outline.path?.boundingBoxOfPath ?? .zero).insetBy(dx: 0, dy: -4).intersection(canvas.freeArea)
-        if !box.isNull, field.frame != box { field.frame = box }
+        // The text view lies along the line, so that for the system this is ordinary, upright text.
+        let scale = canvas.pointSize(onPage: page)
+        let size = CGSize(width: distance(corners[0], corners[1]), height: distance(corners[0], corners[3]))
+        field.tintColor = ink
+        field.lay(
+            columns: track.columns.map { ($0.offset, $0.distance * scale) }, size: size,
+            center: CGPoint(x: (corners[0].x + corners[2].x) / 2, y: (corners[0].y + corners[2].y) / 2),
+            angle: atan2(track.start.up.x, -track.start.up.y)
+        )
     }
 
-    private func drawCaret(of session: LineSession) {
-        guard let canvas, field.isFirstResponder, session.selection.isEmpty else { return caret.isHidden = true }
-        let place = caretPlace(of: session), up = screen(place.up)
-        let point = canvas.place(place.point, onPage: session.line.page), size = hypot(up.x, up.y)
-        guard size > 0 else { return }
-        let middle = CGPoint(x: point.x + up.x * 0.33, y: point.y + up.y * 0.33)
-        let wasHidden = caret.isHidden, moved = distance(caret.center, middle) > 0.5
-        caret.isHidden = false
-        caret.transform = .identity
-        caret.bounds = CGRect(x: 0, y: 0, width: 2, height: max(size * 1.15, 12))
-        caret.center = middle
-        caret.transform = CGAffineTransform(rotationAngle: atan2(up.x, -up.y))
-        caret.backgroundColor = ink
-        guard wasHidden || moved else { return }
-        // Steady while it moves, like the system's.
-        let blink = CAKeyframeAnimation(keyPath: "opacity")
-        blink.values = [1, 1, 0, 0, 1]
-        blink.keyTimes = [0, 0.5, 0.6, 0.9, 1]
-        blink.duration = 1.1
-        blink.repeatCount = .infinity
-        caret.layer.add(blink, forKey: "blink")
-    }
-
-    private func caretPlace(of session: LineSession) -> LineLayout.Caret {
-        if session.standIn == nil, let layout = session.layout { return layout.caret(at: session.selection.upperBound) }
-        return standInCaret(of: session, at: session.standIn == nil ? 0 : session.selection.upperBound)
-    }
-
-    private func standInStart(of session: LineSession) -> LineLayout.Caret {
-        let line = session.line, corners = line.corners
-        guard corners.count == 4 else { return LineLayout.Caret(point: line.baselineStart, up: CGPoint(x: 0, y: -line.fontSize)) }
-        let up = CGPoint(x: corners[3].x - corners[0].x, y: corners[3].y - corners[0].y), length = max(hypot(up.x, up.y), 0.001)
-        return LineLayout.Caret(point: line.baselineStart, up: CGPoint(x: up.x / length * line.fontSize, y: up.y / length * line.fontSize))
-    }
-
-    private func standInCaret(of session: LineSession, at offset: Int) -> LineLayout.Caret {
-        let start = standInStart(of: session), text = (session.standIn ?? "") as NSString
-        let width = (text.substring(to: min(offset, text.length)) as NSString).size(withAttributes: [.font: Self.font(100)]).width / 100
-        return LineLayout.Caret(point: CGPoint(x: start.point.x - start.up.y * width, y: start.point.y + start.up.x * width), up: start.up)
+    private func lay(_ layer: CALayer, over session: LineSession) {
+        guard let shown = session.picture, let canvas else { return layer.contents = nil }
+        let area = shown.part.area, size = session.pageSize, page = session.line.page
+        let first = canvas.place(CGPoint(x: area.minX * size.width, y: area.minY * size.height), onPage: page)
+        let last = canvas.place(CGPoint(x: area.maxX * size.width, y: area.maxY * size.height), onPage: page)
+        layer.frame = CGRect(x: first.x, y: first.y, width: last.x - first.x, height: last.y - first.y)
     }
 
     /// Words in the app's own type, which nobody takes for the document's.
@@ -361,10 +363,10 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
     private func frame(around corners: [CGPoint], by margin: CGFloat) -> CGPath {
         guard corners.count == 4 else { return CGMutablePath() }
         let width = distance(corners[0], corners[1]), height = distance(corners[0], corners[3])
-        let angle = width > 0.01 ? atan2(corners[1].y - corners[0].y, corners[1].x - corners[0].x) : atan2(corners[3].x - corners[0].x, corners[0].y - corners[3].y)
+        let angle = atan2(corners[3].x - corners[0].x, corners[0].y - corners[3].y)
         let box = CGRect(x: -margin, y: -height - margin, width: width + 2 * margin, height: height + 2 * margin)
         var transform = CGAffineTransform(translationX: corners[0].x, y: corners[0].y).rotated(by: angle)
-        return CGPath(roundedRect: box, cornerWidth: margin > 0 ? 3 : 0, cornerHeight: margin > 0 ? 3 : 0, transform: &transform)
+        return CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: &transform)
     }
 
     private func drawCallout() {
@@ -376,31 +378,37 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
 
     // MARK: Typing
 
-    @objc private func typed() {
-        session?.type(field.text ?? "", selection: field.range)
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard let session, session.acceptsChanges else { return false }
+        if text == "\n" {
+            editing.finish()
+            return false
+        }
+        // A line has one line, whatever is pasted.
+        if text.contains(where: \.isNewline) {
+            textView.insertText(String(text.trimmingCharacters(in: .newlines).map { $0.isNewline ? " " : $0 }))
+            return false
+        }
+        return true
     }
 
-    func textFieldDidChangeSelection(_ textField: UITextField) {
-        guard let session, editing.isTyping else { return }
-        // While typing, this comes before `typed`.
-        if field.text == session.text { session.select(field.range) }
+    func textViewDidChange(_ textView: UITextView) {
+        guard !isPlacing else { return }
+        session?.type(field.text, selection: field.range)
     }
 
-    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-        session?.acceptsChanges ?? false
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        // While typing, this comes before the text itself is passed on.
+        guard !isPlacing, let session, editing.isTyping, field.text == session.text, session.selection != field.range else { return }
+        session.select(field.range)
     }
 
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        editing.finish()
-        return false
-    }
+    func textViewDidBeginEditing(_ textView: UITextView) { editing.wantsKeyboard = false }
 
-    func textFieldDidBeginEditing(_ textField: UITextField) {
-        editing.wantsKeyboard = false
-        draw()
+    /// Only what can be done to one line of a document.
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        UIMenu(children: suggestedActions.filter { ($0 as? UIMenu)?.identifier == .standardEdit })
     }
-
-    func textFieldDidEndEditing(_ textField: UITextField) { draw() }
 
     private func focusSoon() {
         // A sheet on its way out still holds the keyboard.
@@ -414,74 +422,25 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
     }
 
     private func place(_ range: Range<Int>) {
-        guard let start = field.position(from: field.beginningOfDocument, offset: range.lowerBound),
-              let end = field.position(from: start, offset: range.count) else { return }
-        field.selectedTextRange = field.textRange(from: start, to: end)
+        isPlacing = true
+        field.selectedRange = NSRange(location: range.lowerBound, length: range.count)
+        isPlacing = false
         session?.select(range)
     }
 
     // MARK: Touch
 
-    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        typingGestures.contains(gesture) && typingGestures.contains(other)
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        !(touch.view?.isDescendant(of: field) ?? false)
     }
 
-    private func isOnLine(_ point: CGPoint) -> Bool {
-        (outline.path?.boundingBoxOfPath ?? .null).insetBy(dx: -24, dy: -20).contains(point)
-    }
-
-    private func offset(at point: CGPoint) -> Int? {
-        guard let session, let canvas else { return nil }
-        let place = canvas.pagePoint(point, onPage: session.line.page)
-        guard session.standIn != nil else { return session.layout?.offset(nearest: place) }
-        let text = session.standIn ?? "", offsets = text.indices.map { text.utf16.distance(from: text.startIndex, to: $0) } + [text.utf16.count]
-        return offsets.min { distance(standInCaret(of: session, at: $0).point, place) < distance(standInCaret(of: session, at: $1).point, place) }
-    }
-
-    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-        let point = gesture.location(in: self)
-        guard isOnLine(point), let offset = offset(at: point) else { return editing.tappedBeside(point, on: canvas) }
-        let isAgain = field.isFirstResponder && session?.selection == offset..<offset
-        caretBeforeTap = offset
-        if !field.isFirstResponder { field.becomeFirstResponder() }
-        place(offset..<offset)
-        if isAgain { showMenu(at: point) } else { menu.dismissMenu() }
-    }
-
-    @objc private func tappedTwice(_ gesture: UITapGestureRecognizer) {
-        let point = gesture.location(in: self)
-        guard let session, isOnLine(point), let offset = caretBeforeTap ?? offset(at: point) else { return }
-        place(LineLayout.word(at: offset, in: session.text))
-        showMenu(at: point)
-    }
-
-    @objc private func dragged(_ gesture: UILongPressGestureRecognizer) {
-        let point = gesture.location(in: self)
-        if gesture.state == .began { isDragging = isOnLine(point) }
-        guard isDragging, gesture.state != .cancelled, gesture.state != .failed, let offset = offset(at: point) else { return }
-        if session?.selection != offset..<offset {
-            place(offset..<offset)
-            Haptics.selection()
-        }
-        if gesture.state == .ended { showMenu(at: point) }
-    }
-
-    private func showMenu(at point: CGPoint) {
+    @objc private func tappedBeside(_ gesture: UITapGestureRecognizer) {
         guard let canvas else { return }
-        menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: convert(point, to: canvas)))
-    }
-
-    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard let session, editing.isTyping else { return nil }
-        if !suggestedActions.isEmpty { return UIMenu(children: suggestedActions) }
-        var actions: [UIAction] = []
-        if !session.selection.isEmpty {
-            actions.append(UIAction(title: "Cut") { [field] _ in field.cut(nil) })
-            actions.append(UIAction(title: "Copy") { [field] _ in field.copy(nil) })
-        }
-        if UIPasteboard.general.hasStrings { actions.append(UIAction(title: "Paste") { [field] _ in field.paste(nil) }) }
-        if !session.text.isEmpty { actions.append(UIAction(title: "Select all") { [field] _ in field.selectAll(nil) }) }
-        return actions.isEmpty ? nil : UIMenu(children: actions)
+        let (page, point) = canvas.place(of: gesture), size = canvas.pageSize(page)
+        editing.tappedBeside(
+            page: page, at: CGPoint(x: point.x * size.width, y: point.y * size.height), place: gesture.location(in: canvas),
+            reach: 14 / max(canvas.pointSize(onPage: page), 0.0001)
+        )
     }
 
     // MARK: VoiceOver
@@ -505,8 +464,8 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
         speaking?.cancel()
         guard let page, UIAccessibility.isVoiceOverRunning, let canvas else {
             spokenLines = []
-            canvas?.setPagesHidden(editing.isTyping)
-            accessibilityElements = editing.isTyping ? [field] : []
+            canvas?.setPagesHidden(editing.holdsKeyboard)
+            accessibilityElements = editing.holdsKeyboard ? [field] : []
             return
         }
         speaking = Task { [weak self, editing] in
@@ -539,16 +498,24 @@ private final class SpokenLine: UIAccessibilityElement {
     }
 }
 
-/// Takes the keyboard. Its own text, caret and selection are invisible: the page shows them.
-private final class LineField: UITextField {
+/// The system's text editing with its carets moved to where the document's letters are. Its own letters are invisible,
+/// because the page shows them.
+private final class LineTextView: UITextView {
     var onEscape: (() -> Void)?
+    private var columns: [(offset: Int, x: CGFloat)] = [(0, 0)]
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        textColor = .clear
-        tintColor = .clear
+    init() {
+        super.init(frame: .zero, textContainer: nil)
         backgroundColor = .clear
-        borderStyle = .none
+        textColor = .clear
+        // Small, so that the invisible letters never need a second line or a scroll.
+        font = .systemFont(ofSize: 2)
+        isScrollEnabled = false
+        textContainerInset = .zero
+        textContainer.lineFragmentPadding = 0
+        textContainer.widthTracksTextView = false
+        textContainer.size = CGSize(width: 100_000, height: 1_000)
+        clipsToBounds = false
         returnKeyType = .done
         // What is typed is what goes on the page. Nothing changes a word by itself.
         autocorrectionType = .no
@@ -558,15 +525,65 @@ private final class LineField: UITextField {
         smartDashesType = .no
         smartInsertDeleteType = .no
         inlinePredictionType = .no
+        if #available(iOS 18, *) { writingToolsBehavior = .none }
+        accessibilityLabel = "Line"
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Not used from a storyboard") }
 
-    var range: Range<Int> {
-        guard let selected = selectedTextRange else { return 0..<0 }
-        let start = offset(from: beginningOfDocument, to: selected.start)
-        return start..<max(start, offset(from: beginningOfDocument, to: selected.end))
+    var range: Range<Int> { selectedRange.location == NSNotFound ? 0..<0 : selectedRange.location..<selectedRange.location + selectedRange.length }
+
+    func lay(columns: [(offset: Int, x: CGFloat)], size: CGSize, center: CGPoint, angle: CGFloat) {
+        let isSame = columns.count == self.columns.count && zip(columns, self.columns).allSatisfy { $0.offset == $1.offset && abs($0.x - $1.x) < 0.1 }
+            && abs(bounds.width - size.width) < 0.1 && abs(bounds.height - size.height) < 0.1
+        self.columns = columns
+        transform = .identity
+        bounds = CGRect(origin: .zero, size: size)
+        self.center = center
+        transform = CGAffineTransform(rotationAngle: angle)
+        // The letters arrive a moment after the key, and the caret has to follow them.
+        if !isSame {
+            for case let display as UITextSelectionDisplayInteraction in interactions { display.setNeedsSelectionUpdate() }
+        }
+    }
+
+    private func x(_ position: UITextPosition) -> CGFloat {
+        let offset = offset(from: beginningOfDocument, to: position)
+        // A letter that isn't laid out yet is put behind the last one.
+        return (columns.last { $0.offset <= offset } ?? columns[0]).x
+    }
+
+    override func caretRect(for position: UITextPosition) -> CGRect { CGRect(x: x(position) - 1, y: 0, width: 2, height: bounds.height) }
+
+    override func firstRect(for range: UITextRange) -> CGRect {
+        let start = x(range.start)
+        return CGRect(x: start, y: 0, width: max(x(range.end) - start, 1), height: bounds.height)
+    }
+
+    override func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { range.isEmpty ? [] : [LineSelectionRect(firstRect(for: range))] }
+
+    override func closestPosition(to point: CGPoint) -> UITextPosition? {
+        let offset = columns.min { abs($0.x - point.x) < abs($1.x - point.x) }?.offset ?? 0
+        return position(from: beginningOfDocument, offset: min(offset, (text as NSString).length))
+    }
+
+    override func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {
+        guard let found = closestPosition(to: point) else { return nil }
+        if compare(found, to: range.start) == .orderedAscending { return range.start }
+        return compare(found, to: range.end) == .orderedDescending ? range.end : found
+    }
+
+    override func characterRange(at point: CGPoint) -> UITextRange? {
+        guard let index = columns.lastIndex(where: { $0.x <= point.x }) ?? columns.indices.first, index + 1 < columns.count,
+              let start = position(from: beginningOfDocument, offset: columns[index].offset),
+              let end = position(from: beginningOfDocument, offset: columns[index + 1].offset) else { return nil }
+        return textRange(from: start, to: end)
+    }
+
+    /// Small letters are hard to hit.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -22, dy: -max(0, (minimumTarget - bounds.height) / 2)).contains(point) || super.point(inside: point, with: event)
     }
 
     override var keyCommands: [UIKeyCommand]? { [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escape))] }
@@ -577,4 +594,16 @@ private final class LineField: UITextField {
         onEscape?()
         return true
     }
+}
+
+private final class LineSelectionRect: UITextSelectionRect {
+    private let area: CGRect
+
+    init(_ area: CGRect) { self.area = area }
+
+    override var rect: CGRect { area }
+    override var writingDirection: NSWritingDirection { .leftToRight }
+    override var containsStart: Bool { true }
+    override var containsEnd: Bool { true }
+    override var isVertical: Bool { false }
 }
