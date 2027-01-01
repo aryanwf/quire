@@ -15,6 +15,9 @@ protocol LineEditor: TextEditor {
     func apply(_ plan: EditPlan, accepting consent: EditConsent) async throws -> EditReceipt
     func undo() async throws -> EditingState
     func redo() async throws -> EditingState
+    /// Takes another state of the same document from a file, as one change that `undo` takes back. Throws
+    /// `EngineError.needsReopening` if the open document can't become that state.
+    func replace(with url: URL) async throws -> EditingState
 }
 
 struct EditingState: Equatable, Sendable {
@@ -200,6 +203,8 @@ enum EngineError: Error, Equatable, LocalizedError {
     /// The document changed since the line or plan was made.
     case outOfDate
     case notAllowed
+    /// The other state has different pages, or can't be edited. Nothing changed.
+    case needsReopening
     case cannotSave(String)
     case unusableFont(String)
     case internalError(String)
@@ -210,6 +215,7 @@ enum EngineError: Error, Equatable, LocalizedError {
              .cannotSave(let message), .unusableFont(let message): return message
         case .outOfDate: return "The page has changed. Tap the line again."
         case .notAllowed: return "The author of this file doesn't allow changes."
+        case .needsReopening: return "The document has to be opened again to show that version."
         case .internalError(let detail): return "Something went wrong, and nothing was changed. (\(detail))"
         }
     }

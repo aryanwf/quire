@@ -232,6 +232,22 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         try await EngineQueue.shared.run(.editing) { [self] _ in try step(qc_doc_redo) }
     }
 
+    func replace(with url: URL) async throws -> EditingState {
+        try await EngineQueue.shared.run(.editing) { [self] _ in
+            let status = url.withUnsafeFileSystemRepresentation { path in
+                path.map { qc_doc_replace(document, $0) } ?? QC_ERR_FILE
+            }
+            switch status {
+            case QC_ERR_REFUSED: throw EngineError.needsReopening
+            case QC_ERR_PASSWORD: throw DocumentError.needsPassword
+            case QC_ERR_FILE: throw DocumentError.unreadable("the file is damaged or incomplete")
+            default: try check(status)
+            }
+            openPages = []
+            return try currentState()
+        }
+    }
+
     func save(to url: URL) async throws {
         try await EngineQueue.shared.run(.editing) { [self] _ in
             let status = url.withUnsafeFileSystemRepresentation { path in
