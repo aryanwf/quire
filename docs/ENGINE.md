@@ -131,6 +131,8 @@ To complete or match a font, the engine gets the fonts the user imported, then t
 - A font installed with a configuration profile isn't listed, but reports say it can be had by its exact PostScript name, so the engine asks for the name in the PDF. Not tried on an iPhone.
 - Fonts from font apps need the `com.apple.developer.user-fonts` entitlement, and inside LiveContainer the host's entitlements count, so these have to be imported as files.
 - Variable fonts are skipped: their tables describe only the default style.
+- A font is refused at import if its OS/2 bits don't allow editing, by the same rule as `mayEmbed` in `core/src/fonts.cpp`. Of a collection, the allowed fonts are kept. A test compares both sides.
+- The picker's types (`public.font` and the types of .ttf, .otf, .ttc and .otc) are declared by iOS, so `Info.plist` has none.
 
 ### Tests
 
