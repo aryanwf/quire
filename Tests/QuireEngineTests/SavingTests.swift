@@ -72,6 +72,34 @@ final class SavingTests: EngineTestCase {
         XCTAssertTrue(text.contains("Invoice total 345"))
     }
 
+    @MainActor
+    func testOneChangeAtATime() async throws {
+        let gate = WriteGate(), id = UUID()
+        var log: [String] = []
+        func change(_ name: String, fails: Bool = false) -> Task<Void, Error> {
+            Task {
+                try await gate.run(id) {
+                    log.append(name + " starts")
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                    if fails { throw DocumentError.notAPDF }
+                    log.append(name + " ends")
+                }
+            }
+        }
+        let first = change("first")
+        try await Task.sleep(nanoseconds: 5_000_000)
+        let second = change("second", fails: true)
+        try await Task.sleep(nanoseconds: 1_000_000)
+        try await gate.run(UUID()) { log.append("other document") }
+        await gate.wait(for: id)
+        log.append("read")
+        try await first.value
+        _ = try? await second.value
+        XCTAssertEqual(log, ["first starts", "other document", "first ends", "second starts", "read"])
+        try await change("third").value
+        XCTAssertEqual(log.suffix(2), ["third starts", "third ends"])
+    }
+
     func testUnlockingKeepsTheLockedOriginal() async throws {
         let copy = try stored("locked.pdf")
         do {

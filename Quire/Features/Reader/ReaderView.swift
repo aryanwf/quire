@@ -112,7 +112,7 @@ struct ReaderView: View {
                 ReaderTools(session: session, isContentsPresented: $isContentsPresented)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             } else if session.mode == .edit, let editing = session.editing {
-                LineEditingBar(editing: editing)
+                LineEditingBar(editing: editing, page: session.currentPage)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             }
             HStack(spacing: 0) {

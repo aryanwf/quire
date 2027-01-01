@@ -18,6 +18,7 @@ final class LibraryModel {
     @ObservationIgnored let store: LibraryStore
     @ObservationIgnored let covers: CoverStore
     @ObservationIgnored private let engine: any DocumentEngine
+    @ObservationIgnored private let gate = WriteGate()
     @ObservationIgnored private var waiting: [URL] = []
     @ObservationIgnored private var isImporting = false
     /// What was taken in from the Inbox at launch. The same file can also arrive through `open`.
@@ -116,6 +117,8 @@ final class LibraryModel {
         UserDefaults.standard.set(id.uuidString, forKey: Self.openingKey)
         defer { if request == opening { busyWith = nil } }
         do {
+            await gate.wait(for: id)
+            guard request == opening else { return }
             let copy = try store.copy(of: record)
             let document = try await engine.open(copy.working)
             guard request == opening, self.record(id)?.deletedAt == nil else { return }
@@ -127,16 +130,15 @@ final class LibraryModel {
                 $0.coverAspect = Double(PageLayout.aspect(first))
                 $0.openedAt = Date()
             }
-            let session = ReaderSession(record: self.record(id) ?? record, copy: copy, document: document)
+            let session = ReaderSession(record: self.record(id) ?? record, copy: copy, document: document, gate: gate) { [weak self] in
+                self?.update(id) { $0.editedAt = Date() }
+                self?.measureStorage()
+            }
             session.onChange = { [weak self] session in
                 self?.update(session.id) {
                     $0.position = session.position
                     $0.bookmarks = session.bookmarks
                 }
-            }
-            session.onEdit = { [weak self] session in
-                self?.update(session.id) { $0.editedAt = Date() }
-                self?.measureStorage()
             }
             // Drawing can go wrong too, so the document is trusted only once its first page is on the screen.
             session.onReady = { [weak self] session in
@@ -161,11 +163,24 @@ final class LibraryModel {
     /// Makes the working copy one that opens without a password, and opens it. The original stays locked. Throws
     /// `UnlockError`, for example when the password is wrong. The password is wiped.
     func unlock(_ id: UUID, password: PasswordBuffer) async throws {
-        guard let record = record(id) else { return }
-        let receipt = try await PDFUnlocker.unlock(store.copy(of: record), password: password)
+        let store = store
+        let receipt = try await gate.run(id) { [weak self] () -> UnlockReceipt? in
+            // An earlier try may have done it already.
+            guard let record = self?.record(id), record.status == .locked else { return nil }
+            return try await PDFUnlocker.unlock(store.copy(of: record), password: password)
+        }
+        password.wipe()
         measureStorage()
-        if !receipt.warnings.isEmpty { message = receipt.message }
-        await open(id)
+        if let receipt, !receipt.warnings.isEmpty { message = receipt.message }
+        // Someone who has gone elsewhere in the meantime stays there.
+        if blocked == id {
+            await open(id)
+        } else if record(id)?.status == .locked {
+            update(id) {
+                $0.status = .new
+                $0.problem = nil
+            }
+        }
     }
 
     func closeReader() {
@@ -213,6 +228,7 @@ final class LibraryModel {
     }
 
     func duplicate(_ id: UUID) async {
+        await gate.wait(for: id)
         guard let record = record(id) else { return }
         do {
             let store = store
@@ -262,6 +278,7 @@ final class LibraryModel {
     }
 
     func exportCopy(of id: UUID, named name: String) async -> URL? {
+        await gate.wait(for: id)
         guard let record = record(id) else { return nil }
         do {
             let store = store

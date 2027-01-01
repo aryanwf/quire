@@ -1149,6 +1149,48 @@ TEST(api_huge_text) {
   CHECK_MSG(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "enormous letters don't stop the engine");
 }
 
+TEST(api_open_to_view) {
+  // The page tree claims one page more than there is.
+  std::string bytes = read(dir + "/plain.pdf");
+  const std::string from = "/Type /Pages /Count 1";
+  const size_t at = bytes.find(from);
+  CHECK(at != std::string::npos);
+  if (at == std::string::npos) return;
+  bytes[at + from.size() - 1] = '2';
+  const std::string path = "/tmp/quire-view-" + std::to_string(getpid()) + ".pdf";
+  std::ofstream(path, std::ios::binary) << bytes;
+  qc_doc *strict = nullptr, *d = nullptr;
+  const qc_status status = qc_doc_open_file(path.c_str(), nullptr, &strict);
+  CHECK(qc_doc_open_to_view(path.c_str(), nullptr, &d) == QC_OK && d);
+  qc_doc_info info{};
+  CHECK(qc_doc_get_info(d, &info) == QC_OK && info.page_count > 0);
+  if (status != QC_OK) {
+    CHECK(info.view_only && !info.can_edit && !strict);
+    double w = 0, h = 0, x = 0, y = 0;
+    int turned = 7;
+    CHECK(qc_page_size(d, 0, &w, &h, &turned) == QC_OK && w == 612 && turned == 0);
+    std::vector<uint8_t> px(612 * 792 * 4);
+    CHECK(qc_page_draw(d, 0, 612, 792, 0, 0, px.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+    CHECK(std::count(px.begin(), px.end(), 0) > 100);
+    qc_page *p = nullptr;
+    CHECK(qc_page_open(d, 0, &p) == QC_ERR_REFUSED && !p && *qc_doc_last_error(d));
+    CHECK(qc_page_to_view(d, 0, 1, 1, &x, &y) != QC_OK && qc_view_to_page(d, 0, 1, 1, &x, &y) != QC_OK);
+    CHECK(qc_doc_undo(d) == QC_ERR_ARGUMENT && qc_doc_save_file(d, path.c_str()) == QC_OK && read(path) == bytes);
+  } else {
+    CHECK_MSG(false, "the file was meant to be too damaged");
+  }
+  qc_doc_free(strict);
+  qc_doc_free(d);
+  Doc ok(read(dir + "/plain.pdf"));
+  CHECK(!ok.info().view_only);
+  for (const char *bad : {"", "hello", "%PDF-1.7\n"}) {
+    std::ofstream(path, std::ios::binary) << bad;
+    CHECK(qc_doc_open_to_view(path.c_str(), nullptr, &d) == QC_ERR_FILE && !d);
+  }
+  CHECK(qc_doc_open_to_view("/tmp", nullptr, &d) == QC_ERR_FILE && qc_doc_open_to_view((dir + "/enc_rc4.pdf").c_str(), nullptr, &d) == QC_ERR_PASSWORD);
+  unlink(path.c_str());
+}
+
 TEST(api_endless_page) {
   rlimit old{}, tight{};
   getrlimit(RLIMIT_AS, &old);

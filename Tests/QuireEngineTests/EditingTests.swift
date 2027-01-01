@@ -216,6 +216,18 @@ final class EditingTests: EngineTestCase {
         }
     }
 
+    func testADamagedFileCanStillBeRead() async throws {
+        let file = try fixture("letter.pdf")
+        var data = try Data(contentsOf: file)
+        let count = try XCTUnwrap(data.range(of: Data("/Type /Pages /Count 1".utf8)))
+        data[count.upperBound - 1] = UInt8(ascii: "2")
+        try data.write(to: file)
+        let document = try await QuireEngine(fonts: appFonts()).openDocument(file)
+        XCTAssertNil(document.lineEditor)
+        let picture = try await document.renderPage(0, pixelWidth: 612)
+        XCTAssertGreaterThan(picture.inkedPixels, 100)
+    }
+
     func testBadFiles() async throws {
         let engine = QuireEngine(fonts: try appFonts())
         let letter = try Data(contentsOf: fixture("letter.pdf"))

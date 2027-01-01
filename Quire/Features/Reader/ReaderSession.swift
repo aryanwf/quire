@@ -37,20 +37,21 @@ final class ReaderSession: Identifiable {
     @ObservationIgnored private(set) var position: ReadingPosition
     @ObservationIgnored weak var canvas: PageCanvasView?
     @ObservationIgnored var onChange: ((ReaderSession) -> Void)?
-    /// An edit is stored.
-    @ObservationIgnored var onEdit: ((ReaderSession) -> Void)?
     @ObservationIgnored var onClose: (() -> Void)?
     /// The first page is drawn and the document was read for search.
     @ObservationIgnored var onReady: ((ReaderSession) -> Void)?
     @ObservationIgnored private var isDrawn = false
     @ObservationIgnored private var isPrepared = false
     @ObservationIgnored private var hidePageTab: Task<Void, Never>?
+    /// Counts reads of the file, so that a slow one can't replace a later one.
+    @ObservationIgnored private var reads = 0
     private static let nightKey = "reader.night"
 
     var pageCount: Int { document.pageSizes.count }
     var isBookmarked: Bool { bookmarks.contains(currentPage) }
 
-    init(record: DocumentRecord, copy: WorkingCopy, document: any OpenDocument) {
+    /// `onEdit` is called for every stored edit, even one that is finished after the session has ended.
+    init(record: DocumentRecord, copy: WorkingCopy, document: any OpenDocument, gate: WriteGate, onEdit: @escaping () -> Void) {
         id = record.id
         self.copy = copy
         self.document = document
@@ -60,9 +61,9 @@ final class ReaderSession: Identifiable {
         bookmarks = record.bookmarks.filter { (0...last).contains($0) }
         isNight = UserDefaults.standard.bool(forKey: Self.nightKey)
         search = ReaderSearch(pageCount: document.pageSizes.count)
-        editing = document.lineEditor.map { LineEditing(editor: $0, copy: copy) }
+        editing = document.lineEditor.map { LineEditing(editor: $0, copy: copy, gate: gate, onStored: onEdit) }
         modes = editing == nil ? [.read, .pages] : [.read, .edit, .pages]
-        editing?.onStored = { [weak self] in await self?.documentChanged() }
+        editing?.onChange = { [weak self] in await self?.documentChanged() }
     }
 
     /// Search, outline and links come after the first page, so they never delay it.
@@ -75,16 +76,18 @@ final class ReaderSession: Identifiable {
 
     private func loadNavigator() async {
         let url = copy.working
+        reads += 1
+        let read = reads
         let found = await Task.detached(priority: .utility) { PDFKitNavigator(url: url) }.value
-        guard let found else { return }
+        guard let found, read == reads else { return }
         navigator = found
         search.navigator = found
         canvas?.readText()
-        outline = await found.outline()
+        let items = await found.outline()
+        if read == reads { outline = items }
     }
 
     private func documentChanged() async {
-        onEdit?(self)
         canvas?.reload()
         // Hits from before the edit could point to the wrong place.
         search.close()

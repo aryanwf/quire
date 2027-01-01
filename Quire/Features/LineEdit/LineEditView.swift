@@ -6,6 +6,7 @@ struct LineEditView: View {
     @State var line: EditableLine
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var text = ""
     @State private var options = EditOptions()
     @State private var plan: EditPlan?
@@ -51,7 +52,7 @@ struct LineEditView: View {
             .disabled(editing.isStoring)
         }
         .paperBackground()
-        .presentationDetents([.medium, .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         // A change that fails to be stored has to say so here.
         .interactiveDismissDisabled(editing.isStoring)
         .confirmationDialog("Apply anyway?", isPresented: $isAskingConsent, titleVisibility: .visible) {
@@ -76,7 +77,7 @@ struct LineEditView: View {
         Hairline()
         LabeledContent(plan?.fontName ?? line.fontName, value: plan?.step.name ?? "")
             .font(AppFont.callout)
-        if let plan, plan.step == .refused {
+        if let plan, !plan.canApply {
             Text(plan.message).font(AppFont.callout).foregroundStyle(AppColor.accent)
         }
         ForEach(consequences, id: \.self) { Text($0).font(AppFont.footnote).foregroundStyle(AppColor.inkSoft) }

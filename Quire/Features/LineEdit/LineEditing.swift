@@ -8,16 +8,23 @@ final class LineEditing {
 
     let editor: any LineEditor
     var line: EditableLine?
-    private(set) var note = LineEditing.hint
+    private(set) var note = LineEditing.hint {
+        didSet { if note != Self.hint { UIAccessibility.post(notification: .announcement, argument: note) } }
+    }
     private(set) var canUndo = false
     private(set) var isStoring = false
-    /// The edit is on the disk. The page and everything that reads the file have to be loaded again.
-    @ObservationIgnored var onStored: (() async -> Void)?
+    /// The page and everything else that reads the file have to be loaded again.
+    @ObservationIgnored var onChange: (() async -> Void)?
     @ObservationIgnored private let saver: EditSaver
+    @ObservationIgnored private let gate: WriteGate
+    /// Called once the change is on the disk, also if the reader was closed in the meantime.
+    @ObservationIgnored private let onStored: () -> Void
     @ObservationIgnored private var finding: Task<Void, Never>?
 
-    init(editor: any LineEditor, copy: WorkingCopy) {
+    init(editor: any LineEditor, copy: WorkingCopy, gate: WriteGate, onStored: @escaping () -> Void) {
         self.editor = editor
+        self.gate = gate
+        self.onStored = onStored
         saver = EditSaver(editor: editor, copy: copy)
     }
 
@@ -43,14 +50,14 @@ final class LineEditing {
     }
 
     func apply(_ plan: EditPlan, accepting consent: EditConsent) async throws {
-        try await change { try await self.saver.apply(plan, accepting: consent).state }
+        try await change { [saver] in try await saver.apply(plan, accepting: consent).state }
     }
 
     func undo() {
         guard !isStoring else { return }
         Task {
             do {
-                try await change { try await self.saver.undo() }
+                try await change { [saver] in try await saver.undo() }
                 note = "Undone"
             } catch {
                 note = error.localizedDescription
@@ -58,28 +65,47 @@ final class LineEditing {
         }
     }
 
-    private func change(_ work: () async throws -> EditingState) async throws {
+    private func change(_ work: @escaping @MainActor () async throws -> EditingState) async throws {
         isStoring = true
         defer { isStoring = false }
-        canUndo = try await work().canUndo
+        canUndo = try await gate.run(saver.copy.id) { [onStored] in
+            let state = try await work()
+            onStored()
+            return state
+        }.canUndo
         note = Self.hint
-        await onStored?()
+        await onChange?()
+    }
+
+    func lines(onPage page: Int) async -> [EditableLine] {
+        (try? await editor.page(page).lines) ?? []
     }
 }
 
 /// Takes the place of the reading tools in the dock.
 struct LineEditingBar: View {
     let editing: LineEditing
+    let page: Int
+    @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
+    @State private var lines: [EditableLine] = []
 
     var body: some View {
         HStack(spacing: Spacing.sm) {
             Text(editing.isStoring ? "Saving…" : editing.note)
                 .font(AppFont.ui(15, relativeTo: .subheadline))
                 .foregroundStyle(AppColor.inkSoft)
-                .lineLimit(2)
+                .lineLimit(3)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.updatesFrequently)
+            if isVoiceOverOn, !lines.isEmpty {
+                // A line can't be found by touch without seeing the page.
+                Menu("Lines") {
+                    ForEach(lines) { line in Button(line.text) { editing.line = line } }
+                }
+                .font(AppFont.ui(15, weight: .medium, relativeTo: .subheadline))
+                .frame(minHeight: minimumTarget)
+            }
             if editing.canUndo {
                 Button("Undo") { editing.undo() }
                     .buttonStyle(.word(size: 15))
@@ -88,5 +114,10 @@ struct LineEditingBar: View {
         }
         .padding(.horizontal, Spacing.md)
         .frame(minHeight: minimumTarget)
+        .task(id: [page, editing.isStoring ? 1 : 0, isVoiceOverOn ? 1 : 0]) {
+            guard isVoiceOverOn, !editing.isStoring else { return }
+            let found = await editing.lines(onPage: page)
+            if !Task.isCancelled { lines = found }
+        }
     }
 }

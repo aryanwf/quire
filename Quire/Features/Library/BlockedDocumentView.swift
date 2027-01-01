@@ -86,7 +86,6 @@ private struct LockedNote: View {
                 .foregroundStyle(AppColor.ink)
             SecureField("Password", text: $password)
                 .font(AppFont.body)
-                .textContentType(.password)
                 .submitLabel(.go)
                 .onSubmit(unlock)
                 .frame(minHeight: minimumTarget)

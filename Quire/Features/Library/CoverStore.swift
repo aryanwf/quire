@@ -21,7 +21,7 @@ actor CoverStore {
 
     func cover(of record: DocumentRecord, in store: LibraryStore) async -> UIImage? {
         // An edit changes the name, so an old cover is never shown.
-        let name = "\(record.id.uuidString)-\(Int(record.editedAt?.timeIntervalSince1970 ?? 0))"
+        let name = "\(record.id.uuidString)-\(Int((record.editedAt?.timeIntervalSince1970 ?? 0) * 1000))"
         if let image = recent.object(forKey: name as NSString) { return image }
         if let task = running[name] { return await task.value }
         let task = Task { await make(name, record: record, store: store) }

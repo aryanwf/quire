@@ -22,7 +22,12 @@ struct QuireEngine: DocumentEngine {
 /// An open file with its undo history, both in memory. Nothing reaches the disk before `save(to:)`.
 final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     let pageSizes: [CGSize]
-    var textEditor: (any TextEditor)? { self }
+    /// nil if the file is too damaged to be changed, or so large that changing it could use up the memory.
+    var textEditor: (any TextEditor)? { canEdit ? self : nil }
+    /// An edit needs about seven times the size of the file.
+    static let largestEditable = 150 << 20
+
+    private let canEdit: Bool
 
     private let id = UUID()
     private let handle: DocumentHandle
@@ -39,7 +44,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     fileprivate init(_ url: URL, fonts: FontLibrary) throws {
         var pointer: OpaquePointer?
         let status = url.withUnsafeFileSystemRepresentation { path in
-            path.map { qc_doc_open_file($0, nil, &pointer) } ?? QC_ERR_FILE
+            path.map { qc_doc_open_to_view($0, nil, &pointer) } ?? QC_ERR_FILE
         }
         guard status == QC_OK, let pointer else {
             switch status {
@@ -54,6 +59,8 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         guard qc_doc_get_info(pointer, &info) == QC_OK, info.page_count > 0 else {
             throw DocumentError.unreadable("it has no pages")
         }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        canEdit = info.view_only == 0 && size <= Self.largestEditable
         pageSizes = (0..<info.page_count).map { index in
             var width = 0.0, height = 0.0
             let sizes = 0.01...1_000_000.0, shapes = 0.0001...10_000.0

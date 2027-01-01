@@ -23,7 +23,7 @@ namespace {
 std::recursive_mutex gLock;
 using Guard = std::lock_guard<std::recursive_mutex>;
 constexpr size_t kMaxHistory = 50;
-constexpr size_t kMaxHistoryBytes = 256u << 20;
+constexpr size_t kMaxHistoryBytes = 128u << 20;
 
 }  // namespace
 
@@ -147,6 +147,7 @@ qc_status guarded(qc_doc *d, F &&f) noexcept {
 }
 
 bool pageGeometry(qc_doc *d, int page, Matrix &m) {
+  if (!d->pdf) return false;
   auto pages = QPDFPageDocumentHelper(*d->pdf).getAllPages();
   if (page < 0 || page >= int(pages.size())) return false;
   auto box = [&](const char *key) {
@@ -231,46 +232,62 @@ const char *qc_status_text(qc_status s) {
   return "Unknown.";
 }
 
+static qc_status openShared(std::shared_ptr<const std::string> bytes, const char *password, bool evenIfDamaged, qc_doc **out) {
+  auto d = std::make_unique<qc_doc>();
+  d->password = password ? password : "";
+  bool complete = false;
+  try {
+    static_cast<State &>(*d) = State::open(bytes, d->password);
+    complete = d->pages > 0 && d->view->pageCount() == d->pages;
+  } catch (WrongPassword &) {
+    return QC_ERR_PASSWORD;
+  } catch (std::bad_alloc &) {
+    throw;
+  } catch (std::exception &) {
+  }
+  if (!complete) {
+    // In a damaged file qpdf may trip over encrypted data before it gets to
+    // the password.
+    auto view = std::make_unique<View>(bytes, d->password);
+    if (view->needsPassword()) return QC_ERR_PASSWORD;
+    if (!evenIfDamaged || !view->ok() || view->pageCount() <= 0) return QC_ERR_FILE;
+    State only;
+    only.pages = view->pageCount();
+    only.view = std::move(view);
+    only.bytes = std::move(bytes);
+    only.canEdit = false;
+    static_cast<State &>(*d) = std::move(only);
+  }
+  *out = d.release();
+  return QC_OK;
+}
+
 qc_status qc_doc_open_bytes(const uint8_t *data, size_t size, const char *password, qc_doc **out) {
   if (!data || !size || !out) return QC_ERR_ARGUMENT;
   *out = nullptr;
   return guarded(nullptr, [&] {
-    auto bytes = std::make_shared<const std::string>(reinterpret_cast<const char *>(data), size);
-    auto d = std::make_unique<qc_doc>();
-    d->password = password ? password : "";
-    try {
-      static_cast<State &>(*d) = State::open(bytes, d->password);
-    } catch (WrongPassword &) {
-      return QC_ERR_PASSWORD;
-    } catch (std::bad_alloc &) {
-      throw;
-    } catch (std::exception &) {
-      // In a damaged file qpdf may trip over encrypted data before it gets to
-      // the password.
-      return View(bytes, d->password).needsPassword() ? QC_ERR_PASSWORD : QC_ERR_FILE;
-    }
-    if (d->pages == 0 || d->view->pageCount() != d->pages) return QC_ERR_FILE;
-    *out = d.release();
-    return QC_OK;
+    return openShared(std::make_shared<const std::string>(reinterpret_cast<const char *>(data), size), password, false, out);
   });
 }
 
-qc_status qc_doc_open_file(const char *path, const char *password, qc_doc **out) {
+static qc_status openFile(const char *path, const char *password, bool evenIfDamaged, qc_doc **out) {
   if (!path || !out) return QC_ERR_ARGUMENT;
   *out = nullptr;
   return guarded(nullptr, [&] {
     std::ifstream f(path, std::ios::binary);
-    if (!f) return QC_ERR_FILE;
-    std::string s;
-    try {
-      s.assign(std::istreambuf_iterator<char>(f), {});
-    } catch (std::ios_base::failure &) {  // a folder, for example
-      return QC_ERR_FILE;
-    }
-    if (s.empty()) return QC_ERR_FILE;
-    return qc_doc_open_bytes(reinterpret_cast<const uint8_t *>(s.data()), s.size(), password, out);
+    struct stat info {};
+    if (!f || stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) return QC_ERR_FILE;
+    // Read once into its final place: these files can be large.
+    auto bytes = std::make_shared<std::string>(size_t(info.st_size), '\0');
+    f.read(bytes->data(), std::streamsize(bytes->size()));
+    if (size_t(f.gcount()) != bytes->size()) return QC_ERR_FILE;
+    return openShared(std::move(bytes), password, evenIfDamaged, out);
   });
 }
+
+qc_status qc_doc_open_file(const char *path, const char *password, qc_doc **out) { return openFile(path, password, false, out); }
+
+qc_status qc_doc_open_to_view(const char *path, const char *password, qc_doc **out) { return openFile(path, password, true, out); }
 
 void qc_doc_free(qc_doc *doc) {
   guarded(nullptr, [&] {
@@ -284,7 +301,7 @@ const char *qc_doc_last_error(qc_doc *doc) { return doc ? doc->error.c_str() : "
 qc_status qc_doc_get_info(qc_doc *d, qc_doc_info *out) {
   if (!d || !out) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
-    *out = {d->pages, d->encrypted, d->canEdit, d->isSigned, d->revision, !d->undo.empty(), !d->redo.empty()};
+    *out = {d->pages, d->encrypted, d->canEdit, d->isSigned, d->revision, !d->undo.empty(), !d->redo.empty(), !d->pdf};
     return QC_OK;
   });
 }
@@ -293,7 +310,8 @@ qc_status qc_page_size(qc_doc *d, int page, double *w, double *h, int *rotation)
   if (!d || !w || !h) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
     if (!d->view->pageExtent(page, *w, *h)) return QC_ERR_ARGUMENT;
-    if (rotation) {
+    if (rotation) *rotation = 0;
+    if (rotation && d->pdf) {
       auto r = QPDFPageDocumentHelper(*d->pdf).getAllPages().at(page).getAttribute("/Rotate", false);
       *rotation = r.isNumber() ? quarterTurns(r.getNumericValue()) : 0;
     }
@@ -358,6 +376,10 @@ qc_status qc_page_open(qc_doc *d, int page, qc_page **out) {
   if (!d || !out || page < 0 || page >= d->pages) return QC_ERR_ARGUMENT;
   *out = nullptr;
   return guarded(d, [&] {
+    if (!d->pdf) {
+      d->note("This file is damaged, so it can only be read.");
+      return QC_ERR_REFUSED;
+    }
     auto p = std::make_unique<qc_page>();
     p->doc = d;
     p->index = page;
