@@ -56,6 +56,30 @@ Limits:
 - The engine overwrites its own copies of the password. qpdf and PDFium free theirs without overwriting them: after unlocking, one to five were still found in memory.
 - If the process is killed while saving, a `.quire-unlock-*` file can stay in the destination folder. It holds unlocked content, so delete such files at the next start.
 
+## Page tools
+
+`core/include/quire_pages.h` writes a new file from a list of pages. Reordering, rotating, cropping, duplicating, deleting, inserting, extracting, splitting, merging and interleaving are all this one call.
+
+1. Open every source with qpdf and check what its author allows. Restrictions of the first source stay in the result; any other restricted source is refused.
+2. Cut each source down to the pages that are used: outline entries, links, named destinations, fields, tags and threads of the other pages go, and shared resource lists are reduced to what a page really uses.
+3. Copy the pages of the other sources into the first one. Names that are taken get a number: destinations, fields, fonts of forms, tag types and ids, attached files.
+4. Write to memory, reopen, and check:
+   - every page and everything it draws is the same object by object and byte by byte, apart from what was asked for;
+   - in PDFium, every page has the same letters, pixels and links as its source. Turned and cropped pages are compared after undoing that in memory;
+   - outline, page labels, fields with their values, tags, layers and attached files are complete and lead to the right pages;
+   - no data stream and no text that belongs only to left-out pages is inside: comments, field values, tags, outline titles, names of places.
+
+Limits:
+
+- A crop only hides. The rest of the page stays in the file, and the result says so.
+- Signatures become invalid. They stay visible, so that readers report them as invalid.
+- The XFA version of a form is dropped once the order changes, and forms that build their pages in Adobe's programs are refused.
+- The font of a page can still show which letters the whole document uses.
+- Files attached to the document as a whole stay out of an extracted file. The title and other metadata come along, without a picture of the first page if that is left out.
+- Layers that only left-out pages use are removed, so that their names don't stay behind.
+- Tags keep their order when pages are reordered, and a merged file can lose conformance to PDF/A or PDF/UA.
+- A file whose pages PDFium and qpdf count differently is refused.
+
 ## Why not FPDFPage_GenerateContent
 
 Measured with PDFium chromium/8244 on 160 pages of 77 public PDFs, by setting one text object to its own, unchanged text:
@@ -123,13 +147,15 @@ The licences of all libraries are collected in `ThirdPartyLicences.txt` in the a
 
 ## In the app
 
-`Quire/Core/Engine` wraps the C interface. `QuireEngine` opens a file, `LineEditor` is the editing model and `PDFUnlocker` makes unlocked copies.
+`Quire/Core/Engine` wraps the C interface. `QuireEngine` opens a file, `LineEditor` is the editing model, `PDFUnlocker` makes unlocked copies and `PageWriter` makes files out of pages.
 
 - One thread with an 8 MB stack makes all calls. Edits go ahead of drawing, and cancelled work is dropped before it starts; a drawing also stops halfway.
 - A page is drawn with at most 16 megapixels. To zoom further, draw regions.
 - Pages and plans keep their document alive, and all handles are freed on the engine's thread.
 - Files over 150 MB open for reading only, straight from the disk, and can't be unlocked: an edit takes about six times the size of the file in memory, unlocking eight times. Files that are too damaged to edit but can still be drawn open for reading only, too.
 - `EditSaver` applies an edit and stores it as the new working copy, with the state before it as a version. `WriteGate` keeps readers of the file waiting until that is done.
+- `PageSaver` prepares a new arrangement of the pages, and `VersionStore` keeps it in the same history as edited lines. Every stored state knows which page is which (`PageOrder`), so that bookmarks and the place in the book follow their pages on every way through the history.
+- Changes on the light table are kept as a `PageDraft` from the first one on. If the app ends before they are stored, that happens when the document is opened again.
 - Undo and redo lead through the stored versions, so they work after the document was closed. `Versions/History.json` holds the order. Before the working copy is replaced, it gets an entry with the digest of the coming file; if the app ends in between, the file itself shows whether the change was made.
 - Undo, redo and restoring replace the state of the open document with `replace(with:)`. When the pages differ, `EngineError.needsReopening` asks the caller to use `VersionStore` and open the file again.
 - The engine's own undo history is in memory and only takes back what couldn't be stored. `save(to:)` writes a new file, flushes it and renames it over the old one.
@@ -169,5 +195,7 @@ core/build/quire lines corpus/files/arxiv-resnet-pdftex.pdf 0
 core/build/quire edit corpus/files/arxiv-resnet-pdftex.pdf 0 0 "Deep Residual Training" out.pdf
 core/build/quire protection locked.pdf
 core/build/quire unlock locked.pdf unlocked.pdf   # asks for the password
+core/build/quire pages out.pdf 0:z-0,1:0-2@90,blank:595x842 first.pdf second.pdf   # first.pdf in reverse, three turned pages, a blank one
 python3 core/tests/unlock_corpus.py core/build/quire corpus/files /tmp/unlock-corpus   # needs qpdf, mutool, poppler
+python3 core/tests/pages_corpus.py core/build/quire corpus/files /tmp/pages-corpus     # the same, and numpy; takes most of an hour
 ```
