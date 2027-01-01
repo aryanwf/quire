@@ -9,98 +9,101 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <mutex>
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <set>
-#include <type_traits>
 
-#include "edit.h"
-#include "lock.h"
-#include "quire_core.h"
+#include "doc.h"
 
 using namespace qc;
 
 namespace {
 std::recursive_mutex gLock;
-using Guard = std::lock_guard<std::recursive_mutex>;
 constexpr size_t kMaxHistory = 50;
 constexpr size_t kMaxHistoryBytes = 128u << 20;
-
 }  // namespace
 
-std::recursive_mutex &qc::engineLock() { return gLock; }
+namespace qc {
 
-namespace {
+std::recursive_mutex &engineLock() { return gLock; }
 
-// Everything that belongs to one version of the file. It is built completely
-// before it replaces the previous one, so a failure can't leave a mixture.
-struct State {
-  std::shared_ptr<const std::string> bytes;
-  std::unique_ptr<QPDF> pdf;
-  std::unique_ptr<View> view;
-  FontCache fonts;
-  int pages = 0;
-  bool encrypted = false, canEdit = true, isSigned = false;
+State State::open(std::shared_ptr<const std::string> b, const std::string &password) {
+  State s;
+  s.pdf = std::make_unique<QPDF>();
+  openPdf(*s.pdf, *b, password);
+  s.pages = int(QPDFPageDocumentHelper(*s.pdf).getAllPages().size());
+  s.view = std::make_unique<View>(b, password);
+  if (!s.view->ok()) throw std::runtime_error("PDFium can't open this file.");
+  s.bytes = std::move(b);
+  s.encrypted = s.pdf->isEncrypted();
+  s.canEdit = !s.encrypted || s.pdf->ownerPasswordMatched() || s.pdf->allowModifyOther();
+  s.isSigned = s.findSignature();
+  return s;
+}
 
-  static State open(std::shared_ptr<const std::string> b, const std::string &password) {
-    State s;
-    s.pdf = std::make_unique<QPDF>();
-    openPdf(*s.pdf, *b, password);
-    s.pages = int(QPDFPageDocumentHelper(*s.pdf).getAllPages().size());
-    s.view = std::make_unique<View>(b, password);
-    if (!s.view->ok()) throw std::runtime_error("PDFium can't open this file.");
-    s.bytes = std::move(b);
-    s.encrypted = s.pdf->isEncrypted();
-    s.canEdit = !s.encrypted || s.pdf->ownerPasswordMatched() || s.pdf->allowModifyOther();
-    s.isSigned = s.findSignature();
-    return s;
+bool State::findSignature() {
+  auto root = pdf->getRoot();
+  // Certification and usage-rights signatures.
+  if (auto perms = root.getKey("/Perms"); perms.isDictionary())
+    for (auto &k : perms.getKeys())
+      if (perms.getKey(k).isDictionary() && perms.getKey(k).hasKey("/ByteRange")) return true;
+  auto form = root.getKey("/AcroForm");
+  if (!form.isDictionary() || !form.getKey("/Fields").isArray()) return false;
+  std::vector<QPDFObjectHandle> todo = form.getKey("/Fields").getArrayAsVector();
+  std::set<QPDFObjGen> seen;
+  while (!todo.empty()) {
+    auto f = todo.back();
+    todo.pop_back();
+    if (!f.isDictionary() || (f.isIndirect() && !seen.insert(f.getObjGen()).second)) continue;
+    auto v = f.getKey("/V");
+    if (v.isDictionary() && v.hasKey("/ByteRange")) return true;
+    if (f.getKey("/Kids").isArray())
+      for (auto &k : f.getKey("/Kids").getArrayAsVector()) todo.push_back(k);
   }
+  return false;
+}
 
-  bool findSignature() {
-    auto root = pdf->getRoot();
-    // Certification and usage-rights signatures.
-    if (auto perms = root.getKey("/Perms"); perms.isDictionary())
-      for (auto &k : perms.getKeys())
-        if (perms.getKey(k).isDictionary() && perms.getKey(k).hasKey("/ByteRange")) return true;
-    auto form = root.getKey("/AcroForm");
-    if (!form.isDictionary() || !form.getKey("/Fields").isArray()) return false;
-    std::vector<QPDFObjectHandle> todo = form.getKey("/Fields").getArrayAsVector();
-    std::set<QPDFObjGen> seen;
-    while (!todo.empty()) {
-      auto f = todo.back();
-      todo.pop_back();
-      if (!f.isDictionary() || (f.isIndirect() && !seen.insert(f.getObjGen()).second)) continue;
-      auto v = f.getKey("/V");
-      if (v.isDictionary() && v.hasKey("/ByteRange")) return true;
-      if (f.getKey("/Kids").isArray())
-        for (auto &k : f.getKey("/Kids").getArrayAsVector()) todo.push_back(k);
+bool pageGeometry(qc_doc *d, int page, Matrix &m) {
+  if (!d->pdf) return false;
+  auto pages = QPDFPageDocumentHelper(*d->pdf).getAllPages();
+  if (page < 0 || page >= int(pages.size())) return false;
+  auto box = [&](const char *key) {
+    Rect r;
+    auto a = pages[page].getAttribute(key, false);
+    if (a.isArray() && a.getArrayNItems() == 4) {
+      double v[4];
+      for (int i = 0; i < 4; i++) v[i] = a.getArrayItem(i).isNumber() ? a.getArrayItem(i).getNumericValue() : 0;
+      r.add(Point{v[0], v[1]});
+      r.add(Point{v[2], v[3]});
     }
-    return false;
-  }
-};
-static_assert(std::is_nothrow_move_assignable_v<State>);
+    return r;
+  };
+  Rect media = box("/MediaBox"), crop = box("/CropBox");
+  if (media.empty()) media = {0, 0, 612, 792};
+  Rect use = media;
+  if (!crop.empty() && crop.intersects(media))
+    use = {std::max(crop.x0, media.x0), std::max(crop.y0, media.y0), std::min(crop.x1, media.x1), std::min(crop.y1, media.y1)};
+  auto rot = pages[page].getAttribute("/Rotate", false);
+  int r = rot.isNumber() ? quarterTurns(rot.getNumericValue()) : 0;
+  m = viewMatrix(use, r);
+  return true;
+}
 
-}  // namespace
-
-struct qc_doc : State {
-  std::string password, error;
-  std::vector<std::shared_ptr<const std::string>> undo, redo;
-  SuppliedFonts supplied;
-  int revision = 1;
-
-  void adopt(State &&next) noexcept {
-    static_cast<State &>(*this) = std::move(next);
-    revision++;
+void advance(qc_doc *d, State &&next) {
+  auto history = d->undo;
+  history.push_back(d->bytes);
+  size_t held = 0, keep = 0;
+  for (size_t i = history.size(); i-- > 0 && keep < kMaxHistory; keep++) {
+    held += history[i]->size();
+    if (held > kMaxHistoryBytes && keep > 0) break;
   }
-  void note(const char *why) noexcept {
-    try {
-      error = why;
-    } catch (...) {
-      error.clear();
-    }
-  }
-};
+  history.erase(history.begin(), history.end() - long(keep));
+  d->undo.swap(history);
+  d->redo.clear();
+  d->adopt(std::move(next));
+}
+
+}  // namespace qc
 
 struct qc_page {
   qc_doc *doc;
@@ -129,54 +132,6 @@ struct qc_plan {
 };
 
 namespace {
-
-// Runs one call. No exception may leave the C interface; PDFium's allocator can
-// even throw types that aren't derived from the std::exception known here.
-template <class R, class F>
-R guarded(qc_doc *d, R failed, F &&f) noexcept {
-  try {
-    Guard g(gLock);
-    try {
-      return f();
-    } catch (std::exception &e) {
-      if (d) d->note(e.what());
-    } catch (...) {
-      if (d) d->note("Out of memory or an unknown error.");
-    }
-  } catch (...) {
-  }
-  return failed;
-}
-template <class F>
-qc_status guarded(qc_doc *d, F &&f) noexcept {
-  return guarded(d, QC_ERR_INTERNAL, std::forward<F>(f));
-}
-
-bool pageGeometry(qc_doc *d, int page, Matrix &m) {
-  if (!d->pdf) return false;
-  auto pages = QPDFPageDocumentHelper(*d->pdf).getAllPages();
-  if (page < 0 || page >= int(pages.size())) return false;
-  auto box = [&](const char *key) {
-    Rect r;
-    auto a = pages[page].getAttribute(key, false);
-    if (a.isArray() && a.getArrayNItems() == 4) {
-      double v[4];
-      for (int i = 0; i < 4; i++) v[i] = a.getArrayItem(i).isNumber() ? a.getArrayItem(i).getNumericValue() : 0;
-      r.add(Point{v[0], v[1]});
-      r.add(Point{v[2], v[3]});
-    }
-    return r;
-  };
-  Rect media = box("/MediaBox"), crop = box("/CropBox");
-  if (media.empty()) media = {0, 0, 612, 792};
-  Rect use = media;
-  if (!crop.empty() && crop.intersects(media))
-    use = {std::max(crop.x0, media.x0), std::max(crop.y0, media.y0), std::min(crop.x1, media.x1), std::min(crop.y1, media.y1)};
-  auto rot = pages[page].getAttribute("/Rotate", false);
-  int r = rot.isNumber() ? quarterTurns(rot.getNumericValue()) : 0;
-  m = viewMatrix(use, r);
-  return true;
-}
 
 // Makes the edit on fresh copies, so that a failure can't leave anything behind,
 // and checks the result.
@@ -237,21 +192,6 @@ qc_status drawView(qc_doc *d, View &view, int page, const Canvas &c, qc_should_c
     case View::Cancelled: return QC_ERR_CANCELLED;
     default: d->note("This page can't be drawn."); return QC_ERR_FILE;
   }
-}
-
-// Replaces the document's state as one change that can be undone.
-void advance(qc_doc *d, State &&next) {
-  auto history = d->undo;
-  history.push_back(d->bytes);
-  size_t held = 0, keep = 0;
-  for (size_t i = history.size(); i-- > 0 && keep < kMaxHistory; keep++) {
-    held += history[i]->size();
-    if (held > kMaxHistoryBytes && keep > 0) break;
-  }
-  history.erase(history.begin(), history.end() - long(keep));
-  d->undo.swap(history);
-  d->redo.clear();
-  d->adopt(std::move(next));
 }
 
 std::shared_ptr<const std::string> readFile(const char *path) {
