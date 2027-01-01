@@ -49,13 +49,13 @@ def rc4(key, data):
 class Lock:
     """The oldest standard encryption: enough to test a password, and short."""
 
-    def __init__(self, user, owner):
+    def __init__(self, user, owner, scheme="Standard"):
         user, owner = ((word.encode() + PADDING)[:32] for word in (user, owner))
         self.id, permissions = hashlib.md5(b"sample").digest(), -44  # no changes
         self.owner = rc4(hashlib.md5(owner).digest()[:5], user)
         self.key = hashlib.md5(user + self.owner + permissions.to_bytes(4, "little", signed=True) + self.id).digest()[:5]
-        self.trailer = b" /ID [<%s> <%s>] /Encrypt << /Filter /Standard /V 1 /R 2 /O <%s> /U <%s> /P %d >>" % (
-            self.id.hex().encode(), self.id.hex().encode(), self.owner.hex().encode(), rc4(self.key, PADDING).hex().encode(), permissions)
+        self.trailer = b" /ID [<%s> <%s>] /Encrypt << /Filter /%s /V 1 /R 2 /O <%s> /U <%s> /P %d >>" % (
+            self.id.hex().encode(), self.id.hex().encode(), scheme.encode(), self.owner.hex().encode(), rc4(self.key, PADDING).hex().encode(), permissions)
 
     def apply(self, number, data):
         return rc4(hashlib.md5(self.key + number.to_bytes(3, "little") + bytes(2)).digest()[:10], data)
@@ -89,7 +89,7 @@ class Pdf:
             f"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+{name} /FirstChar 32 /LastChar 126 /Widths [{size}] "
             f"/Encoding /WinAnsiEncoding /FontDescriptor {descriptor} 0 R >>")
 
-    def finish(self, pages, fonts, extra="", size="612 792"):
+    def finish(self, pages, fonts, extra="", size="612 792", catalog=""):
         tree = len(self.objects) + 2 * len(pages) + 1
         resources = "<< /Font << %s >> >>" % " ".join(f"/{name} {number} 0 R" for name, number in fonts.items())
         kids = []
@@ -97,7 +97,7 @@ class Pdf:
             content = self.stream(page.encode("latin-1"))
             kids.append(self.add(f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {size}] {extra} /Resources {resources} /Contents {content} 0 R >>"))
         self.add(f"<< /Type /Pages /Count {len(kids)} /Kids [{' '.join(f'{kid} 0 R' for kid in kids)}] >>")
-        root = self.add(f"<< /Type /Catalog /Pages {tree} 0 R >>")
+        root = self.add(f"<< /Type /Catalog /Pages {tree} 0 R {catalog} >>")
         out, offsets = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), []
         for number, body in enumerate(self.objects, 1):
             offsets.append(len(out))
@@ -117,16 +117,16 @@ def text(font, size, x, y, words):
 LINES = ["Invoice total 120", "Due within thirty days", "Thank you for reading"]
 
 
-def letter(extra="", name="InstrumentSans-Regular", lock=None, drawing="", size="612 792"):
+def letter(extra="", name="InstrumentSans-Regular", lock=None, drawing="", size="612 792", catalog=""):
     pdf = Pdf(lock)
     fonts = {"F1": pdf.font("InstrumentSans-Regular.ttf", name, "".join(LINES) + "345"), "F2": pdf.font("InstrumentSerif-Regular.ttf", "InstrumentSerif-Regular", "Statement")}
     page = drawing + "0 g\n" + text("F2", 30, 72, 700, "Statement")
     page += "".join(text("F1", 14, 72, 640 - 40 * i, line) for i, line in enumerate(LINES))
-    return pdf.finish([page], fonts, extra, size)
+    return pdf.finish([page], fonts, extra, size, catalog)
 
 
-def long(count):
-    pdf = Pdf()
+def long(count, lock=None):
+    pdf = Pdf(lock)
     fonts = {"F1": pdf.font("InstrumentSans-Regular.ttf", "InstrumentSans-Regular", "".join(WORDS) + "P0123456789")}
     pages = []
     for number in range(1, count + 1):
@@ -151,4 +151,10 @@ for name, size in {"tall": "1 1" + "0" * 20 + ".0", "wide": "1" + "0" * 20 + ".0
 (out / "unknown-font.pdf").write_bytes(letter(name="Nowhere-Regular"))
 (out / "locked.pdf").write_bytes(letter(lock=Lock("open sesame", "owner")))
 (out / "restricted.pdf").write_bytes(letter(lock=Lock("", "owner")))
+(out / "restricted-empty.pdf").write_bytes(letter(lock=Lock("", "")))
+# Signed, and its index is in the wrong place.
+SIGNED = "/AcroForm << /SigFlags 3 /Fields [<< /FT /Sig /V << /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00> >> >>] >>"
+(out / "restricted-signed.pdf").write_bytes(letter(lock=Lock("", "owner"), catalog=SIGNED).replace(b"startxref\n", b"startxref\n9"))
+(out / "certificate.pdf").write_bytes(letter(lock=Lock("", "owner", "Adobe.PubSec")))
+(out / "locked-long.pdf").write_bytes(long(40, Lock("open sesame", "owner")))
 (out / "hundred-pages.pdf").write_bytes(long(100))

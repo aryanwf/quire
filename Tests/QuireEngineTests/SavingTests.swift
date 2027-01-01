@@ -117,4 +117,61 @@ final class SavingTests: EngineTestCase {
         let drafts = try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
         XCTAssertFalse(drafts.contains { $0.hasPrefix(".quire-edit-") })
     }
+
+    @MainActor
+    func testARestrictedDocumentCanBeEditedAfterwards() async throws {
+        for (name, word) in [("restricted.pdf", "owner"), ("restricted-empty.pdf", "")] {
+            let copy = try stored(name), gate = WriteGate(), original = try Data(contentsOf: copy.original)
+            let before = try await QuireEngine(fonts: appFonts()).openDocument(copy.working).state()
+            // With an empty owner password the engine is the owner from the start.
+            XCTAssertEqual(before.isEditingAllowed, word.isEmpty)
+            let first = PasswordBuffer(word), second = PasswordBuffer(word)
+            async let twice = gate.unlock(copy, password: second)
+            let once = try await gate.unlock(copy, password: first)
+            let receipts = [once, try await twice]
+            XCTAssertEqual(receipts.compactMap { $0 }.count, 1, "the second attempt finds it done")
+            XCTAssertTrue(first.isWiped && second.isWiped)
+            let document = try await QuireEngine(fonts: appFonts()).openDocument(copy.working)
+            let after = try await document.state()
+            XCTAssertTrue(after.isEditingAllowed)
+            _ = try await EditSaver(editor: document, copy: copy).apply(document.plan(line("Invoice total 120", in: document), text: "Invoice total 345"))
+            XCTAssertEqual(try Data(contentsOf: copy.original), original)
+        }
+    }
+
+    @MainActor
+    func testTheWrongOwnerPasswordChangesNothing() async throws {
+        let copy = try stored("restricted.pdf"), password = PasswordBuffer("")
+        do {
+            _ = try await WriteGate().unlock(copy, password: password)
+            XCTFail("The owner password isn't empty")
+        } catch { guard case UnlockError.needsOwnerPassword = error else { return XCTFail("\(error)") } }
+        XCTAssertTrue(password.isWiped)
+        XCTAssertEqual(try Data(contentsOf: copy.working), try Data(contentsOf: copy.original))
+        XCTAssertEqual(VersionStore(copy: copy).list(), [])
+    }
+
+    @MainActor
+    func testUnlockingBehindTheGateCanBeCancelled() async throws {
+        let copy = try stored("locked-long.pdf"), gate = WriteGate()
+        // Once while it waits for another change, once while it works.
+        for isWaiting in [true, false] {
+            let password = PasswordBuffer("open sesame")
+            let change = Task { if isWaiting { try await gate.run(copy.id) { try await Task.sleep(nanoseconds: 50_000_000) } } }
+            try await Task.sleep(nanoseconds: 5_000_000)
+            let pages = CancelFlag()
+            let task = Task { try await gate.unlock(copy, password: password) { _, _ in pages.cancel() } }
+            while !isWaiting, !pages.isCancelled { try await Task.sleep(nanoseconds: 1_000_000) }
+            task.cancel()
+            do {
+                _ = try await task.value
+                XCTFail("It was cancelled")
+            } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+            XCTAssertTrue(password.isWiped)
+            XCTAssertEqual(pages.isCancelled, !isWaiting)
+            try await change.value
+            await gate.wait(for: copy.id)
+        }
+        XCTAssertEqual(try Data(contentsOf: copy.working), try Data(contentsOf: copy.original))
+    }
 }

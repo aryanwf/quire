@@ -49,7 +49,9 @@ struct EditSaver: Sendable {
 
 extension PDFUnlocker {
     /// Replaces the working copy with an unlocked one. The original in the library stays locked.
-    static func unlock(_ copy: WorkingCopy, password: PasswordBuffer) async throws -> UnlockReceipt {
+    static func unlock(
+        _ copy: WorkingCopy, password: PasswordBuffer, progress: @escaping @Sendable (_ pagesDone: Int, _ pageCount: Int) -> Void = { _, _ in }
+    ) async throws -> UnlockReceipt {
         defer { password.wipe() }
         // Decrypting and comparing takes up to eight times the size of the file in memory.
         let size = (try? copy.working.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
@@ -58,7 +60,7 @@ extension PDFUnlocker {
         }
         let file = EditSaver.newDraft()
         defer { try? FileManager.default.removeItem(at: file) }
-        let receipt = try await unlock(copy.working, to: file, password: password)
+        let receipt = try await unlock(copy.working, to: file, password: password, progress: progress)
         _ = try await withoutCancellation { try VersionStore(copy: copy).commit(fileAt: file, label: "Before unlocking") }
         return receipt
     }
