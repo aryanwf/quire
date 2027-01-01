@@ -105,7 +105,7 @@ final class LineEditing {
             return false
         }
         let match = draft.match.flatMap { id in FontLibrary.standard.faces().first { $0.id == id } }
-        open(line, among: lines, resuming: draft, match: match)
+        await open(line, among: lines, resuming: draft, match: match)
         announce("Your unfinished line is open again")
         return true
     }
@@ -126,7 +126,7 @@ final class LineEditing {
                     if let refusal = line.refusal {
                         show(Callout(text: refusal.explanation, page: page, corners: line.corners, point: place))
                     } else {
-                        open(line, among: found.lines)
+                        await open(line, among: found.lines, caretNear: point)
                     }
                 } else {
                     show(Callout(text: EditRefusal.sentence(for: found.kind), page: page, point: place))
@@ -142,7 +142,7 @@ final class LineEditing {
     func choose(_ line: EditableLine) {
         guard !isStoring, !isTyping else { return }
         if let refusal = line.refusal { return announce(refusal.explanation) }
-        Task { open(line, among: await lines(onPage: line.page)) }
+        Task { await open(line, among: lines(onPage: line.page)) }
     }
 
     func lines(onPage page: Int) async -> [EditableLine] {
@@ -158,7 +158,9 @@ final class LineEditing {
         if callout != nil { withAppAnimation { callout = nil } }
     }
 
-    private func open(_ line: EditableLine, among lines: [EditableLine], resuming draft: LineDraft? = nil, match: FontFace? = nil) {
+    private func open(
+        _ line: EditableLine, among lines: [EditableLine], caretNear point: CGPoint? = nil, resuming draft: LineDraft? = nil, match: FontFace? = nil
+    ) async {
         guard let editor, pageSizes.indices.contains(line.page) else { return }
         callout = nil
         fontNote = nil
@@ -171,7 +173,12 @@ final class LineEditing {
         next.store = { [weak self] plan, consent in
             guard let self, let saver = self.saver else { throw EngineError.outOfDate }
             try await self.change { try await saver.apply(plan, accepting: consent).state }
+            self.note = "Saved. Hold the page to see it as it was."
         }
+        // A few milliseconds, and the caret stands where the finger was.
+        await next.settle()
+        guard !isTyping, !isStoring, !Task.isCancelled else { return next.leave() }
+        if let point, let offset = next.layout?.offset(nearest: point) { next.select(offset..<offset) }
         withAppAnimation { session = next }
     }
 

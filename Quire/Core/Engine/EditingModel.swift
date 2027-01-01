@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Editing one line at a time. Plan first: a plan changes nothing and says what would happen. Then apply it.
 ///

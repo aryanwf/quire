@@ -164,6 +164,14 @@ final class LineSession {
         close()
     }
 
+    /// Ends without touching what is written down about an unfinished line.
+    func leave() {
+        phase = .closed
+        worker?.cancel()
+        resting?.cancel()
+        saving?.cancel()
+    }
+
     /// Waits until everything typed so far is planned and checked.
     func settle() async {
         isHurried = true
@@ -180,10 +188,7 @@ final class LineSession {
     }
 
     private func close() {
-        phase = .closed
-        worker?.cancel()
-        resting?.cancel()
-        saving?.cancel()
+        leave()
         drafts?.clear()
     }
 
