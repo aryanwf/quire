@@ -111,7 +111,7 @@ The licences of all libraries are collected in `ThirdPartyLicences.txt` in the a
 - One thread with an 8 MB stack makes all calls. Edits go ahead of drawing, and cancelled work is dropped before it starts; a drawing also stops halfway.
 - A page is drawn with at most 16 megapixels. To zoom further, draw regions.
 - Pages and plans keep their document alive, and all handles are freed on the engine's thread.
-- Files over 150 MB open for reading only, because an edit holds several copies of the file in memory. So do files that are too damaged to edit but can still be drawn.
+- Files over 150 MB open for reading only, straight from the disk, and can't be unlocked: an edit takes about six times the size of the file in memory, unlocking eight times. Files that are too damaged to edit but can still be drawn open for reading only, too.
 - `EditSaver` applies an edit and stores it as the new working copy, with the state before it as a version. `WriteGate` keeps readers of the file waiting until that is done.
 - The undo history is in memory and ends when the document is closed. `save(to:)` writes a new file, flushes it and renames it over the old one.
 

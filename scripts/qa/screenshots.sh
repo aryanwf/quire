@@ -128,6 +128,8 @@ for _ in $(seq 40); do
   if [ "$now" -gt "$peak" ]; then peak="$now"; fi
 done
 echo "Memory during the walk: at most $((peak / 1024)) MB, at the end $((now / 1024)) MB"
+# What a phone would count, without the system's own code, and the largest parts of it.
+footprint "$pid" | grep -E "phys_footprint|^ *[0-9]+ MB" | sort -u || true
 xcrun simctl io "$device" screenshot "$out/light-reader-after-walk.png" >/dev/null 2>&1
 
 # Files that "Open in" left behind, one of them locked and one damaged, belong to the library after a launch.

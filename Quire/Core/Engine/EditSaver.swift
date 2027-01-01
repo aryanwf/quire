@@ -50,6 +50,12 @@ struct EditSaver: Sendable {
 extension PDFUnlocker {
     /// Replaces the working copy with an unlocked one. The original in the library stays locked.
     static func unlock(_ copy: WorkingCopy, password: PasswordBuffer) async throws -> UnlockReceipt {
+        defer { password.wipe() }
+        // Decrypting and comparing takes up to eight times the size of the file in memory.
+        let size = (try? copy.working.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size <= QuireDocument.largestEditable else {
+            throw UnlockError.failed("This file is too large to unlock on an iPhone.")
+        }
         let file = EditSaver.newDraft()
         defer { try? FileManager.default.removeItem(at: file) }
         let receipt = try await unlock(copy.working, to: file, password: password)

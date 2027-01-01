@@ -41,10 +41,12 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     private var suppliedVersion = 0
 
     /// On the engine's thread.
-    fileprivate init(_ url: URL, fonts: FontLibrary) throws {
+    init(_ url: URL, fonts: FontLibrary, largestEditable: Int = QuireDocument.largestEditable) throws {
         var pointer: OpaquePointer?
+        // Too large to edit is also too large to hold in memory just for reading.
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
         let status = url.withUnsafeFileSystemRepresentation { path in
-            path.map { qc_doc_open_to_view($0, nil, &pointer) } ?? QC_ERR_FILE
+            path.map { qc_doc_open_to_view($0, nil, size > largestEditable ? 1 : 0, &pointer) } ?? QC_ERR_FILE
         }
         guard status == QC_OK, let pointer else {
             switch status {
@@ -59,8 +61,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         guard qc_doc_get_info(pointer, &info) == QC_OK, info.page_count > 0 else {
             throw DocumentError.unreadable("it has no pages")
         }
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        canEdit = info.view_only == 0 && size <= Self.largestEditable
+        canEdit = info.view_only == 0
         pageSizes = (0..<info.page_count).map { index in
             var width = 0.0, height = 0.0
             let sizes = 0.01...1_000_000.0, shapes = 0.0001...10_000.0

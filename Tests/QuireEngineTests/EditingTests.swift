@@ -228,6 +228,17 @@ final class EditingTests: EngineTestCase {
         XCTAssertGreaterThan(picture.inkedPixels, 100)
     }
 
+    func testALargeFileIsReadFromTheDisk() async throws {
+        let file = try fixture("letter.pdf"), fonts = try appFonts()
+        let document = try await EngineQueue.shared.run(.editing) { _ in try QuireDocument(file, fonts: fonts, largestEditable: 1000) }
+        XCTAssertNil(document.lineEditor)
+        let usual = try await open("letter.pdf").renderPage(0, pixelWidth: 612).pixels
+        // The app replaces files while they are open. What was opened stays readable.
+        try Data("%PDF-1.7 something else".utf8).write(to: file, options: .atomic)
+        let picture = try await document.renderPage(0, pixelWidth: 612).pixels
+        XCTAssertEqual(picture, usual)
+    }
+
     func testBadFiles() async throws {
         let engine = QuireEngine(fonts: try appFonts())
         let letter = try Data(contentsOf: fixture("letter.pdf"))
