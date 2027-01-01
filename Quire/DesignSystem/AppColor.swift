@@ -11,6 +11,8 @@ enum AppColor {
     static let hairline = Color(light: Palette.hairline, dark: Palette.hairlineDark)
     static let accent = Color(light: Palette.oxblood, dark: Palette.oxbloodDark)
     static let onAccent = Color(light: Palette.paper, dark: Palette.ink)
+    static let button = Color(light: Palette.oxblood, dark: Palette.oxbloodFillDark)
+    static let onButton = Color(light: Palette.paper, dark: Palette.paper)
 
     /// Marks on a page follow the page, not the rest of the screen.
     static let ribbon = UIColor(hex: Palette.oxblood)

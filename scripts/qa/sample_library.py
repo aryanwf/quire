@@ -321,7 +321,7 @@ def plan(folder):
     wall([(300, 260), (1900, 260), (1900, 1300), (300, 1300), (300, 248)])
     for points in ([(300, 760), (820, 760)], [(960, 760), (1240, 760)], [(1240, 260), (1240, 620)], [(1240, 760), (1240, 1300)], [(1380, 860), (1900, 860)]):
         wall(points)
-    for x, y, name, area in ((700, 520, "Library", "42.1 m²"), (1560, 560, "Kitchen", "31.4 m²"), (740, 1050, "Studio", "44.8 m²"), (1570, 1100, "Bedroom", "24.9 m²")):
+    for x, y, name, area in ((700, 520, "Library", "42.1 sq m"), (1560, 560, "Kitchen", "31.4 sq m"), (740, 1050, "Studio", "44.8 sq m"), (1570, 1100, "Bedroom", "24.9 sq m")):
         page.text(x, y, name, "S", 60, INK, "center")
         page.text(x, y + 46, area, "N", 26, (0.35, 0.33, 0.29), "center")
     for index in range(17):

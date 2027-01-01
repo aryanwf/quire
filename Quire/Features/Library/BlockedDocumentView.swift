@@ -6,6 +6,7 @@ struct BlockedDocumentView: View {
     let record: DocumentRecord
     @State private var shared: SharedFile?
     @State private var isDeleting = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var isLocked: Bool { record.status == .locked }
 
@@ -33,25 +34,14 @@ struct BlockedDocumentView: View {
                     Text("The file is kept exactly as it arrived. You can share it to another app, or delete it.")
                         .font(AppFont.body)
                         .foregroundStyle(AppColor.inkSoft)
+                    // Large text needs the whole screen, so the buttons scroll with it.
+                    if typeSize.isAccessibilitySize { buttons }
                 }
                 .padding(.horizontal, Spacing.screen)
                 .padding(.top, Spacing.xl)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            VStack(spacing: 0) {
-                Button("Share the file") {
-                    Task { shared = await library.exportCopy(of: record.id, named: record.title).map(SharedFile.init) }
-                }
-                .buttonStyle(.appPrimary)
-                HStack {
-                    Button("Try again") { Task { await library.open(record.id) } }
-                    Spacer()
-                    Button("Delete") { isDeleting = true }
-                }
-                .buttonStyle(.word)
-            }
-            .padding(.horizontal, Spacing.screen)
-            .padding(.vertical, Spacing.xs)
+            if !typeSize.isAccessibilitySize { buttons.padding(.horizontal, Spacing.screen) }
         }
         .paperBackground()
         .accessibilityAction(.escape) { library.closeReader() }
@@ -62,6 +52,22 @@ struct BlockedDocumentView: View {
         } message: {
             Text("It stays in Recently deleted for 30 days.")
         }
+    }
+
+    private var buttons: some View {
+        VStack(spacing: 0) {
+            Button("Share the file") {
+                Task { shared = await library.exportCopy(of: record.id, named: record.title).map(SharedFile.init) }
+            }
+            .buttonStyle(.appPrimary)
+            HStack {
+                Button("Try again") { Task { await library.open(record.id) } }
+                Spacer()
+                Button("Delete") { isDeleting = true }
+            }
+            .buttonStyle(.word)
+        }
+        .padding(.vertical, Spacing.xs)
     }
 }
 

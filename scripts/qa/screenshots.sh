@@ -23,6 +23,9 @@ xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device" -b >/dev/null
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100
 
+# Otherwise the keyboard first explains itself.
+xcrun simctl spawn "$device" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+
 work="$(mktemp -d)"
 python3 "$here/sample_library.py" "$work/samples"
 mkdir "$work/few"

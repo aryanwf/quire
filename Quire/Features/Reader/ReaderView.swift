@@ -235,7 +235,7 @@ private struct PageTab: View {
         .padding(.leading, Spacing.sm)
         .padding(.trailing, Spacing.sm)
         .frame(minHeight: isDragging ? 64 : 36)
-        .floatingSurface(in: UnevenRoundedRectangle(topLeadingRadius: Radius.md, bottomLeadingRadius: Radius.md, style: .continuous))
+        .floatingSurface(in: UnevenRoundedRectangle(topLeadingRadius: Radius.md, bottomLeadingRadius: Radius.md, style: .continuous), isSolid: true)
         .frame(minHeight: minimumTarget)
         .contentShape(Rectangle())
         .onTapGesture {

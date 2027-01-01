@@ -45,14 +45,14 @@ struct AppButtonStyle: ButtonStyle {
         configuration.label
             .font(AppFont.button)
             .multilineTextAlignment(.center)
-            .foregroundStyle(prominent ? AppColor.onAccent : AppColor.ink)
+            .foregroundStyle(prominent ? AppColor.onButton : AppColor.ink)
             .padding(.vertical, 14)
             .padding(.horizontal, Spacing.lg)
             .frame(maxWidth: .infinity, minHeight: 50)
             .background {
                 let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
                 if prominent {
-                    shape.fill(AppColor.accent)
+                    shape.fill(AppColor.button)
                 } else {
                     shape.strokeBorder(AppColor.hairline, lineWidth: 1)
                 }
@@ -95,6 +95,8 @@ struct WordButtonStyle: ButtonStyle {
         configuration.label
             .font(AppFont.ui(size, weight: weight))
             .foregroundStyle(color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
             .frame(minWidth: minimumTarget, minHeight: minimumTarget)
             .contentShape(Rectangle())
             .opacity(isEnabled ? (configuration.isPressed ? 0.5 : 1) : 0.35)

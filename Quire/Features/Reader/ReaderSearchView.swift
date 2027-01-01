@@ -44,13 +44,15 @@ struct ReaderSearchList: View {
                 WordField(prompt: "Search this document", text: $search.query)
                     .focused($isFieldFocused)
                     .submitLabel(.search)
-                    .padding(.horizontal, Spacing.md)
-                    .floatingSurface()
                 Button("Done") { search.close() }
                     .buttonStyle(.word)
+                    .layoutPriority(1)
             }
-            .padding(.horizontal, Spacing.md)
-            .padding(.vertical, Spacing.xs)
+            .padding(.horizontal, Spacing.screen)
+            .padding(.vertical, Spacing.xxs)
+            .background { AppColor.paper.ignoresSafeArea() }
+            .overlay(alignment: .top) { Hairline() }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
         .paperBackground()
         .accessibilityAddTraits(.isModal)
@@ -108,17 +110,18 @@ private struct HitRow: View {
 /// Takes the dock's place while the hits are shown on the page.
 struct SearchHitBar: View {
     let session: ReaderSession
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let search = session.search
         let index = search.selected ?? 0
 
         VStack(spacing: 0) {
+            if typeSize.isAccessibilitySize {
+                count(index).frame(minHeight: minimumTarget)
+            }
             HStack(spacing: Spacing.md) {
-                Text("\(index + 1) of \(search.hits.count)")
-                    .font(AppFont.ui(15, relativeTo: .subheadline).monospacedDigit())
-                    .foregroundStyle(AppColor.inkSoft)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if typeSize.isAccessibilitySize { Spacer() } else { count(index) }
                 Button("Previous") { session.showHit(index - 1) }
                     .disabled(index == 0)
                 Button("Next") { session.showHit(index + 1) }
@@ -138,5 +141,12 @@ struct SearchHitBar: View {
         .floatingSurface()
         .padding(.horizontal, Spacing.md)
         .padding(.bottom, Spacing.xxs)
+    }
+
+    private func count(_ index: Int) -> some View {
+        Text("\(index + 1) of \(session.search.hits.count)")
+            .font(AppFont.ui(15, relativeTo: .subheadline).monospacedDigit())
+            .foregroundStyle(AppColor.inkSoft)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

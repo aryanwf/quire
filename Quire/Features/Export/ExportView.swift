@@ -5,6 +5,7 @@ struct ExportView: View {
     let library: LibraryModel
     let id: UUID
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var name = ""
     @State private var size: Int64?
     @State private var saving: SharedFile?
@@ -54,7 +55,7 @@ struct ExportView: View {
             .padding(.bottom, Spacing.xs)
         }
         .paperBackground()
-        .presentationDetents([.medium, .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .task {
             guard size == nil, let record = library.record(id) else { return }

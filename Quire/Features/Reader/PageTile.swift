@@ -4,6 +4,8 @@ import UIKit
 /// One page on the canvas: its picture, a sharper picture of the part being looked at, search hits and the ribbon.
 final class PageTile: UIView {
     let page: Int
+    /// Drawn, or known not to be drawable.
+    var onPicture: (() -> Void)?
     private let detail = CALayer()
     private let marks = CALayer()
     private let ribbon = CAShapeLayer()
@@ -95,9 +97,10 @@ final class PageTile: UIView {
         drawMarks()
     }
 
-    func readText(_ text: @escaping (Int) async -> String) {
+    func readText(_ text: @escaping (Int) async -> String?) {
+        reading?.cancel()
         reading = Task { [weak self, page] in
-            let value = await text(page)
+            guard let value = await text(page) else { return }
             if !Task.isCancelled { self?.accessibilityValue = value.isEmpty ? "No readable text" : value }
         }
     }
@@ -123,6 +126,7 @@ final class PageTile: UIView {
         failure?.removeFromSuperview()
         failure = nil
         layer.contents = image
+        onPicture?()
     }
 
     private func showFailure(isNight: Bool) {
@@ -136,6 +140,7 @@ final class PageTile: UIView {
         if failure == nil { addSubview(label) }
         failure = label
         accessibilityValue = label.text
+        onPicture?()
     }
 
     private func drawMarks() {

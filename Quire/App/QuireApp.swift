@@ -2,6 +2,10 @@ import SwiftUI
 
 @main
 struct QuireApp: App {
+    init() {
+        Appearance.useAppFonts()
+    }
+
     @State private var library = LibraryModel()
 
     var body: some Scene {
@@ -21,7 +25,7 @@ struct RootView: View {
                 .accessibilityHidden(isDocumentOpen)
             if let reader = library.reader {
                 ReaderView(session: reader, library: library)
-                    .id(reader.id)
+                    .id(ObjectIdentifier(reader))
                     .transition(.opacity)
             } else if let id = library.blocked, let record = library.record(id) {
                 BlockedDocumentView(library: library, record: record)
@@ -29,7 +33,7 @@ struct RootView: View {
             }
         }
         .tint(AppColor.accent)
-        .preferredColorScheme(library.reader?.isNight == true ? .dark : nil)
+        .onChange(of: library.reader?.isNight == true, initial: true) { _, isNight in Appearance.setNight(isNight) }
         .sheet(isPresented: $isSettingsPresented) { SettingsView(library: library) }
         .alert("That didn't work", isPresented: Binding(get: { library.message != nil }, set: { if !$0 { library.message = nil } })) {
             Button("OK", role: .cancel) {}

@@ -71,13 +71,15 @@ struct LibraryView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Spacing.md))
+        return layout {
             Text("Library")
                 .displayStyle(44)
                 .lineLimit(1)
-                .minimumScaleFactor(0.6)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: Spacing.md)
             Button("Settings") { isSettingsPresented = true }
                 .buttonStyle(.word)
         }
@@ -154,8 +156,7 @@ struct LibraryView: View {
                     Button("Undo") { library.putBack(deleted.id) }.buttonStyle(.accentWord)
                 }
             }
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Spacing.xs)) : AnyLayout(HStackLayout(spacing: Spacing.sm))
-            layout {
+            HStack(spacing: Spacing.sm) {
                 if hasBooks {
                     WordField(prompt: "Search", text: $query)
                         .focused($isSearchFocused)
@@ -167,12 +168,13 @@ struct LibraryView: View {
                 if !isSearchFocused {
                     Button("Open") { isPickerPresented = true }
                         .buttonStyle(.appPrimary)
-                        .frame(maxWidth: hasBooks && !typeSize.isAccessibilitySize ? 132 : .infinity)
+                        .frame(maxWidth: hasBooks ? 132 : .infinity)
                         .accessibilityHint("Chooses a PDF from Files")
                 }
             }
         }
-        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+        // At the largest sizes the books need the room more than the two controls do.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.horizontal, Spacing.md)
         .padding(.vertical, Spacing.xs)
         .appAnimation(value: library.busyWith)
@@ -288,8 +290,8 @@ private struct BookView: View {
         case .unreadable: return "Can't be read"
         case .new, .ready:
             guard let count = record.pageCount else { return "Not opened yet" }
-            if record.position.page > 0 { return "Page \(record.position.page + 1) of \(count)" }
-            return count == 1 ? "1 page" : "\(count) pages"
+            if record.position.page > 0 { return "Page \((record.position.page + 1).formatted()) of \(count.formatted())" }
+            return count == 1 ? "1 page" : "\(count.formatted()) pages"
         }
     }
 }

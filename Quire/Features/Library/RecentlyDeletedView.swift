@@ -15,7 +15,7 @@ struct RecentlyDeletedView: View {
 }
 
 struct RecentlyDeletedList: View {
-    let library: LibraryModel
+    @Bindable var library: LibraryModel
     @State private var erasing: DocumentRecord?
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -61,6 +61,12 @@ struct RecentlyDeletedList: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("The document, its original and its versions are removed from this iPhone. This can't be undone.")
+        }
+        // The library's own alert can't appear above a sheet.
+        .alert("That didn't work", isPresented: Binding(get: { library.message != nil }, set: { if !$0 { library.message = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(library.message ?? "")
         }
     }
 

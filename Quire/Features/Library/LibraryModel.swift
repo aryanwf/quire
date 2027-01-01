@@ -20,6 +20,10 @@ final class LibraryModel {
     @ObservationIgnored private let engine: any DocumentEngine
     @ObservationIgnored private var waiting: [URL] = []
     @ObservationIgnored private var isImporting = false
+    /// What was taken in from the Inbox at launch. The same file can also arrive through `open`.
+    @ObservationIgnored private var fromInbox: [String: UUID] = [:]
+    /// Counts openings, so a slow one can't replace a later one.
+    @ObservationIgnored private var opening = 0
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var hideUndo: Task<Void, Never>?
     /// The document that was being opened when the app last ended. It isn't opened again without being asked for.
@@ -46,6 +50,7 @@ final class LibraryModel {
         let task = Task {
             let store = store
             records = await Task.detached(priority: .userInitiated) { store.eraseExpired(store.load()) }.value
+            await covers.keepOnly(Set(records.map(\.id)))
             isLoaded = true
             await importInbox()
             measureStorage()
@@ -65,7 +70,7 @@ final class LibraryModel {
 
     /// Files from "Open in" that an earlier run couldn't take in.
     private func importInbox() async {
-        for url in DocumentImporter.inboxFiles() { _ = await takeIn(url) }
+        for url in DocumentImporter.inboxFiles() { fromInbox[Self.key(url)] = await takeIn(url) }
     }
 
     // MARK: Opening
@@ -82,7 +87,11 @@ final class LibraryModel {
         while !waiting.isEmpty {
             let url = waiting.removeFirst()
             busyWith = LibraryStore.title(for: url.lastPathComponent)
-            last = await takeIn(url) ?? last
+            if let id = fromInbox.removeValue(forKey: Self.key(url)), record(id) != nil {
+                last = id
+            } else {
+                last = await takeIn(url) ?? last
+            }
         }
         busyWith = nil
         isImporting = false
@@ -91,17 +100,17 @@ final class LibraryModel {
     }
 
     func open(_ id: UUID) async {
-        guard let record = record(id), busyWith == nil else { return }
+        guard let record = record(id) else { return }
+        opening += 1
+        let request = opening
         closeReader()
         busyWith = record.title
         UserDefaults.standard.set(id.uuidString, forKey: Self.openingKey)
-        defer {
-            busyWith = nil
-            UserDefaults.standard.removeObject(forKey: Self.openingKey)
-        }
+        defer { if request == opening { busyWith = nil } }
         do {
             let copy = try store.copy(of: record)
             let document = try await engine.open(copy.working)
+            guard request == opening, self.record(id)?.deletedAt == nil else { return }
             guard let first = document.pageSizes.first else { throw DocumentError.unreadable("it has no pages") }
             update(id) {
                 $0.status = .ready
@@ -117,10 +126,18 @@ final class LibraryModel {
                     $0.bookmarks = session.bookmarks
                 }
             }
+            // Drawing can go wrong too, so the document is trusted only once its first page is on the screen.
+            session.onReady = { [weak self] session in
+                guard let self, self.reader === session else { return }
+                UserDefaults.standard.removeObject(forKey: Self.openingKey)
+                Task { await self.covers.trust(session.id) }
+            }
             session.onClose = { [weak self] in self?.closeReader() }
             UserDefaults.standard.set(id.uuidString, forKey: Self.lastDocumentKey)
             withAppAnimation { reader = session }
         } catch {
+            guard request == opening else { return }
+            UserDefaults.standard.removeObject(forKey: Self.openingKey)
             update(id) {
                 $0.status = (error as? DocumentError) == .needsPassword ? .locked : .unreadable
                 $0.problem = error.localizedDescription
@@ -132,6 +149,7 @@ final class LibraryModel {
     func closeReader() {
         guard reader != nil || blocked != nil else { return }
         UserDefaults.standard.removeObject(forKey: Self.lastDocumentKey)
+        UserDefaults.standard.removeObject(forKey: Self.openingKey)
         withAppAnimation {
             reader = nil
             blocked = nil
@@ -145,8 +163,12 @@ final class LibraryModel {
             let record = try await Task.detached(priority: .userInitiated) {
                 try DocumentImporter.importDocument(at: url, into: store, existing: existing)
             }.value
-            records.removeAll { $0.id == record.id }
-            records.append(record)
+            if self.record(record.id) == nil {
+                records.append(record)
+            } else {
+                // Its bookmarks or title may have changed during the import, so only the deletion is taken back.
+                update(record.id) { $0.deletedAt = nil }
+            }
             // The library has the file now, whether it can be shown or not.
             DocumentImporter.removeFromInbox(url)
             return record.id
@@ -177,6 +199,8 @@ final class LibraryModel {
 
     func delete(_ id: UUID) {
         if reader?.id == id || blocked == id { closeReader() }
+        opening += 1
+        busyWith = nil
         withAppAnimation {
             update(id) { $0.deletedAt = Date() }
             justDeleted = record(id)
@@ -203,6 +227,7 @@ final class LibraryModel {
                 records.removeAll { $0.id == id }
                 if justDeleted?.id == id { justDeleted = nil }
             }
+            Task { await covers.remove(id) }
             measureStorage()
         } catch {
             message = error.localizedDescription
@@ -221,6 +246,8 @@ final class LibraryModel {
             return nil
         }
     }
+
+    private static func key(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
 
     private func update(_ id: UUID, _ change: (inout DocumentRecord) -> Void) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }

@@ -11,15 +11,6 @@ struct UpdateBanner: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: Spacing.sm) {
-            ZStack {
-                Circle().fill(AppColor.accent)
-                Image(systemName: "arrow.down")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(AppColor.onAccent)
-            }
-            .frame(width: 38, height: 38)
-            .accessibilityHidden(true)
-
             VStack(alignment: .leading, spacing: 2) {
                 Text("Update available")
                     .font(AppFont.label)

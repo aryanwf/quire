@@ -81,7 +81,7 @@ struct UpdateDetailsView: View {
                         Haptics.impact(.medium)
                         updater.startUpdate()
                     } label: {
-                        Label("Update now", systemImage: "arrow.down.circle.fill")
+                        Text("Update now")
                     }
                     .buttonStyle(.appPrimary)
                     .disabled(updater.isChecking)
@@ -374,7 +374,7 @@ struct UpdateInstalledView: View {
                 Haptics.impact(.medium)
                 updater.relaunchIntoLiveContainer()
             } label: {
-                Label("Restart LiveContainer", systemImage: "arrow.clockwise")
+                Text("Restart LiveContainer")
             }
             .buttonStyle(.appPrimary)
             .padding(.horizontal, Spacing.screen)

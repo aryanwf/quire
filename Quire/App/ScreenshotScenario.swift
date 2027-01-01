@@ -60,12 +60,13 @@ enum ScreenshotScenario {
         let page = defaults.integer(forKey: "page")
         if page > 0 { reader.go(to: page - 1) }
         await reader.prepare()
+        try? await Task.sleep(for: .milliseconds(300))
         switch current {
         case "bare", "night":
             reader.setControls(visible: false)
         case "zoomed":
             reader.setControls(visible: false)
-            reader.canvas?.zoom(to: 5, around: CGPoint(x: 130, y: 250), animated: false)
+            reader.canvas?.zoomForScreenshot(page: reader.currentPage)
         case "bookmark":
             if !reader.isBookmarked { reader.toggleBookmark() }
         case "pages":

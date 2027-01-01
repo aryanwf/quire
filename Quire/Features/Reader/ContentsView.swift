@@ -1,9 +1,15 @@
 import SwiftUI
 
+private struct Bookmark: Identifiable {
+    let page: Int
+    var id: String { "bookmark \(page)" }
+}
+
 /// The document's own outline, and the reader's bookmarks.
 struct ContentsView: View {
     let session: ReaderSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -13,8 +19,9 @@ struct ContentsView: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if !session.bookmarks.isEmpty {
                             head("Bookmarks")
-                            ForEach(session.bookmarks, id: \.self) { page in
-                                row("Page \(page + 1)", page: page, level: 0, isCurrent: false)
+                            // Ids of both lists share one space here, so a page number can't be one.
+                            ForEach(session.bookmarks.map { Bookmark(page: $0) }) { bookmark in
+                                row("Page \(bookmark.page + 1)", page: bookmark.page, level: 0, isCurrent: false)
                             }
                             if !session.outline.isEmpty { head("Chapters").padding(.top, Spacing.lg) }
                         }
@@ -40,7 +47,7 @@ struct ContentsView: View {
             }
         }
         .paperBackground()
-        .presentationDetents([.medium, .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
     }
 

@@ -36,7 +36,7 @@ struct UpdateFailureView: View {
                             Haptics.impact(.medium)
                             updater.retry()
                         } label: {
-                            Label("Try again", systemImage: "arrow.clockwise")
+                            Text("Try again")
                         }
                         .buttonStyle(.appPrimary)
                     }
@@ -44,7 +44,7 @@ struct UpdateFailureView: View {
                         Button {
                             updater.relaunchIntoLiveContainer()
                         } label: {
-                            Label("Try restarting again", systemImage: "arrow.clockwise")
+                            Text("Try restarting again")
                         }
                         .buttonStyle(.appPrimary)
                     }
@@ -52,7 +52,7 @@ struct UpdateFailureView: View {
                         updater.copyDiagnostics()
                         markCopied("details")
                     } label: {
-                        Label(copiedItem == "details" ? "Copied" : "Copy details", systemImage: copiedItem == "details" ? "checkmark" : "doc.on.doc")
+                        Text(copiedItem == "details" ? "Copied" : "Copy details")
                     }
                     .buttonStyle(.appSecondary)
                 }
@@ -63,7 +63,7 @@ struct UpdateFailureView: View {
                     UpdateLogView()
                 } label: {
                     HStack {
-                        Label("View full update log", systemImage: "list.bullet.rectangle")
+                        Text("View full update log")
                             .font(AppFont.subheadline)
                         Spacer()
                         Image(systemName: "chevron.right")
@@ -83,10 +83,6 @@ struct UpdateFailureView: View {
 
     private func header(updater: UpdateManager) -> some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
-            Image(systemName: error == .cancelled ? "xmark.circle" : "exclamationmark.triangle.fill")
-                .font(.system(size: 36, weight: .semibold))
-                .foregroundStyle(AppColor.accent)
-                .padding(.bottom, Spacing.xs)
             Text(error.title)
                 .displayStyle(36)
                 .fixedSize(horizontal: false, vertical: true)
@@ -105,7 +101,6 @@ struct UpdateFailureView: View {
 
             VStack(spacing: 0) {
                 FallbackRow(
-                    icon: copiedItem == "link" ? "checkmark" : "link",
                     title: copiedItem == "link" ? "Link copied" : "Copy IPA link",
                     subtitle: UpdateConfig.feed.isPublic
                         ? "The direct link. Paste it into LiveContainer's install field or Safari."
@@ -117,7 +112,6 @@ struct UpdateFailureView: View {
                 Divider().overlay(AppColor.hairline)
                 if UpdateConfig.feed.isPublic {
                     FallbackRow(
-                        icon: "square.and.arrow.down",
                         title: "Install via LiveContainer",
                         subtitle: "Opens livecontainer://install with the direct link, which LiveContainer downloads and installs itself. LiveContainer ignores it while \(AppInfo.name) is running inside it; if nothing happens, copy the link instead."
                     ) {
@@ -126,7 +120,6 @@ struct UpdateFailureView: View {
                     Divider().overlay(AppColor.hairline)
                 }
                 FallbackRow(
-                    icon: "safari",
                     title: "Open release page in Safari",
                     subtitle: "Download \(UpdateConfig.feed.ipaAssetName) there, then install it from LiveContainer."
                 ) {
@@ -134,7 +127,6 @@ struct UpdateFailureView: View {
                 }
                 Divider().overlay(AppColor.hairline)
                 FallbackRow(
-                    icon: "square.stack.3d.up",
                     title: "Open LiveContainer",
                     subtitle: updater.environment.status == .detected
                         ? "Closes \(AppInfo.name) and opens LiveContainer's app list."
@@ -160,7 +152,6 @@ struct UpdateFailureView: View {
 }
 
 private struct FallbackRow: View {
-    let icon: String
     let title: String
     let subtitle: String
     let action: () -> Void
@@ -168,10 +159,6 @@ private struct FallbackRow: View {
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: Spacing.sm) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppColor.accent)
-                    .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(AppFont.ui(15, weight: .semibold, relativeTo: .subheadline))

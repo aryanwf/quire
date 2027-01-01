@@ -10,7 +10,8 @@ struct PageCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PageCanvasView {
         let canvas = PageCanvasView(document: session.document, position: session.position, isNight: isNight)
-        canvas.text = { [weak session] page in await session?.navigator?.text(onPage: page) ?? "" }
+        canvas.text = { [weak session] page in await session?.navigator?.text(onPage: page) }
+        canvas.onFirstPicture = { [weak session] in session?.firstPageDrawn() }
         canvas.onTap = { [weak session] page, point in session?.tapped(page: page, at: point) }
         canvas.onPageChange = { [weak session] page in session?.pageChanged(page) }
         canvas.onScroll = { [weak session] in session?.scrolled() }
@@ -33,7 +34,9 @@ struct PageCanvas: UIViewRepresentable {
 
 /// The pages, in one continuous column. Only the pages near the screen exist; the others are just numbers in `PageLayout`.
 final class PageCanvasView: UIView, UIScrollViewDelegate {
-    var text: ((Int) async -> String)?
+    /// nil while the text can't be read yet.
+    var text: ((Int) async -> String?)?
+    var onFirstPicture: (() -> Void)?
     /// The point is in fractions of the page.
     var onTap: ((Int, CGPoint) -> Void)?
     var onPageChange: ((Int) -> Void)?
@@ -42,7 +45,16 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     var onSwipeBack: (() -> Void)?
 
     var pageInsets = UIEdgeInsets.zero {
-        didSet { if pageInsets != oldValue { setNeedsLayout() } }
+        didSet {
+            guard pageInsets != oldValue else { return }
+            if pageInsets.left == oldValue.left, pageInsets.right == oldValue.right, laidOut != nil {
+                // The keyboard or the status bar came or went. Zoom and place stay.
+                centre()
+                updateTiles()
+            } else {
+                setNeedsLayout()
+            }
+        }
     }
     var isNight: Bool {
         didSet { if isNight != oldValue { redraw() } }
@@ -61,7 +73,9 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     private var tiles: [Int: PageTile] = [:]
     private var layout: PageLayout
     private var position: ReadingPosition
-    private var laidOut: (size: CGSize, insets: UIEdgeInsets)?
+    private var laidOut: (size: CGSize, left: CGFloat, right: CGFloat)?
+    /// The page someone asked for. It counts as the current one until they scroll, even if more of the next one shows.
+    private var requestedPage: Int?
     private var currentPage = -1
     private var isScrubbing = false
     private var isArranging = false
@@ -97,6 +111,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         scroll.panGestureRecognizer.require(toFail: back)
         [doubleTap, tap, back].forEach(addGestureRecognizer)
 
+        NotificationCenter.default.addObserver(self, selector: #selector(voiceOverChanged), name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(memoryIsLow), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     }
 
@@ -107,6 +122,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
 
     func show(_ position: ReadingPosition) {
         self.position = position
+        requestedPage = position.page
         guard laidOut != nil else { return }
         move(toTop: layout.y(of: position))
         settle()
@@ -116,6 +132,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     func scrub(to page: Int) {
         isScrubbing = true
         position = ReadingPosition(page: page)
+        requestedPage = page
         move(toTop: layout.y(of: position))
     }
 
@@ -128,6 +145,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     func show(page: Int, area: CGRect?) {
         guard laidOut != nil, document.pageSizes.indices.contains(page) else { return }
         guard let area else { return show(ReadingPosition(page: page)) }
+        requestedPage = page
         let frame = layout.frame(of: page)
         let zoom = scroll.zoomScale
         let free = bounds.height - scroll.contentInset.top - pageInsets.bottom
@@ -143,14 +161,22 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         if !animated { settle() }
     }
 
+    #if targetEnvironment(simulator)
+    func zoomForScreenshot(page: Int) {
+        let frame = layout.frame(of: page)
+        zoom(to: 5, around: CGPoint(x: frame.width * 0.35, y: frame.minY + frame.height * 0.45), animated: false)
+    }
+    #endif
+
     // MARK: Layout
 
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
-        if let laidOut, laidOut.size == bounds.size, laidOut.insets == pageInsets { return }
+        if let laidOut, laidOut.size == bounds.size, laidOut.left == pageInsets.left, laidOut.right == pageInsets.right { return }
         let isFirst = laidOut == nil
-        laidOut = (bounds.size, pageInsets)
+        laidOut = (bounds.size, pageInsets.left, pageInsets.right)
+        if isFirst { requestedPage = position.page }
         isArranging = true
         scroll.frame = bounds
         scroll.setZoomScale(1, animated: false)
@@ -218,15 +244,33 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         if changed {
             content.accessibilityElements = tiles.keys.sorted().compactMap { tiles[$0] }
         }
-        if middle != currentPage, layout.pageCount > 0 {
-            currentPage = middle
-            onPageChange?(middle)
+        let page = requestedPage ?? pageBeingRead
+        if page != currentPage, layout.pageCount > 0 {
+            currentPage = page
+            onPageChange?(page)
         }
+    }
+
+    /// The page a little below the top, where the eyes are. At the very end it is the last one.
+    private var pageBeingRead: Int {
+        let end = layout.height * scroll.zoomScale + scroll.contentInset.bottom - bounds.height
+        if scroll.contentOffset.y >= end - 1, end > -scroll.contentInset.top { return layout.pageCount - 1 }
+        let free = bounds.height - scroll.contentInset.top - scroll.contentInset.bottom
+        return layout.page(at: (scroll.contentOffset.y + scroll.contentInset.top + free / 4) / scroll.zoomScale)
+    }
+
+    func readText() {
+        guard UIAccessibility.isVoiceOverRunning, let text else { return }
+        for tile in tiles.values { tile.readText(text) }
     }
 
     private func draw(_ tile: PageTile) {
         let size = document.pageSizes[tile.page]
         let width = PageLayout.pixelWidth(for: size, width: layout.width, scale: displayScale, maxPixels: PagePictures.maxPixels / 2)
+        tile.onPicture = { [weak self] in
+            self?.onFirstPicture?()
+            self?.onFirstPicture = nil
+        }
         tile.draw(with: pictures, pixelWidth: width, isNight: isNight, after: isScrubbing ? .milliseconds(90) : nil)
     }
 
@@ -272,6 +316,9 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { content }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { requestedPage = nil }
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { requestedPage = nil }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         updateTiles()
         if !isArranging, scroll.isDragging || scroll.isDecelerating { onScroll?() }
@@ -286,6 +333,10 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { settle() }
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { settle() }
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        requestedPage = nil
+        return true
+    }
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { settle() }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if !decelerate { settle() }
@@ -314,6 +365,8 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     @objc private func swipedBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
         if gesture.state == .ended, gesture.translation(in: self).x > 60 || gesture.velocity(in: self).x > 400 { onSwipeBack?() }
     }
+
+    @objc private func voiceOverChanged() { readText() }
 
     @objc private func memoryIsLow() {
         pictures.forgetAll()

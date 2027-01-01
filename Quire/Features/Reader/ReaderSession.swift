@@ -37,6 +37,10 @@ final class ReaderSession: Identifiable {
     @ObservationIgnored weak var canvas: PageCanvasView?
     @ObservationIgnored var onChange: ((ReaderSession) -> Void)?
     @ObservationIgnored var onClose: (() -> Void)?
+    /// The first page is drawn and the document was read for search.
+    @ObservationIgnored var onReady: ((ReaderSession) -> Void)?
+    @ObservationIgnored private var isDrawn = false
+    @ObservationIgnored private var isPrepared = false
     @ObservationIgnored private var hidePageTab: Task<Void, Never>?
     private static let nightKey = "reader.night"
 
@@ -60,10 +64,23 @@ final class ReaderSession: Identifiable {
         guard navigator == nil else { return }
         let url = copy.working
         let found = await Task.detached(priority: .utility) { PDFKitNavigator(url: url) }.value
-        guard let found else { return }
-        navigator = found
-        search.navigator = found
-        outline = await found.outline()
+        if let found {
+            navigator = found
+            search.navigator = found
+            canvas?.readText()
+            outline = await found.outline()
+        }
+        isPrepared = true
+        reportReady()
+    }
+
+    func firstPageDrawn() {
+        isDrawn = true
+        reportReady()
+    }
+
+    private func reportReady() {
+        if isDrawn, isPrepared { onReady?(self) }
     }
 
     // MARK: Getting around
@@ -74,6 +91,7 @@ final class ReaderSession: Identifiable {
     }
 
     func scrub(to page: Int) {
+        scrolled()
         guard page != currentPage, (0..<pageCount).contains(page) else { return }
         canvas?.scrub(to: page)
         Haptics.selection()

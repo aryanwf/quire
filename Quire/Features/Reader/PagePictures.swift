@@ -13,7 +13,9 @@ protocol PageRegionRendering: AnyObject {
 final class PagePictures: @unchecked Sendable {
     /// 64 MB for a whole page, so zooming far into one can't exhaust the memory. Beyond it pages get softer, not blank.
     static let maxPixels: CGFloat = 16_000_000
-    static let maxRegionPixels: CGFloat = 8_000_000
+    static let maxRegionPixels: CGFloat = 7_500_000
+    /// The longest side of a page while drawing a part of it.
+    static let maxPageSide: CGFloat = 60_000
 
     private let document: any OpenDocument
     private let recent = NSCache<NSString, CGImage>()
@@ -48,7 +50,7 @@ final class PagePictures: @unchecked Sendable {
             guard !area.isEmpty else { return nil }
             let shape = CGSize(width: area.width, height: area.height * PageLayout.aspect(size))
             let part = PageLayout.pixelWidth(for: shape, width: pageWidth * area.width, scale: scale, maxPixels: min(maxPixels, Self.maxRegionPixels))
-            let width = (CGFloat(part) / area.width).rounded(.down)
+            let width = min(CGFloat(part) / area.width, Self.maxPageSide / max(1, PageLayout.aspect(size))).rounded(.down)
             let height = width * PageLayout.aspect(size)
             let pixels = CGRect(x: area.minX * width, y: area.minY * height, width: area.width * width, height: area.height * height)
                 .integral.intersection(CGRect(x: 0, y: 0, width: width, height: height.rounded(.up)))
