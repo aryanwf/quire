@@ -21,6 +21,7 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
     /// Where the pages were before the line was opened.
     private var cameraBefore: PageCanvasView.Camera?
     private var isMoving = false
+    private var width: CGFloat = 0
     private var watches = 0
     private var keptText: String?
     private var caretBeforeTap: Int?
@@ -119,15 +120,22 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
     private func begin(_ next: LineSession) {
         session = next
         cameraBefore = canvas?.camera
+        width = canvas?.camera.width ?? 0
         canvas?.isTyping = true
         canvas?.wasMoved = false
         typingGestures.forEach { $0.isEnabled = true }
         outline.opacity = 0
         keptText = nil
+        clear()
         field.text = next.text
-        place(next.selection)
         field.accessibilityLabel = "Line"
+        // A text field puts its caret at the end when it gets the keyboard, now or a moment later.
+        let start = next.selection
         field.becomeFirstResponder()
+        place(start)
+        DispatchQueue.main.async { [weak self] in
+            if let self, self.session === next, next.text == self.field.text, !next.isChanged { self.place(start) }
+        }
         // By then the keyboard has said how much of the screen it takes.
         isMoving = true
         Task { [weak self] in
@@ -161,14 +169,18 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
     private func disappear() {
         session = nil
         fade(outline, to: 0)
+        clear()
+        field.text = ""
+        field.frame = .zero
+        if let cameraBefore, let canvas, !canvas.wasMoved, cameraBefore.width == canvas.camera.width { canvas.move(to: cameraBefore, animated: true) }
+        cameraBefore = nil
+    }
+
+    private func clear() {
         picture.contents = nil
         selection.path = nil
         underlines.path = nil
         words.subviews.forEach { $0.removeFromSuperview() }
-        field.text = ""
-        field.frame = .zero
-        if let cameraBefore, let canvas, !canvas.wasMoved { canvas.move(to: cameraBefore, animated: true) }
-        cameraBefore = nil
     }
 
     private func fade(_ layer: CALayer, to opacity: Float) {
@@ -192,7 +204,13 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
     }
 
     func roomChanged() {
-        guard session != nil, !isMoving else { return }
+        guard session != nil, editing.isTyping, !isMoving, let canvas else { return }
+        guard canvas.camera.width == width else {
+            // The phone was turned, which also took the zoom back.
+            width = canvas.camera.width
+            isMoving = true
+            return approach()
+        }
         keepInSight()
     }
 
@@ -368,6 +386,10 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
         if field.text == session.text { session.select(field.range) }
     }
 
+    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+        session?.acceptsChanges ?? false
+    }
+
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         editing.finish()
         return false
@@ -463,6 +485,20 @@ final class LineOverlay: UIView, PageOverlay, UITextFieldDelegate, UIGestureReco
     }
 
     // MARK: VoiceOver
+
+    /// Three fingers turn the page, as they do while reading.
+    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        guard !editing.isTyping, let canvas else { return false }
+        let step: Int
+        switch direction {
+        case .down, .left, .next: step = 1
+        case .up, .right, .previous: step = -1
+        @unknown default: return false
+        }
+        guard canvas.turnPage(by: step) else { return false }
+        UIAccessibility.post(notification: .pageScrolled, argument: nil)
+        return true
+    }
 
     /// The lines of the page take the page's place, each where it is, so that they can be found and chosen by touch.
     private func speakLines(ofPage page: Int?) {

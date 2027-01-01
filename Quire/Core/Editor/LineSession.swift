@@ -90,7 +90,11 @@ final class LineSession {
 
     // MARK: What the user does
 
+    /// Nothing can be typed while the line is being stored.
+    var acceptsChanges: Bool { phase == .typing || phase == .asking }
+
     func type(_ text: String, selection: Range<Int>) {
+        guard acceptsChanges else { return }
         self.selection = selection
         // A line has one line. Text fields let line breaks through when pasting.
         let text = text.contains(where: \.isNewline) ? String(text.map { $0.isNewline ? " " : $0 }) : text
@@ -138,6 +142,12 @@ final class LineSession {
     func finish(accepting isAccepted: Bool = false) async {
         guard phase == .typing || phase == .asking else { return }
         guard isChanged else { return close() }
+        if problem != nil {
+            // Another try, for example after making room on the disk.
+            problem = nil
+            done = nil
+            update()
+        }
         await settle()
         guard phase == .typing || phase == .asking, let plan, plan.canApply, isSettled, problem == nil else { return }
         guard plan.requiredConsent.isEmpty || isAccepted else { return phase = .asking }
@@ -166,6 +176,11 @@ final class LineSession {
 
     /// Ends without touching what is written down about an unfinished line.
     func leave() {
+        guard phase != .saving else { return }
+        stop()
+    }
+
+    private func stop() {
         phase = .closed
         worker?.cancel()
         resting?.cancel()
@@ -188,14 +203,14 @@ final class LineSession {
     }
 
     private func close() {
-        leave()
+        stop()
         drafts?.clear()
     }
 
     // MARK: Following the changes
 
     private func change(_ body: (inout Draft) -> Void) {
-        guard phase == .typing || phase == .asking else { return }
+        guard acceptsChanges else { return }
         var next = draft
         body(&next)
         guard next != draft else { return }

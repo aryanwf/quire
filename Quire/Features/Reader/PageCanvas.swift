@@ -203,16 +203,20 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
     /// Where a point of a page, in the page's own points from its top left, is on the screen.
     func place(_ point: CGPoint, onPage page: Int) -> CGPoint {
         guard laidOut != nil, document.pageSizes.indices.contains(page) else { return .zero }
-        let scale = pointSize(onPage: page), frame = layout.frame(of: page)
+        let size = document.pageSizes[page], frame = layout.frame(of: page)
         return CGPoint(
-            x: frame.minX * scroll.zoomScale + point.x * scale - scroll.contentOffset.x,
-            y: frame.minY * scroll.zoomScale + point.y * scale - scroll.contentOffset.y
+            x: (frame.minX + point.x / max(size.width, 0.01) * frame.width) * scroll.zoomScale - scroll.contentOffset.x,
+            // The layout rounds heights, so this isn't quite the same scale.
+            y: (frame.minY + point.y / max(size.height, 0.01) * frame.height) * scroll.zoomScale - scroll.contentOffset.y
         )
     }
 
     func pagePoint(_ place: CGPoint, onPage page: Int) -> CGPoint {
-        let origin = self.place(.zero, onPage: page), scale = max(pointSize(onPage: page), 0.0001)
-        return CGPoint(x: (place.x - origin.x) / scale, y: (place.y - origin.y) / scale)
+        guard document.pageSizes.indices.contains(page) else { return .zero }
+        let size = document.pageSizes[page], first = self.place(.zero, onPage: page), last = self.place(CGPoint(x: size.width, y: size.height), onPage: page)
+        return CGPoint(
+            x: (place.x - first.x) / max(last.x - first.x, 0.0001) * size.width, y: (place.y - first.y) / max(last.y - first.y, 0.0001) * size.height
+        )
     }
 
     /// How large a point of the page is on the screen.
@@ -231,10 +235,12 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         var zoom: CGFloat
         /// The place on the pages, without zoom, that is at the top left of the screen.
         var corner: CGPoint
+        /// Of the screen. After the phone was turned, the same numbers mean another place.
+        var width: CGFloat
     }
 
     var camera: Camera {
-        Camera(zoom: scroll.zoomScale, corner: CGPoint(x: scroll.contentOffset.x / scroll.zoomScale, y: scroll.contentOffset.y / scroll.zoomScale))
+        Camera(zoom: scroll.zoomScale, corner: CGPoint(x: scroll.contentOffset.x / scroll.zoomScale, y: scroll.contentOffset.y / scroll.zoomScale), width: layout.width)
     }
 
     func move(to camera: Camera, animated: Bool, completion: @escaping () -> Void = {}) {
@@ -282,7 +288,8 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         target.corner.x -= LineCamera.shift(low: xs.min() ?? 0, high: xs.max() ?? 0, focus: middle.x, start: free.minX, end: free.maxX) / target.zoom
         target.corner.y -= LineCamera.shift(low: ys.min() ?? 0, high: ys.max() ?? 0, focus: middle.y, start: free.minY, end: free.maxY) / target.zoom
         guard target != camera else { return completion() }
-        move(to: target, animated: true, completion: completion)
+        // Following the caret has to keep up with the typing.
+        move(to: target, animated: mayZoom, completion: completion)
     }
 
     /// Shows the same pages of another document in place of these, for comparing. nil goes back.
@@ -291,9 +298,17 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         redraw()
     }
 
+    /// Goes to the page before (-1) or after (1). Returns whether there is one.
+    func turnPage(by step: Int) -> Bool {
+        let page = currentPage + step
+        guard document.pageSizes.indices.contains(page) else { return false }
+        show(ReadingPosition(page: page))
+        return true
+    }
+
     /// Waits until a page shows what the document says now, but not for ever.
     func redrawn(page: Int) async {
-        for _ in 0..<80 {
+        for _ in 0..<400 {
             guard let tile = tiles[page], !tile.isCurrent else { return }
             try? await Task.sleep(for: .milliseconds(25))
         }
@@ -375,10 +390,13 @@ final class PageCanvasView: UIView, UIScrollViewDelegate {
         let middle = layout.page(at: visible.midY)
         for page in near.sorted(by: { abs($0 - middle) < abs($1 - middle) }) where tiles[page] == nil {
             let tile = PageTile(page: page, pageCount: document.pageSizes.count)
-            tile.frame = layout.frame(of: page)
-            tile.decorate(isBookmarked: bookmarks.contains(page), highlights: highlights)
+            UIView.performWithoutAnimation {
+                tile.frame = layout.frame(of: page)
+                tile.decorate(isBookmarked: bookmarks.contains(page), highlights: highlights)
+                content.addSubview(tile)
+                tile.layoutIfNeeded()
+            }
             tiles[page] = tile
-            content.addSubview(tile)
             draw(tile)
             if UIAccessibility.isVoiceOverRunning, let text { tile.readText(text) }
             changed = true

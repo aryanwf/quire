@@ -79,10 +79,10 @@ final class ReaderSession: Identifiable {
     /// Search, outline and links come after the first page, so they never delay it.
     func prepare() async {
         guard navigator == nil else { return }
+        if await editing.resume() { mode = .edit }
         await loadNavigator()
         isPrepared = true
         reportReady()
-        if await editing.resume() { mode = .edit }
     }
 
     private func loadNavigator() async {
@@ -159,7 +159,6 @@ final class ReaderSession: Identifiable {
     }
 
     func close() {
-        editing.close()
         onClose?()
     }
 

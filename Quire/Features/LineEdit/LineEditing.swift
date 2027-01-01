@@ -54,7 +54,9 @@ final class LineEditing {
     @ObservationIgnored private var finding: Task<Void, Never>?
     @ObservationIgnored private var comparing: Task<Void, Never>?
     @ObservationIgnored private var before: (url: URL, pictures: PagePictures)?
+    /// Whether an unfinished line from last time was looked for. Another one has to wait for that.
     @ObservationIgnored private var hasLooked = false
+    @ObservationIgnored private var isClosed = false
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
     init(document: any OpenDocument, copy: WorkingCopy, gate: WriteGate, onStored: @escaping () -> Void) {
@@ -83,7 +85,10 @@ final class LineEditing {
 
     private func modeChanged() {
         callout = nil
-        guard isOn else { return before = nil }
+        guard isOn else {
+            finding?.cancel()
+            return before = nil
+        }
         steps = versions.steps()
         guard let editor else { return note = problem ?? "" }
         note = Self.hint
@@ -98,12 +103,8 @@ final class LineEditing {
 
     /// Opens the line that was being typed when the app was closed, if it is still there. Returns whether there is one.
     func resume() async -> Bool {
-        guard !hasLooked, session == nil, let editor, let draft = drafts.load() else { return false }
-        hasLooked = true
-        guard pageSizes.indices.contains(draft.page), let lines = try? await editor.page(draft.page).lines, let line = draft.find(in: lines), !isTyping else {
-            drafts.clear()
-            return false
-        }
+        defer { hasLooked = true }
+        guard !hasLooked, let editor, let (draft, line, lines) = try? await drafts.resume(with: editor), !isClosed else { return false }
         let match = draft.match.flatMap { id in FontLibrary.standard.faces().first { $0.id == id } }
         await open(line, among: lines, resuming: draft, match: match)
         announce("Your unfinished line is open again")
@@ -114,7 +115,7 @@ final class LineEditing {
 
     /// `point` is in the page's points, `place` where that is on the screen, `reach` how far a finger may miss.
     func tapped(page: Int, at point: CGPoint, place: CGPoint, reach: CGFloat) {
-        guard !isStoring, !isTyping else { return }
+        guard !isStoring, !isTyping, hasLooked else { return }
         callout = nil
         finding?.cancel()
         finding = Task {
@@ -140,9 +141,10 @@ final class LineEditing {
 
     /// From VoiceOver, where lines are found by listening.
     func choose(_ line: EditableLine) {
-        guard !isStoring, !isTyping else { return }
+        guard !isStoring, !isTyping, hasLooked else { return }
         if let refusal = line.refusal { return announce(refusal.explanation) }
-        Task { await open(line, among: lines(onPage: line.page)) }
+        finding?.cancel()
+        finding = Task { await open(line, among: lines(onPage: line.page)) }
     }
 
     func lines(onPage page: Int) async -> [EditableLine] {
@@ -172,12 +174,13 @@ final class LineEditing {
         next.develop = { [weak self] image in self?.isNight == true ? await PagePictures.night(image) : image }
         next.store = { [weak self] plan, consent in
             guard let self, let saver = self.saver else { throw EngineError.outOfDate }
-            try await self.change { try await saver.apply(plan, accepting: consent).state }
+            let state = try await self.change { try await saver.apply(plan, accepting: consent).state }
+            guard state.revision != plan.line.revision else { throw EngineError.failedCheck("Nothing was changed.") }
             self.note = "Saved. Hold the page to see it as it was."
         }
         // A few milliseconds, and the caret stands where the finger was.
         await next.settle()
-        guard !isTyping, !isStoring, !Task.isCancelled else { return next.leave() }
+        guard !isTyping, !isStoring, !isClosed, !Task.isCancelled else { return next.leave() }
         if let point, let offset = next.layout?.offset(nearest: point) { next.select(offset..<offset) }
         withAppAnimation { session = next }
     }
@@ -236,9 +239,12 @@ final class LineEditing {
         wantsKeyboard = false
     }
 
-    /// The reader closes. What was typed is kept for the next time.
+    /// The reader closes. What was typed is kept for the next time, and nothing is stored any more behind its back,
+    /// unless that has begun already.
     func close() {
+        isClosed = true
         session?.keepDraft()
+        session?.leave()
         finding?.cancel()
         comparing?.cancel()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -284,6 +290,8 @@ final class LineEditing {
                 note = done
                 Haptics.impact()
             } catch EngineError.needsReopening {
+                isStoring = true
+                defer { isStoring = false }
                 do { try await reopen?(closed) } catch { note = error.localizedDescription }
             } catch {
                 note = error.localizedDescription
@@ -291,7 +299,8 @@ final class LineEditing {
         }
     }
 
-    private func change(_ work: @escaping @MainActor () async throws -> EditingState) async throws {
+    @discardableResult
+    private func change(_ work: @escaping @MainActor () async throws -> EditingState) async throws -> EditingState {
         isStoring = true
         // A call or a switch to another app doesn't stop a change halfway.
         let time = UIApplication.shared.beginBackgroundTask(withName: "Store the change")
@@ -299,7 +308,7 @@ final class LineEditing {
             isStoring = false
             UIApplication.shared.endBackgroundTask(time)
         }
-        _ = try await gate.run(copy.id) { [onStored] in
+        let state = try await gate.run(copy.id) { [onStored] in
             let state = try await work()
             onStored()
             return state
@@ -308,6 +317,7 @@ final class LineEditing {
         before = nil
         note = Self.hint
         onChange?()
+        return state
     }
 
     // MARK: Comparing

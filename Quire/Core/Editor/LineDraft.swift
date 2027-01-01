@@ -38,6 +38,18 @@ struct LineDraft: Codable, Equatable, Sendable {
 struct LineDraftStore: Sendable {
     let copy: WorkingCopy
 
+    /// The unfinished line, if the page still has it. One that is gone is forgotten; if the page can't be read, the
+    /// draft stays for another time.
+    func resume(with editor: any LineEditor) async throws -> (draft: LineDraft, line: EditableLine, lines: [EditableLine])? {
+        guard let draft = load() else { return nil }
+        let lines = try await editor.page(draft.page).lines
+        guard let line = draft.find(in: lines) else {
+            clear()
+            return nil
+        }
+        return (draft, line, lines)
+    }
+
     private var file: URL { copy.folder.appendingPathComponent("Draft.json") }
 
     func load() -> LineDraft? {

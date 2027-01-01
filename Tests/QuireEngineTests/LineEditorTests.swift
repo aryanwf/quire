@@ -321,11 +321,54 @@ final class LineSessionTests: EngineTestCase {
         XCTAssertEqual(session.text, "Invoice total 345")
         let before = try await texts(document)
         XCTAssertTrue(before.contains("Invoice total 120"))
-        type("Invoice total 543", session)
         await session.finish()
-        XCTAssertEqual(session.phase, .closed, session.problem ?? "")
+        XCTAssertEqual(session.phase, .closed, "the second try works without typing anything")
         let after = try await texts(document)
-        XCTAssertTrue(after.contains("Invoice total 543"))
+        XCTAssertTrue(after.contains("Invoice total 345"))
+    }
+
+    func testNothingIsStoredAfterTheReaderHasLeft() async throws {
+        let (session, document) = try await begin()
+        type("Invoice total 345", session)
+        let finishing = Task { await session.finish() }
+        await Task.yield()
+        session.keepDraft()
+        session.leave()
+        await finishing.value
+        XCTAssertEqual(session.phase, .closed)
+        XCTAssertEqual(VersionStore(copy: copy).list(), [])
+        let found = try await LineDraftStore(copy: copy).resume(with: document)
+        XCTAssertEqual(found?.draft.text, "Invoice total 345")
+        XCTAssertEqual(found?.line.text, "Invoice total 120")
+    }
+
+    func testADraftSurvivesAPageThatCantBeRead() async throws {
+        let (session, document) = try await begin()
+        type("Invoice total 345", session)
+        session.keepDraft()
+        let drafts = LineDraftStore(copy: copy!)
+        let reading = Task { try await drafts.resume(with: document) }
+        reading.cancel()
+        _ = try? await reading.value
+        XCTAssertNotNil(drafts.load())
+        session.leave()
+        _ = try await document.apply(document.plan(line("Invoice total 120", in: document), text: "Invoice 120"))
+        let gone = try await drafts.resume(with: document)
+        XCTAssertNil(gone?.draft)
+        XCTAssertNil(drafts.load(), "its line is gone")
+    }
+
+    func testNothingCanBeTypedWhileStoring() async throws {
+        let (session, _) = try await begin()
+        session.store = { [weak session] _, _ in
+            session?.type("Too late", selection: 0..<0)
+            XCTAssertEqual(session?.text, "Invoice total 345")
+            session?.leave()
+            XCTAssertEqual(session?.phase, .saving, "what has begun is finished")
+        }
+        type("Invoice total 345", session)
+        await session.finish()
+        XCTAssertEqual(session.phase, .closed)
     }
 
     func testAnInterruptedLineComesBack() async throws {

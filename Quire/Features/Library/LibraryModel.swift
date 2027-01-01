@@ -202,6 +202,7 @@ final class LibraryModel {
         guard reader != nil || blocked != nil else { return }
         UserDefaults.standard.removeObject(forKey: Self.lastDocumentKey)
         UserDefaults.standard.removeObject(forKey: Self.openingKey)
+        reader?.editing.close()
         withAppAnimation {
             reader = nil
             blocked = nil
