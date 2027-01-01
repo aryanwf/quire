@@ -39,10 +39,12 @@ enum FileHasher {
                 progress?(Double(processed) / Double(size))
             }
         }
-        let digest = hasher.finalize()
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return (size, hex)
+        return (size, hex(hasher.finalize()))
     }
+
+    static func sha256(of data: Data) -> String { hex(SHA256.hash(data: data)) }
+
+    private static func hex(_ digest: SHA256.Digest) -> String { digest.map { String(format: "%02x", $0) }.joined() }
 }
 
 /// Forwards progress values (0...1) at most once per percent.

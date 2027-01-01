@@ -17,8 +17,13 @@ struct DocumentVersion: Codable, Identifiable, Equatable, Sendable {
     /// Whether the change after this state was made to a line of text, which leaves the pages as they are.
     var isBeforeLineEdit: Bool { label.hasPrefix(Self.lineEdit) }
 
+    /// Whether marks were made, changed or removed after this state.
+    var isBeforeMarks: Bool { label.hasPrefix(Self.marks) }
+
     static func lineEditLabel(page: Int) -> String { lineEdit + "\(page + 1)" }
+    static func marksLabel(_ pages: String) -> String { marks + pages }
     private static let lineEdit = "Before editing page "
+    private static let marks = "Before marking "
 }
 
 struct VersionLimits: Sendable {

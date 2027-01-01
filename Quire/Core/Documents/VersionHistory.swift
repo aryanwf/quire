@@ -56,6 +56,9 @@ enum TextChange {
         change.replacingOccurrences(of: "” → “", with: "” became “")
     }
 
+    /// “The tenant pays…”, on one line.
+    static func quote(_ text: String) -> String { quoted(shortened(Array(oneLine(text)))) }
+
     /// The letters that differ, with the words around them.
     private static func part(_ text: [Character], _ start: Int, _ end: Int) -> String {
         var from = start, to = text.count - end
