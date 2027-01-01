@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,6 +34,15 @@ struct ViewObject {
   uint32_t fill = 0;  // RGBA
 };
 
+// An annotation as PDFium reads it, with points in the order of the file.
+struct ViewMark {
+  int subtype = 0, flags = 0;
+  Rect rect;
+  std::vector<std::vector<Point>> quads, strokes;
+  std::vector<Point> line;
+  std::string text;
+};
+
 // Of a picture, in pixels. A page can be a point wide and endlessly long.
 constexpr double kLongestSide = 16000;
 
@@ -56,6 +66,15 @@ class View {
   // The part of the page starting at (left, top), in displayed points.
   // Empty if it would be too large to draw.
   Image render(int page, double scale, double left, double top, int w, int h, bool annotations);
+  // Part of the page drawn pageW by pageH pixels large, with annotations but without those at the given places in the
+  // page's list. Form fields aren't drawn.
+  Image picture(int page, int pageW, int pageH, int left, int top, int w, int h, const std::vector<int> &without = {});
+  // The same on a transparent ground: blue, green, red and opacity, premultiplied.
+  bool drawClear(int page, int pageW, int pageH, int left, int top, uint8_t *px, int w, int h, int stride);
+  // Leaves these out of everything `draw` draws from now on.
+  void hide(int page, std::vector<int> annotations);
+  // By their place in the page's list. Places without an annotation have subtype -1.
+  std::vector<ViewMark> marks(int page);
   std::vector<ViewChar> chars(int page);
   // Height of 1 em of a character in user space, as PDFium reads it.
   double charSize(int page, int charIndex);
@@ -75,6 +94,7 @@ class View {
   Form *form(const std::string &password, int page);
   std::unique_ptr<Form> form_;
   bool formTried_ = false;
+  std::map<int, std::vector<int>> hidden_;
   fpdf_page_t__ *load(int page);
   std::shared_ptr<const void> owner_;
   const char *data_;

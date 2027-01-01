@@ -14,6 +14,7 @@
 #include <set>
 
 #include "doc.h"
+#include "marks.h"
 
 using namespace qc;
 
@@ -63,9 +64,10 @@ bool State::findSignature() {
   return false;
 }
 
-bool pageGeometry(qc_doc *d, int page, Matrix &m) {
-  if (!d->pdf) return false;
-  auto pages = QPDFPageDocumentHelper(*d->pdf).getAllPages();
+bool pageGeometry(qc_doc *d, int page, Matrix &m) { return d->pdf && pageGeometry(*d->pdf, page, m); }
+
+bool pageGeometry(QPDF &pdf, int page, Matrix &m, Rect *frame, int *rotate) {
+  auto pages = QPDFPageDocumentHelper(pdf).getAllPages();
   if (page < 0 || page >= int(pages.size())) return false;
   auto box = [&](const char *key) {
     Rect r;
@@ -86,6 +88,8 @@ bool pageGeometry(qc_doc *d, int page, Matrix &m) {
   auto rot = pages[page].getAttribute("/Rotate", false);
   int r = rot.isNumber() ? quarterTurns(rot.getNumericValue()) : 0;
   m = viewMatrix(use, r);
+  if (frame) *frame = use;
+  if (rotate) *rotate = r;
   return true;
 }
 
@@ -704,7 +708,6 @@ qc_status qc_doc_replace(qc_doc *d, const char *path) {
       return QC_ERR_REFUSED;
     };
     if (!d->pdf) return refuse("This file can only be read.");
-    if (!d->canEdit) return refuse(qc_status_text(QC_ERR_PERMISSION));
     auto bytes = readFile(path);
     if (!bytes) return QC_ERR_FILE;
     State next;
@@ -718,13 +721,16 @@ qc_status qc_doc_replace(qc_doc *d, const char *path) {
       d->note(e.what());
       return QC_ERR_FILE;
     }
-    if (!next.canEdit) return refuse(qc_status_text(QC_ERR_PERMISSION));
+    if (d->canEdit && !next.canEdit) return refuse(qc_status_text(QC_ERR_PERMISSION));
     if (next.pages != d->pages || next.view->pageCount() != d->pages) return refuse("The other file has another number of pages.");
     for (int i = 0; i < d->pages; i++) {
       double w = 0, h = 0, u = 0, v = 0;
       if (!d->view->pageExtent(i, w, h) || !next.view->pageExtent(i, u, v) || w != u || h != v)
         return refuse("The pages of the other file have other sizes.");
     }
+    // Where the author only allows marks, so does this.
+    if (!d->canEdit)
+      if (const std::string why = cantReplace(d, next); !why.empty()) return refuse(why.c_str());
     advance(d, std::move(next));
     return QC_OK;
   });

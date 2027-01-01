@@ -65,6 +65,35 @@ static void eachAnnotation(FPDF_PAGE page, F &&f) {
     }
 }
 
+// Takes annotations out of the picture for as long as it lives. PDFium looks at their flags each time it draws.
+class Without {
+ public:
+  Without(FPDF_PAGE page, const std::vector<int> &places) : page_(page) {
+    for (int i : places)
+      if (FPDF_ANNOTATION a = FPDFPage_GetAnnot(page_, i)) {
+        flags_.emplace_back(i, FPDFAnnot_GetFlags(a));
+        FPDFAnnot_SetFlags(a, flags_.back().second | FPDF_ANNOT_FLAG_HIDDEN);
+        FPDFPage_CloseAnnot(a);
+      }
+  }
+  ~Without() {
+    // Backwards, in case one is named twice.
+    for (size_t k = flags_.size(); k-- > 0;)
+      if (FPDF_ANNOTATION a = FPDFPage_GetAnnot(page_, flags_[k].first)) {
+        FPDFAnnot_SetFlags(a, flags_[k].second);
+        FPDFPage_CloseAnnot(a);
+      }
+  }
+  Without(const Without &) = delete;
+  Without &operator=(const Without &) = delete;
+
+ private:
+  FPDF_PAGE page_;
+  std::vector<std::pair<int, int>> flags_;
+};
+
+void View::hide(int page, std::vector<int> annotations) { hidden_[page] = std::move(annotations); }
+
 View::Form *View::form(const std::string &password, int page) {
   if (!formTried_) {
     bool needed = doc_ && FPDF_GetFormType(doc_) != FORMTYPE_NONE;
@@ -143,6 +172,8 @@ View::Drawn View::draw(int page, int pageW, int pageH, int left, int top, uint8_
   Form *fields = form(password, page);
   auto *p = fields ? fields->load(page) : load(page);
   if (!p) return Failed;
+  const auto found = hidden_.find(page);
+  const Without without(p, found == hidden_.end() ? std::vector<int>{} : found->second);
   FPDF_BITMAP bmp = FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRx, px, stride);
   if (!bmp) return Failed;
   FPDFBitmap_FillRect(bmp, 0, 0, w, h, 0xFFFFFFFF);
@@ -186,6 +217,78 @@ Image View::render(int page, double scale, double left, double top, int w, int h
   FPDFBitmap_Destroy(bmp);
   for (size_t i = 3; i < img.px.size(); i += 4) img.px[i] = 255;
   return img;
+}
+
+static bool isDrawable(int pageW, int pageH, int w, int h) {
+  return pageW > 0 && pageH > 0 && pageW <= 1 << 20 && pageH <= 1 << 20 && w > 0 && h > 0 && w <= 32768 && h <= 32768 && int64_t(w) * h <= 100000000;
+}
+
+Image View::picture(int page, int pageW, int pageH, int left, int top, int w, int h, const std::vector<int> &hidden) {
+  Image img;
+  auto *p = load(page);
+  if (!p || !isDrawable(pageW, pageH, w, h)) return img;
+  const Without without(p, hidden);
+  img.w = w;
+  img.h = h;
+  img.px.assign(size_t(w) * h * 4, 255);
+  FPDF_BITMAP bmp = FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRx, img.px.data(), w * 4);
+  if (!bmp) return Image();
+  FPDF_RenderPageBitmap(bmp, p, -left, -top, pageW, pageH, 0, FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER);
+  FPDFBitmap_Destroy(bmp);
+  for (size_t i = 3; i < img.px.size(); i += 4) img.px[i] = 255;
+  return img;
+}
+
+bool View::drawClear(int page, int pageW, int pageH, int left, int top, uint8_t *px, int w, int h, int stride) {
+  auto *p = load(page);
+  if (!p || !isDrawable(pageW, pageH, w, h)) return false;
+  FPDF_BITMAP bmp = FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRA, px, stride);
+  if (!bmp) return false;
+  FPDFBitmap_FillRect(bmp, 0, 0, w, h, 0);
+  FPDF_RenderPageBitmap(bmp, p, -left, -top, pageW, pageH, 0, FPDF_ANNOT);
+  FPDFBitmap_Destroy(bmp);
+  for (int y = 0; y < h; y++)
+    for (uint8_t *q = px + size_t(y) * stride, *end = q + size_t(w) * 4; q < end; q += 4)
+      for (int c = 0; c < 3; c++) q[c] = uint8_t((q[c] * q[3] + 127) / 255);
+  return true;
+}
+
+std::vector<ViewMark> View::marks(int page) {
+  std::vector<ViewMark> out;
+  auto *p = load(page);
+  for (int i = 0, n = p ? FPDFPage_GetAnnotCount(p) : 0; i < n; i++) {
+    ViewMark m;
+    m.subtype = -1;
+    if (FPDF_ANNOTATION a = FPDFPage_GetAnnot(p, i)) {
+      m.subtype = FPDFAnnot_GetSubtype(a);
+      m.flags = FPDFAnnot_GetFlags(a);
+      FS_RECTF r;
+      if (FPDFAnnot_GetRect(a, &r)) m.rect.add(Point{r.left, r.bottom}), m.rect.add(Point{r.right, r.top});
+      for (size_t k = 0, count = FPDFAnnot_HasAttachmentPoints(a) ? FPDFAnnot_CountAttachmentPoints(a) : 0; k < count; k++)
+        if (FS_QUADPOINTSF q; FPDFAnnot_GetAttachmentPoints(a, k, &q)) m.quads.push_back({{q.x1, q.y1}, {q.x2, q.y2}, {q.x3, q.y3}, {q.x4, q.y4}});
+      for (unsigned long k = 0, count = FPDFAnnot_GetInkListCount(a); k < count; k++) {
+        std::vector<FS_POINTF> points(FPDFAnnot_GetInkListPath(a, k, nullptr, 0));
+        FPDFAnnot_GetInkListPath(a, k, points.data(), (unsigned long)(points.size()));
+        m.strokes.emplace_back();
+        for (auto &q : points) m.strokes.back().push_back({q.x, q.y});
+      }
+      if (FS_POINTF from, to; FPDFAnnot_GetLine(a, &from, &to)) m.line = {{from.x, from.y}, {to.x, to.y}};
+      if (const unsigned long bytes = FPDFAnnot_GetStringValue(a, "Contents", nullptr, 0); bytes > 2) {
+        std::vector<FPDF_WCHAR> units(bytes / 2);
+        FPDFAnnot_GetStringValue(a, "Contents", units.data(), bytes);
+        std::u32string text;
+        for (size_t k = 0; k + 1 < units.size(); k++) {
+          char32_t u = units[k];
+          if (u >= 0xD800 && u < 0xDC00 && k + 2 < units.size() && units[k + 1] >= 0xDC00 && units[k + 1] < 0xE000) u = 0x10000 + ((u - 0xD800) << 10) + (units[++k] - 0xDC00);
+          text += u;
+        }
+        m.text = toUtf8(text);
+      }
+      FPDFPage_CloseAnnot(a);
+    }
+    out.push_back(std::move(m));
+  }
+  return out;
 }
 
 std::vector<ViewChar> View::chars(int page) {

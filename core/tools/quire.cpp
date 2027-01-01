@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "marks.h"
 #include "pages.h"
 #include "quire_core.h"
 #include "unlock.h"
@@ -40,6 +41,13 @@ static int usage() {
           "       quire unlock FILE OUT.pdf   (reads the password from standard input)\n"
           "       quire examine FILE\n"
           "       quire pages OUT.pdf ITEMS FILE...   (ITEMS such as 0:0-4,1:z@90,0:5#0.1/0.1/0.9/0.9,blank:612x792)\n"
+          "       quire marks FILE PAGE   (lists them)\n"
+          "       quire marks FILE OUT.pdf CHANGE...   (each is one argument, or a line of a file given as @LIST:\n"
+          "           add:KIND page=N id=ID at=X,Y,... color=RRGGBB [opacity= width= multiply=1 author= modified= text=...]\n"
+          "           change page=N id=ID [at= color= opacity= width= text=...]   remove page=N id=ID\n"
+          "           box=LEFT,TOP,RIGHT,BOTTOM instead of corners, / between strokes of ink, text= comes last,\n"
+          "           for stamps jpeg=FILE, rgba=WxH:FILE or shape=WxH:m,X,Y,l,X,Y,c,X,Y,X,Y,X,Y,h)\n"
+          "       quire mark FILE PAGE ID SCALE OUT.pam\n"
           "options: --password P  --font FILE[:INDEX] (repeatable)  --match FONT_ID\n"
           "         --anchor auto|left|center|right  --allow collision|signature (repeatable)\n"
           "         --size POINTS  --color RRGGBB\n"
@@ -112,6 +120,13 @@ int main(int argc, char **argv) {
     std::ofstream f(a[4], std::ios::binary);
     f << "P6\n" << pw << " " << ph << "\n255\n";
     for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<char *>(&px[i]), 3);
+  } else if (a[0] == "marks" && a.size() == 3) {
+    code = listMarksCommand(doc, atoi(a[2].c_str()));
+  } else if (a[0] == "marks" && a.size() > 3) {
+    code = changeMarksCommand(doc, a[2], {a.begin() + 3, a.end()}, consent);
+    if (code == 2) usage();
+  } else if (a[0] == "mark" && a.size() == 6) {
+    code = drawMarkCommand(doc, atoi(a[2].c_str()), a[3], atof(a[4].c_str()), a[5]);
   } else if (a[0] == "lines" && a.size() == 3) {
     qc_page *page = nullptr;
     if (qc_page_open(doc, atoi(a[2].c_str()), &page) != QC_OK) return 1;

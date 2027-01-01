@@ -98,6 +98,8 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &request, cons
 void eraseLine(QPDF &pdf, const PageText &page, int pageIndex, int line);
 
 std::string writePdf(QPDF &pdf);
+// The same bytes each time. `seed` stands for what changed.
+std::string writeRepeatably(QPDF &pdf, uint64_t seed);
 
 // Where a letter of the new line stands, in displayed points.
 struct Place {
