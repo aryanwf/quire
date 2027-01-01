@@ -34,6 +34,10 @@ All calls reported success. Lost along the way: non-RGB colours (whole pages tur
 - One line at a time. A longer line isn't re-wrapped. Running over other content needs the caller's consent. Leaving the page or a clip frame is refused, and so is any edit that would hide a letter.
 - Refused: Type 3 fonts, hidden text over scans, invisible and mirrored text, outlined text, right-to-left, Indic and vertical text, predefined CJK character maps, overprinted copies (fake bold), letters with several shapes in one font (small capitals), and fonts whose OS/2 bits don't allow editing.
 - Underlines and other drawn decoration don't follow the text. The plan flags them (`QC_FLAG_DECORATION`).
+- Accents drawn apart from their letter, as in TeX files, move with it but can't be edited.
+- Horizontal words inside vertical text are lines of their own: the characters around them don't move.
+- The alignment is guessed from the lines around (`QC_ANCHOR_AUTO`). A line on its own counts as left-aligned, so the app should offer the choice.
+- Some readers break the line at a font change or around raised letters when copying text. The order in the file is kept wherever the styles allow it.
 - If only the file's own `ToUnicode` table says which letter a shape is, a wrong table can't be detected. The plan says so (`QC_FLAG_UNCONFIRMED`). Supplying reference fonts reduces these cases.
 - For fonts that aren't embedded, each viewer supplies the shapes. The plan says so (`QC_FLAG_NOT_EMBEDDED`).
 - Saving rewrites the file, so an edit invalidates digital signatures and needs consent.
@@ -49,6 +53,8 @@ cmake -G Ninja -S core -B core/build
 cmake --build core/build
 ctest --test-dir core/build --output-on-failure
 ```
+
+The tests need `python3` with fontTools, and the DejaVu, Lato and URW fonts. `core/tests/corpus_run.py` tries thousands of edits on the PDFs in `corpus/` and checks each saved file with poppler, MuPDF, qpdf and Chromium. Its glyph checks are strict and also flag correct results, so look at the pictures it saves.
 
 `core/deps/CMakeLists.txt` pins every version and SHA-256. PDFium is a shared library; the others are static.
 
