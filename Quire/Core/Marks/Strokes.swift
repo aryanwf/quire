@@ -57,49 +57,76 @@ struct StrokeGrouping: Equatable, Sendable {
     }
 }
 
+/// Leaves out the points of a stroke that nobody would miss. What counts is the curve that the engine draws through the
+/// rest, see `smoothStroke` in core/src/smooth.cpp: it has to pass the others closely enough.
 enum StrokeThinning {
     /// In points. At eight times the size this is less than half a point on the screen.
-    static let tolerance = 0.04
-    /// The engine draws curves through the points. Without one now and then, a curve that follows a long straight part
-    /// would bend it.
-    static let longestGap = 12.0
+    static let tolerance = 0.05
 
-    /// The stroke without the points that nobody would miss, on a grid of 1/100 point.
+    private struct Sample {
+        let place: CGPoint
+        let force: Double
+    }
+
+    /// The stroke with fewer points, on a grid of 1/100 point.
     static func thinned(_ stroke: Stroke, width: Double, tolerance: Double = tolerance) -> Stroke {
         let forces = stroke.forces?.count == stroke.points.count ? stroke.forces : nil
-        var points: [(place: CGPoint, force: Double)] = []
+        var samples: [Sample] = []
         for (index, point) in stroke.points.enumerated() where abs(point.x) < 1e7 && abs(point.y) < 1e7 {
             let place = CGPoint(x: (point.x * 100).rounded() / 100, y: (point.y * 100).rounded() / 100)
             let force = forces.map { $0[index].isFinite ? ($0[index] * 1000).rounded() / 1000 : 0 } ?? 0
-            if points.last?.place == place { continue }
-            points.append((place, force))
+            if samples.last?.place != place { samples.append(Sample(place: place, force: force)) }
         }
-        guard points.count > 2 else { return Stroke(points: points.map(\.place), forces: forces.map { _ in points.map(\.force) }) }
-
-        // Ramer, Douglas and Peucker, without recursion. Force counts as a difference in width.
-        var isKept = [Bool](repeating: false, count: points.count), open = [(0, points.count - 1)]
-        isKept[0] = true
-        isKept[points.count - 1] = true
-        while let (first, last) = open.popLast() {
-            guard last > first + 1 else { continue }
-            let from = points[first], to = points[last]
-            let dx = to.place.x - from.place.x, dy = to.place.y - from.place.y, length = dx * dx + dy * dy
-            var worst = tolerance, found: Int?
-            for index in first + 1..<last {
-                let point = points[index]
-                let along = length > 0 ? min(max(((point.place.x - from.place.x) * dx + (point.place.y - from.place.y) * dy) / length, 0), 1) : 0
-                let offset = hypot(point.place.x - from.place.x - along * dx, point.place.y - from.place.y - along * dy)
-                let force = forces == nil ? 0 : abs(point.force - from.force - along * (to.force - from.force)) * width
-                if max(offset, force) > worst { (worst, found) = (max(offset, force), index) }
-            }
-            if found == nil, length > longestGap * longestGap { found = (first + last) / 2 }
-            guard let found else { continue }
-            isKept[found] = true
-            open.append((first, found))
-            open.append((found, last))
-        }
-        let kept = points.indices.filter { isKept[$0] }.map { points[$0] }
+        let kept = samples.count > 2 ? needed(samples, width: forces == nil ? 0 : width, tolerance) : samples
         return Stroke(points: kept.map(\.place), forces: forces.map { _ in kept.map(\.force) })
+    }
+
+    /// Starts with the ends, and adds the worst point of each part until the curve passes all of them.
+    private static func needed(_ samples: [Sample], width: Double, _ tolerance: Double) -> [Sample] {
+        var kept = [0, samples.count / 2, samples.count - 1], isDone = false
+        while !isDone {
+            isDone = true
+            var next = [0]
+            for part in 1..<kept.count {
+                let first = kept[part - 1], last = kept[part]
+                defer { next.append(last) }
+                guard last > first + 1 else { continue }
+                let curve = curve(
+                    part > 1 ? samples[kept[part - 2]].place : nil, samples[first].place, samples[last].place,
+                    part + 1 < kept.count ? samples[kept[part + 1]].place : nil
+                )
+                var worst = tolerance, found: Int?
+                for index in first + 1..<last {
+                    let share = Double(index - first) / Double(last - first), force = samples[first].force + share * (samples[last].force - samples[first].force)
+                    let error = max(MarkGeometry.distance(samples[index].place, toLine: curve), abs(samples[index].force - force) * width)
+                    if error > worst { (worst, found) = (error, index) }
+                }
+                guard let found else { continue }
+                next.append(found)
+                isDone = false
+            }
+            kept = next
+        }
+        return kept.map { samples[$0] }
+    }
+
+    /// The part of a centripetal Catmull-Rom curve from `a` to `b`, in short straight pieces.
+    private static func curve(_ before: CGPoint?, _ a: CGPoint, _ b: CGPoint, _ after: CGPoint?) -> [CGPoint] {
+        func root(_ first: CGPoint, _ second: CGPoint) -> Double { max(MarkGeometry.distance(first, second), 1e-9).squareRoot() }
+        func middle(_ first: CGPoint, _ second: CGPoint) -> CGPoint { CGPoint(x: (first.x + second.x) / 2, y: (first.y + second.y) / 2) }
+        /// The control point next to `near`, where the curve comes from `outer` and goes on to `far`.
+        func control(_ outer: CGPoint, _ near: CGPoint, _ far: CGPoint) -> CGPoint {
+            let x = root(outer, near), y = root(near, far), k = 3 * x * (x + y), f = 2 * x * x + 3 * x * y + y * y
+            return CGPoint(x: (x * x * far.x - y * y * outer.x + f * near.x) / k, y: (x * x * far.y - y * y * outer.y + f * near.y) / k)
+        }
+        var first = before.map { control($0, a, b) }, second = after.map { control($0, b, a) }
+        if first == nil { first = second.map { middle(a, $0) } }
+        if second == nil { second = first.map { middle(b, $0) } }
+        guard let first, let second else { return [a, b] }
+        return (0...16).map { step in
+            let t = Double(step) / 16, u = 1 - t, p = u * u * u, q = 3 * u * u * t, r = 3 * u * t * t, s = t * t * t
+            return CGPoint(x: p * a.x + q * first.x + r * second.x + s * b.x, y: p * a.y + q * first.y + r * second.y + s * b.y)
+        }
     }
 }
 
