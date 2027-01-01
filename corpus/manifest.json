@@ -1,0 +1,1535 @@
+[
+  {
+    "id": "fips-180-4-word2010",
+    "url": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf",
+    "sha256": "0455b406d89648d20cbde375561e19c245b9815e894164c2670772e3d54deb82",
+    "bytes": 833315,
+    "pages": 36,
+    "producer": "Microsoft® Word 2010",
+    "creator": "Microsoft® Word 2010",
+    "categories": [
+      "microsoft-word",
+      "cid-identity-h-truetype",
+      "form-xobject-text",
+      "form-xobject-text-shared",
+      "missing-tounicode",
+      "other-font-not-embedded",
+      "truetype-simple"
+    ],
+    "notes": "NIST FIPS 180-4, Secure Hash Standard. Formulas and symbols sit in form XObjects.",
+    "synthetic": false
+  },
+  {
+    "id": "invoice-contoso-word365",
+    "url": "https://raw.githubusercontent.com/Azure-Samples/document-intelligence-code-samples/66364dd9562934d5a55cfdc629336a691c60a219/Data/invoice/sample-invoice.pdf",
+    "sha256": "c2ce1edcbb91cf8f6685f4749a5eedcb752795e5e8f0a126f13953a0f3974f69",
+    "bytes": 104430,
+    "pages": 1,
+    "producer": "Microsoft® Word for Microsoft 365",
+    "creator": "Microsoft® Word for Microsoft 365",
+    "categories": [
+      "microsoft-word",
+      "invoice",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Fictional Contoso invoice published by Microsoft as a sample.",
+    "synthetic": false
+  },
+  {
+    "id": "invoice-contoso-word365-detailed",
+    "url": "https://raw.githubusercontent.com/Azure-Samples/document-intelligence-code-samples/66364dd9562934d5a55cfdc629336a691c60a219/Data/invoice/invoice.pdf",
+    "sha256": "4da941f20655cb852986df272a22f66aff47c97a18b103a1e8e44641cf581642",
+    "bytes": 151363,
+    "pages": 1,
+    "producer": "Microsoft® Word for Microsoft 365",
+    "creator": "Microsoft® Word for Microsoft 365",
+    "categories": [
+      "microsoft-word",
+      "invoice",
+      "cid-identity-h-truetype",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Fictional Contoso invoice with a line-item table, published by Microsoft as a sample.",
+    "synthetic": false
+  },
+  {
+    "id": "bank-statement-word2019",
+    "url": "https://raw.githubusercontent.com/aws-samples/amazon-textract-code-samples/3fb9e1cd3c0a8035aa623f0efe79a16a310f758a/python/Textract-MergeCell-Statement.pdf",
+    "sha256": "8df70a014c1852fe4e51e5c7636d4d4ddb47d0f7e6d1270c68fac63fc5a842f0",
+    "bytes": 103401,
+    "pages": 1,
+    "producer": "Microsoft® Word 2019",
+    "creator": "Microsoft® Word 2019",
+    "categories": [
+      "microsoft-word",
+      "bank-statement",
+      "missing-tounicode",
+      "other-font-not-embedded",
+      "truetype-simple"
+    ],
+    "notes": "Fictional \"Bank of Something\" statement published by AWS as a sample.",
+    "synthetic": false
+  },
+  {
+    "id": "pdfua-article-word2021",
+    "url": "https://bugzilla.mozilla.org/attachment.cgi?id=9324226",
+    "sha256": "3eeb680ea8299441d035846dbf692dd10cabbf9e088723d20aa387b107c295c2",
+    "bytes": 154994,
+    "pages": 4,
+    "producer": "Microsoft® Word 2021",
+    "creator": "Microsoft® Word 2021",
+    "categories": [
+      "microsoft-word",
+      "cid-identity-h-truetype",
+      "missing-tounicode",
+      "other-font-not-embedded",
+      "truetype-simple"
+    ],
+    "notes": "Four-page tagged article about PDF/UA.",
+    "synthetic": false
+  },
+  {
+    "id": "school-board-agenda-word-mac",
+    "url": "https://raw.githubusercontent.com/jsvine/pdfplumber/af4c1b149d736e876197c345a6b0378d17b3d189/tests/pdfs/cupertino_usd_4-6-16.pdf",
+    "sha256": "944ab863d7c83521d6250cc8682d2c985a6ae82622de1d461bb80c21a654206a",
+    "bytes": 80578,
+    "pages": 1,
+    "producer": "Mac OS X 10.10.5 Quartz PDFContext",
+    "creator": "Word",
+    "categories": [
+      "microsoft-word",
+      "microsoft-word-mac",
+      "quartz",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Public meeting agenda of a school district, saved from Word for Mac.",
+    "synthetic": false
+  },
+  {
+    "id": "hebrew-letter-word365",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/8850f30275349c51dcdf7c38cf84d07683a256d5/test/pdfs/issue11656.pdf",
+    "sha256": "73a430a80708d8574d11e66dab26937bcbbfc1a167470e59020611ec739639fa",
+    "bytes": 28291,
+    "pages": 1,
+    "producer": "Microsoft® Word for Office 365",
+    "creator": "Microsoft® Word for Office 365",
+    "categories": [
+      "microsoft-word",
+      "cid-identity-h-truetype",
+      "hebrew",
+      "missing-tounicode",
+      "rtl",
+      "truetype-simple"
+    ],
+    "notes": "Short Hebrew text from Word.",
+    "synthetic": false
+  },
+  {
+    "id": "arabic-article-word-ltsc",
+    "url": "https://raw.githubusercontent.com/docling-project/docling/543dd3db7955d24830fad382de9ccba7e4dfa36c/tests/data/pdf/sources/right_to_left_01.pdf",
+    "sha256": "30d675db2a5c9613f2b12cb03e74c8f9384f473274216ee6a271cf0c99301f14",
+    "bytes": 102852,
+    "pages": 1,
+    "producer": "Microsoft® Word LTSC",
+    "creator": "Microsoft® Word LTSC",
+    "categories": [
+      "microsoft-word",
+      "arabic",
+      "cid-identity-h-truetype",
+      "missing-tounicode",
+      "other-font-not-embedded",
+      "rtl",
+      "truetype-simple"
+    ],
+    "notes": "Arabic paragraphs with embedded Latin words (mixed direction).",
+    "synthetic": false
+  },
+  {
+    "id": "warn-report-excel2013",
+    "url": "https://raw.githubusercontent.com/jsvine/pdfplumber/af4c1b149d736e876197c345a6b0378d17b3d189/tests/pdfs/WARN-Report-for-7-1-2015-to-03-25-2016.pdf",
+    "sha256": "f52f80bd057313c8abec2e854c65c4d96658e72744c836e81d3048d8a5861046",
+    "bytes": 478619,
+    "pages": 16,
+    "producer": "Microsoft® Excel® 2013",
+    "creator": "Microsoft® Excel® 2013",
+    "categories": [
+      "microsoft-excel",
+      "missing-tounicode",
+      "other-font-not-embedded"
+    ],
+    "notes": "California layoff-notice table, 16 pages of dense cells.",
+    "synthetic": false
+  },
+  {
+    "id": "mexican-towns-excel2007",
+    "url": "https://raw.githubusercontent.com/camelot-dev/camelot/5e5fe3dcc3c9603ec93cb0d6378db06b5d429c31/tests/files/mexican_towns.pdf",
+    "sha256": "54ea129af8dbc5b4a08f9a4e735037d148c367267ac37c03f62d87cadbe403ba",
+    "bytes": 184605,
+    "pages": 1,
+    "producer": "Microsoft® Office Excel® 2007",
+    "creator": "Microsoft® Office Excel® 2007",
+    "categories": [
+      "microsoft-excel",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Table with accented place names.",
+    "synthetic": false
+  },
+  {
+    "id": "ad-directory-powerpoint365",
+    "url": "https://bug1627030.bmoattachments.org/attachment.cgi?id=9137808",
+    "sha256": "ecd3e1db3548dfc3dab2dafc475a164507fe0e2e0a520fc6658e78d4cb051974",
+    "bytes": 2236813,
+    "pages": 12,
+    "producer": "Microsoft® PowerPoint® for Office 365",
+    "creator": "Microsoft® PowerPoint® for Office 365",
+    "categories": [
+      "microsoft-powerpoint",
+      "cid-identity-h-truetype",
+      "missing-tounicode",
+      "other-font-not-embedded",
+      "truetype-simple"
+    ],
+    "notes": "Twelve slides with tables and pictures.",
+    "synthetic": false
+  },
+  {
+    "id": "arabic-slide-powerpoint",
+    "url": "https://raw.githubusercontent.com/docling-project/docling/543dd3db7955d24830fad382de9ccba7e4dfa36c/tests/data/pdf/sources/right_to_left_02.pdf",
+    "sha256": "1f0d0b33d156b073907436b74acb2b2d2afe6ff3b037ed4e5ce87300226ec195",
+    "bytes": 92036,
+    "pages": 1,
+    "producer": "iLovePDF",
+    "creator": "Microsoft® PowerPoint® LTSC",
+    "categories": [
+      "microsoft-powerpoint",
+      "arabic",
+      "cid-identity-h-truetype",
+      "missing-tounicode",
+      "rtl",
+      "truetype-simple"
+    ],
+    "notes": "PowerPoint slide with Arabic text, later rewritten by an online tool, so the producer is not PowerPoint.",
+    "synthetic": false
+  },
+  {
+    "id": "google-docs-two-column",
+    "url": "https://raw.githubusercontent.com/Unstructured-IO/unstructured/548f9edad794c083fc880cb46112e17c0f55770d/example-docs/pdf/list-item-example.pdf",
+    "sha256": "ce21d1a0ff660a7045a2d64f042f9049d52c207263cb06f48610ef221d5195c8",
+    "bytes": 48981,
+    "pages": 2,
+    "producer": "Skia/PDF m117 Google Docs Renderer",
+    "creator": "",
+    "categories": [
+      "google-docs",
+      "cid-identity-h-truetype"
+    ],
+    "notes": "Two-column list document.",
+    "synthetic": false
+  },
+  {
+    "id": "google-docs-trilingual",
+    "url": "https://raw.githubusercontent.com/jsvine/pdfplumber/af4c1b149d736e876197c345a6b0378d17b3d189/tests/pdfs/issue-463-example.pdf",
+    "sha256": "7337e4267970818c55692f371d1fbaeb18a6dbc2d2d58739a07df94a4e3b7999",
+    "bytes": 88676,
+    "pages": 3,
+    "producer": "Skia/PDF m93 Google Docs Renderer",
+    "creator": "",
+    "categories": [
+      "google-docs",
+      "cid-identity-h-truetype",
+      "cjk"
+    ],
+    "notes": "English, Japanese and Spanish text with highlights.",
+    "synthetic": false
+  },
+  {
+    "id": "google-docs-sample",
+    "url": "https://raw.githubusercontent.com/py-pdf/sample-files/ef81aaf7595f8662f063375a9cd5cb6671ffb295/011-google-doc-document/google-doc-document.pdf",
+    "sha256": "69f6b7f493b1bc55d518942976cbeadc4ec0a36f6d8a6dc24feffc516d35b2c9",
+    "bytes": 80100,
+    "pages": 1,
+    "producer": "Skia/PDF m103 Google Docs Renderer",
+    "creator": "",
+    "categories": [
+      "google-docs",
+      "cid-identity-h-truetype",
+      "custom-differences",
+      "type3-font"
+    ],
+    "notes": "Google Docs export with images and Type 3 fonts.",
+    "synthetic": false
+  },
+  {
+    "id": "chrome-wikipedia-print",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/8850f30275349c51dcdf7c38cf84d07683a256d5/test/pdfs/pdfjs_wikipedia.pdf",
+    "sha256": "4a10e1aee6565b5f329f073470cf95410272412510985948dc86399b57d7b4db",
+    "bytes": 207960,
+    "pages": 1,
+    "producer": "Skia/PDF m125",
+    "creator": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    "categories": [
+      "chrome-skia",
+      "cid-identity-h-truetype"
+    ],
+    "notes": "Wikipedia article printed from Chrome.",
+    "synthetic": false
+  },
+  {
+    "id": "vivliostyle-report-chrome",
+    "url": "https://raw.githubusercontent.com/vivliostyle/vivliostyle_doc/484a3176134a196c695fdd7434e9f7ac4a09dc94/en/reports/vivliostyle-report-2024/vf2024report-en.pdf",
+    "sha256": "eeb89c870fe4d5cf4c2eb421f8c3a020eedf7fe4fbe3c05267b44119bf64c15d",
+    "bytes": 144146,
+    "pages": 3,
+    "producer": "Skia/PDF m136",
+    "creator": "Vivliostyle (Vivliostyle.js 2.32.1; Chromium/136.0.7103.25)",
+    "categories": [
+      "chrome-skia",
+      "cid-identity-h-truetype",
+      "cjk",
+      "custom-differences",
+      "form-xobject-text",
+      "type3-font"
+    ],
+    "notes": "Annual report typeset with Vivliostyle on headless Chrome.",
+    "synthetic": false
+  },
+  {
+    "id": "pages-poems",
+    "url": "https://raw.githubusercontent.com/apache/pdfbox/ede6ad6c0c72584dd83fe89fe7cff3d675642b57/pdfbox/src/test/resources/input/PDFBOX-3110-poems-beads.pdf",
+    "sha256": "9d715ce4e964f6ccbf50e1d1c42ca5f01425a079a5c39a9581c876c56afca1b3",
+    "bytes": 45598,
+    "pages": 2,
+    "producer": "Mac OS X 10.11.1 Quartz PDFContext",
+    "creator": "Pages",
+    "categories": [
+      "quartz",
+      "apple-pages",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Two-column poems in German and French from Apple Pages.",
+    "synthetic": false
+  },
+  {
+    "id": "pages-emphasis",
+    "url": "https://raw.githubusercontent.com/Unstructured-IO/unstructured/548f9edad794c083fc880cb46112e17c0f55770d/example-docs/pdf/emphasis-text.pdf",
+    "sha256": "d0bdff786271ac2c8df6948d1580f082d0a56fff74d93940f14a17a0a43545fd",
+    "bytes": 16576,
+    "pages": 1,
+    "producer": "macOS Version 13.4 (Build 22F66) Quartz PDFContext",
+    "creator": "Pages",
+    "categories": [
+      "quartz",
+      "apple-pages",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Short Apple Pages document mixing regular, bold and italic.",
+    "synthetic": false
+  },
+  {
+    "id": "arxiv-resnet-pdftex",
+    "url": "https://arxiv.org/pdf/1512.03385v1",
+    "sha256": "1e0651b6810ecba34a3dbc5b5b0209226f889004607c1f203540a48d64e5a93a",
+    "bytes": 819383,
+    "pages": 12,
+    "producer": "pdfTeX-1.40.12",
+    "creator": "LaTeX with hyperref package",
+    "categories": [
+      "pdftex",
+      "base14-not-embedded",
+      "cid-identity-h-cff",
+      "custom-differences",
+      "form-xobject-text",
+      "missing-tounicode",
+      "missing-tounicode-cid",
+      "rotated-text",
+      "type1-subset"
+    ],
+    "notes": "arXiv 1512.03385v1. Two-column paper with embedded figure PDFs.",
+    "synthetic": false
+  },
+  {
+    "id": "arxiv-adam-pdftex-type3",
+    "url": "https://arxiv.org/pdf/1412.6980v9",
+    "sha256": "eab9c73ae2ceda884b94830bda99312254bac4806f6c9f045cbab90721ecda31",
+    "bytes": 584641,
+    "pages": 15,
+    "producer": "pdfTeX-1.40.12",
+    "creator": "LaTeX with hyperref package",
+    "categories": [
+      "pdftex",
+      "base14-not-embedded",
+      "custom-differences",
+      "form-xobject-text",
+      "missing-tounicode",
+      "rotated-text",
+      "type1-subset",
+      "type3-font"
+    ],
+    "notes": "arXiv 1412.6980v9. pdfTeX paper whose figures use Type 3 fonts.",
+    "synthetic": false
+  },
+  {
+    "id": "fips-197-pdftex",
+    "url": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197-upd1.pdf",
+    "sha256": "62c86eb567f13edb8f71826e985da870b04ef6381634f303cdb16e84d47becd1",
+    "bytes": 1184436,
+    "pages": 46,
+    "producer": "pdfTeX, Version 3.14159265-2.6-1.40.21 (TeX Live 2020) kpathsea version 6.3.2",
+    "creator": "LaTeX with hyperref",
+    "categories": [
+      "pdftex",
+      "base14-not-embedded",
+      "custom-differences",
+      "type1-subset"
+    ],
+    "notes": "NIST FIPS 197, Advanced Encryption Standard.",
+    "synthetic": false
+  },
+  {
+    "id": "polyglossia-manual-xetex",
+    "url": "https://raw.githubusercontent.com/reutenauer/polyglossia/07647fa747ab7002c73209cedbc174239308690b/generated/polyglossia.pdf",
+    "sha256": "54516d0554b3bcc8b8c376f1290965dde7af876b1ad34a601a6852eb607b8e58",
+    "bytes": 399294,
+    "pages": 81,
+    "producer": "xdvipdfmx (20250410)",
+    "creator": "LaTeX with hyperref",
+    "categories": [
+      "xetex",
+      "arabic",
+      "cid-identity-h-cff",
+      "cid-identity-h-truetype",
+      "hebrew",
+      "rotated-text",
+      "rtl",
+      "type1-subset"
+    ],
+    "notes": "Manual of a LaTeX package, 81 pages.",
+    "synthetic": false
+  },
+  {
+    "id": "arabic-calendar-xetex",
+    "url": "https://raw.githubusercontent.com/reutenauer/polyglossia/07647fa747ab7002c73209cedbc174239308690b/generated/example-arabic.pdf",
+    "sha256": "d4ff11ce0ed5e0f2b5ce6f1ad06ba001f92e619c8a36dcc9b24d4fa52cdb5301",
+    "bytes": 53919,
+    "pages": 7,
+    "producer": "xdvipdfmx (20250410)",
+    "creator": "XeTeX output 2025.12.01:0837",
+    "categories": [
+      "xetex",
+      "arabic",
+      "cid-identity-h-cff",
+      "cid-identity-h-truetype",
+      "rtl",
+      "type1-subset"
+    ],
+    "notes": "Arabic example document of the polyglossia package.",
+    "synthetic": false
+  },
+  {
+    "id": "luatexja-manual-luatex",
+    "url": "https://raw.githubusercontent.com/luatexja/luatexja/6fcaaa1651af03293f18d12fb608ed9dc8b18fc0/doc/luatexja-en.pdf",
+    "sha256": "69bde3dbd80ba4b2cf8a2c7213b045e4ac702a597da670bc632a2289618ee9ec",
+    "bytes": 800628,
+    "pages": 65,
+    "producer": "LuaTeX-1.27.12",
+    "creator": "LaTeX with hyperref",
+    "categories": [
+      "luatex",
+      "cid-identity-h-cff",
+      "cid-identity-h-truetype",
+      "cjk",
+      "custom-differences",
+      "rotated-text",
+      "type1-subset",
+      "vertical-writing"
+    ],
+    "notes": "Manual of LuaTeX-ja, 65 pages, mostly English with Japanese.",
+    "synthetic": false
+  },
+  {
+    "id": "japanese-vertical-luatex",
+    "url": "https://raw.githubusercontent.com/luatexja/luatexja/6fcaaa1651af03293f18d12fb608ed9dc8b18fc0/test/test12-ltjtarticle.pdf",
+    "sha256": "e9770e7e68de43b00e205efc580015e7e10adc04fd698c267da660cab40fe13a",
+    "bytes": 103348,
+    "pages": 6,
+    "producer": "LuaTeX-1.13.0",
+    "creator": "TeX",
+    "categories": [
+      "luatex",
+      "cid-identity-h-cff",
+      "cjk",
+      "missing-tounicode",
+      "rotated-text",
+      "type1-subset"
+    ],
+    "notes": "Japanese typeset vertically by LuaTeX. Glyphs are placed one by one with a horizontal CMap.",
+    "synthetic": false
+  },
+  {
+    "id": "naacl-paper-dvipdfm",
+    "url": "https://raw.githubusercontent.com/pdfminer/pdfminer.six/0bd92531dde2a51931503ddfacf26d8c529c0b63/samples/nonfree/naacl06-shinyama.pdf",
+    "sha256": "dba819e283771c323a116b940c0c511d50efcdafb20d7740b88b84568377bf32",
+    "bytes": 193227,
+    "pages": 8,
+    "producer": "dvipdfm 0.13.2c, Copyright © 1998, by Mark A. Wicks",
+    "creator": "TeX output 2006.04.14:1650",
+    "categories": [
+      "dvipdfm",
+      "base14-not-embedded",
+      "custom-differences",
+      "form-xobject-text",
+      "missing-tounicode",
+      "type1-subset"
+    ],
+    "notes": "Conference paper made with dvipdfm.",
+    "synthetic": false
+  },
+  {
+    "id": "shannon-dvips-type3",
+    "url": "https://people.math.harvard.edu/~ctm/home/text/others/shannon/entropy/entropy.pdf",
+    "sha256": "6e4e3411984f3edf99dbfe8b941cb5e8a321379ff0cae6ae5c1f592ad8882ca8",
+    "bytes": 366296,
+    "pages": 55,
+    "producer": "Acrobat Distiller Command 3.01 for Solaris 2.3 and later (SPARC)",
+    "creator": "dvipsk 5.58f Copyright 1986, 1994 Radical Eye Software",
+    "categories": [
+      "dvips",
+      "distiller",
+      "base14-not-embedded",
+      "custom-differences",
+      "missing-tounicode",
+      "type3-font"
+    ],
+    "notes": "Shannon, A Mathematical Theory of Communication. dvips bitmap fonts through Distiller. Unversioned university URL.",
+    "synthetic": false
+  },
+  {
+    "id": "rfc1125-type3",
+    "url": "https://www.rfc-editor.org/rfc/rfc1125.pdf",
+    "sha256": "4cef094f214e7b2fe3057c80529c2717b94f0497bc4ff76e186ccc14a84841de",
+    "bytes": 289862,
+    "pages": 18,
+    "producer": "Acrobat Distiller Command 3.01 for Solaris 2.3 and later (SPARC)",
+    "creator": "",
+    "categories": [
+      "distiller",
+      "custom-differences",
+      "missing-tounicode",
+      "type3-font"
+    ],
+    "notes": "RFC 1125 converted from PostScript with bitmap fonts.",
+    "synthetic": false
+  },
+  {
+    "id": "rfc1119-base14",
+    "url": "https://www.rfc-editor.org/rfc/rfc1119.pdf",
+    "sha256": "e738bfad098cb22b10969c0bd19cf6446ca5c17d97caf4aa0d5d7c6c898d34e5",
+    "bytes": 187940,
+    "pages": 64,
+    "producer": "Acrobat Distiller Command 3.01 for Solaris 2.3 and later (SPARC)",
+    "creator": "",
+    "categories": [
+      "distiller",
+      "base14-not-embedded",
+      "custom-differences",
+      "missing-tounicode"
+    ],
+    "notes": "RFC 1119, 64 pages.",
+    "synthetic": false
+  },
+  {
+    "id": "ams-paper-dvips-distiller",
+    "url": "https://bugzilla.mozilla.org/attachment.cgi?id=726621",
+    "sha256": "7c47f753574daa4eb18b5949f14bedc9decf65420c9f2fbfc8448a0ab991e5c4",
+    "bytes": 331705,
+    "pages": 26,
+    "producer": "dvips + Distiller",
+    "creator": "LaTeX with hyperref package",
+    "categories": [
+      "dvips",
+      "distiller",
+      "missing-tounicode",
+      "type1-subset"
+    ],
+    "notes": "Journal paper, dvips and Distiller with link annotations.",
+    "synthetic": false
+  },
+  {
+    "id": "arxiv-shor-dvips-ghostscript",
+    "url": "https://arxiv.org/pdf/quant-ph/9508027v2",
+    "sha256": "96ba03bbfa27ea6a9ab5f1795cb62166948a6de4d8da84f9f43044bb5ab58838",
+    "bytes": 315663,
+    "pages": 28,
+    "producer": "GPL Ghostscript GIT PRERELEASE 9.08",
+    "creator": "dvips(k) 5.86 Copyright 1999 Radical Eye Software",
+    "categories": [
+      "dvips",
+      "ghostscript",
+      "base14-not-embedded",
+      "custom-differences",
+      "missing-tounicode",
+      "rotated-text",
+      "type1-subset"
+    ],
+    "notes": "arXiv quant-ph/9508027v2, built by arXiv from TeX source. arXiv could rebuild it, which would change the hash.",
+    "synthetic": false
+  },
+  {
+    "id": "un-human-rights-arabic-indesign",
+    "url": "https://www.un.org/ar/udhrbook/pdf/udhr_booklet_ar_web.pdf",
+    "sha256": "00e30b84e5274d0be631edb5fe588754046ca1ac00cf7105eff7f7a7a336caa9",
+    "bytes": 2030894,
+    "pages": 74,
+    "producer": "Adobe PDF Library 11.0",
+    "creator": "Adobe InDesign CC (Windows)",
+    "categories": [
+      "adobe-pdf-library",
+      "indesign",
+      "arabic",
+      "cid-identity-h-truetype",
+      "custom-differences",
+      "form-xobject-text",
+      "form-xobject-text-shared",
+      "rtl",
+      "truetype-simple",
+      "type1-subset"
+    ],
+    "notes": "UN booklet of the Universal Declaration of Human Rights in Arabic. Unversioned URL.",
+    "synthetic": false
+  },
+  {
+    "id": "medical-textbook-indesign",
+    "url": "https://raw.githubusercontent.com/jsvine/pdfplumber/af4c1b149d736e876197c345a6b0378d17b3d189/tests/pdfs/issue-71-duplicate-chars-2.pdf",
+    "sha256": "0acf672dc1143f49baaa12e1e130ca131070b0d54eb487e48b24921d21e53b11",
+    "bytes": 541788,
+    "pages": 20,
+    "producer": "Adobe PDF Library 15.0",
+    "creator": "Adobe InDesign CC 13.1 (Macintosh)",
+    "categories": [
+      "adobe-pdf-library",
+      "indesign",
+      "cid-identity-h-truetype",
+      "custom-differences",
+      "missing-tounicode",
+      "rotated-text",
+      "truetype-simple",
+      "type1-subset"
+    ],
+    "notes": "French textbook chapter, 20 pages with crop marks.",
+    "synthetic": false
+  },
+  {
+    "id": "statistical-abstract-indesign",
+    "url": "https://raw.githubusercontent.com/camelot-dev/camelot/5e5fe3dcc3c9603ec93cb0d6378db06b5d429c31/tests/files/tabula/12s0324.pdf",
+    "sha256": "092853e4af150d1c72f474a59ce902305e8675c1d04059d5e2af4a628bc6dfbd",
+    "bytes": 64081,
+    "pages": 1,
+    "producer": "Adobe PDF Library 9.0",
+    "creator": "Adobe InDesign CS4 (6.0)",
+    "categories": [
+      "adobe-pdf-library",
+      "indesign",
+      "custom-differences",
+      "type1-subset"
+    ],
+    "notes": "Table page from the Statistical Abstract of the United States.",
+    "synthetic": false
+  },
+  {
+    "id": "japanese-ruby-rules-indesign",
+    "url": "https://raw.githubusercontent.com/w3c/jlreq/ba7b2b7cbc7371242a6ab651a9a600e08851f16b/docs/simple-ruby/ruby-rules-ja.pdf",
+    "sha256": "35525cee793628d0ebfa5953103d8b0b42e75605d151830c183d4be09514b4dd",
+    "bytes": 1088506,
+    "pages": 7,
+    "producer": "Adobe PDF Library 7.0",
+    "creator": "Adobe InDesign CS2_J (4.0.5)",
+    "categories": [
+      "adobe-pdf-library",
+      "indesign",
+      "cid-identity-h-cff",
+      "cjk",
+      "missing-tounicode",
+      "missing-tounicode-cid",
+      "vertical-writing"
+    ],
+    "notes": "W3C Japanese layout task force document about ruby.",
+    "synthetic": false
+  },
+  {
+    "id": "japanese-vertical-quotes-indesign",
+    "url": "https://raw.githubusercontent.com/w3c/jlreq/ba7b2b7cbc7371242a6ab651a9a600e08851f16b/docs/%E3%82%AF%E3%82%A9%E3%83%BC%E3%83%86%E3%83%BC%E3%82%B7%E3%83%A7%E3%83%B3%E3%83%9E%E3%83%BC%E3%82%AF%E3%81%AE%E7%B8%A6%E7%B5%84%E3%81%BF%E3%81%A7%E3%81%AE%E6%8C%99%E5%8B%95.pdf",
+    "sha256": "ed791feb5a4844297fffb3a1081fce9bfa49673bc46ef4af7871197e0fe73bfe",
+    "bytes": 821287,
+    "pages": 1,
+    "producer": "Adobe PDF Library 18.0",
+    "creator": "Adobe InDesign 21.4 (Windows)",
+    "categories": [
+      "adobe-pdf-library",
+      "indesign",
+      "cid-identity-h-cff",
+      "cjk",
+      "missing-tounicode",
+      "rotated-text",
+      "truetype-simple",
+      "type1-subset",
+      "vertical-writing"
+    ],
+    "notes": "W3C Japanese layout task force table of quotation marks in vertical writing.",
+    "synthetic": false
+  },
+  {
+    "id": "japanese-vertical-illustrator",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/8850f30275349c51dcdf7c38cf84d07683a256d5/test/pdfs/issue6387.pdf",
+    "sha256": "b13c79f463e65a9bf1ed082145f32eb8f8a415f8190d7a0c90dafc8499de4e29",
+    "bytes": 66117,
+    "pages": 1,
+    "producer": "Adobe PDF library 11.00",
+    "creator": "Adobe Illustrator CC 2014 (Windows)",
+    "categories": [
+      "adobe-pdf-library",
+      "illustrator",
+      "cid-identity-h-cff",
+      "cjk",
+      "vertical-writing"
+    ],
+    "notes": "Vertical Japanese lines with different tracking and kerning.",
+    "synthetic": false
+  },
+  {
+    "id": "baltic-seabed-map-illustrator",
+    "url": "https://bug857031.bmoattachments.org/attachment.cgi?id=732270",
+    "sha256": "2d3037cd8fe0dbcfdf669d00b88afc358adb93dbdb15a2b4986e62586a45872a",
+    "bytes": 1192751,
+    "pages": 2,
+    "producer": "Adobe PDF library 9.00",
+    "creator": "Adobe Illustrator CS4",
+    "categories": [
+      "adobe-pdf-library",
+      "illustrator",
+      "custom-differences",
+      "missing-tounicode",
+      "type1-subset"
+    ],
+    "notes": "Map with a very large number of small image tiles and labels.",
+    "synthetic": false
+  },
+  {
+    "id": "kampo-gazette-vertical",
+    "url": "https://raw.githubusercontent.com/pdfminer/pdfminer.six/0bd92531dde2a51931503ddfacf26d8c529c0b63/samples/nonfree/kampo.pdf",
+    "sha256": "7c2dcadaa18195e631e1eb3d6994f9714c79852168516524b61ee33b7b34d0b3",
+    "bytes": 28241,
+    "pages": 1,
+    "producer": "Acrobat Distiller 5.0.5 (Windows)",
+    "creator": "",
+    "categories": [
+      "distiller",
+      "acroform",
+      "cjk",
+      "custom-differences",
+      "encrypted-no-modify",
+      "missing-tounicode",
+      "missing-tounicode-cid",
+      "other-font-not-embedded",
+      "signed",
+      "type1-subset",
+      "vertical-writing"
+    ],
+    "notes": "Page of the Japanese official gazette in vertical writing.",
+    "synthetic": false
+  },
+  {
+    "id": "irs-1040-1913-distiller",
+    "url": "https://www.irs.gov/pub/irs-prior/f1040--1913.pdf",
+    "sha256": "7bb00943803f5cecc34782145cd75dfd8feaa07a1c4daadeab2689f0980f810b",
+    "bytes": 129985,
+    "pages": 4,
+    "producer": "Acrobat Distiller 4.05 for Windows",
+    "creator": "MECCA(TM) 2000  1.00",
+    "categories": [
+      "distiller",
+      "custom-differences",
+      "missing-tounicode",
+      "type1-subset"
+    ],
+    "notes": "IRS Form 1040 for 1913, re-typeset by the IRS.",
+    "synthetic": false
+  },
+  {
+    "id": "nist-csf-pdfmaker23",
+    "url": "https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf",
+    "sha256": "3c31f46fee98cac0c4323453e5109291a213b4de7fef8c058af9bf67f717433c",
+    "bytes": 1518858,
+    "pages": 32,
+    "producer": "Adobe PDF Library 23.8.53",
+    "creator": "Acrobat PDFMaker 23 for Word",
+    "categories": [
+      "adobe-pdf-library",
+      "pdfmaker",
+      "cid-identity-h-truetype",
+      "truetype-simple"
+    ],
+    "notes": "NIST Cybersecurity Framework 2.0.",
+    "synthetic": false
+  },
+  {
+    "id": "arxiv-pdfmaker5-word",
+    "url": "https://arxiv.org/pdf/cs/0112017v1",
+    "sha256": "8a15b49d1c99802994b36ed86e3236ecf55263c788f1633a6ff3b15f5f24af95",
+    "bytes": 439663,
+    "pages": 23,
+    "producer": "Acrobat Distiller 5.0 (Windows)",
+    "creator": "Acrobat PDFMaker 5.0 for Word",
+    "categories": [
+      "distiller",
+      "pdfmaker",
+      "base14-not-embedded",
+      "cid-identity-h-truetype",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "arXiv cs/0112017v1, submitted as a PDF made from Word.",
+    "synthetic": false
+  },
+  {
+    "id": "sec-10q-pdfmaker20",
+    "url": "https://raw.githubusercontent.com/Azure-Samples/document-intelligence-code-samples/66364dd9562934d5a55cfdc629336a691c60a219/Data/layout/sample-layout.pdf",
+    "sha256": "7697ef618528ba19dd0deb1956f04489cfaf9b2562c0935886c079d1cd8a1186",
+    "bytes": 212406,
+    "pages": 1,
+    "producer": "Adobe PDF Library 20.13.96",
+    "creator": "Acrobat PDFMaker 20 for Word",
+    "categories": [
+      "adobe-pdf-library",
+      "pdfmaker",
+      "cid-identity-h-truetype",
+      "truetype-simple"
+    ],
+    "notes": "First page of a public Microsoft 10-Q filing.",
+    "synthetic": false
+  },
+  {
+    "id": "vertical-headers-pdfmaker-excel",
+    "url": "https://raw.githubusercontent.com/camelot-dev/camelot/5e5fe3dcc3c9603ec93cb0d6378db06b5d429c31/tests/files/vertical_header.pdf",
+    "sha256": "eb1092be407cb17cd25837c52758d1305f6719268c6f824f73a7d2bd18c95760",
+    "bytes": 83067,
+    "pages": 5,
+    "producer": "Adobe PDF Library 15.0",
+    "creator": "Acrobat PDFMaker 18 for Excel",
+    "categories": [
+      "adobe-pdf-library",
+      "pdfmaker",
+      "missing-tounicode",
+      "other-font-not-embedded",
+      "rotated-text",
+      "truetype-simple"
+    ],
+    "notes": "Excel table with rotated column headers.",
+    "synthetic": false
+  },
+  {
+    "id": "bitcoin-paper-openoffice",
+    "url": "https://bitcoin.org/bitcoin.pdf",
+    "sha256": "b1674191a88ec5cdd733e4240a81803105dc412d6c6708d53ab94fc248f4f553",
+    "bytes": 184292,
+    "pages": 9,
+    "producer": "OpenOffice.org 2.4",
+    "creator": "Writer",
+    "categories": [
+      "openoffice",
+      "rotated-text",
+      "truetype-simple"
+    ],
+    "notes": "Bitcoin white paper. Unversioned URL, unchanged for years.",
+    "synthetic": false
+  },
+  {
+    "id": "kids-python-openoffice",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/8850f30275349c51dcdf7c38cf84d07683a256d5/test/pdfs/pdkids.pdf",
+    "sha256": "c4ea5ccc138bb58109aba4ec33c7841bf9bda637b20cec932904cbee700845b5",
+    "bytes": 546144,
+    "pages": 55,
+    "producer": "OpenOffice.org 3.1",
+    "creator": "Writer",
+    "categories": [
+      "openoffice",
+      "truetype-simple"
+    ],
+    "notes": "Illustrated programming book, 55 pages.",
+    "synthetic": false
+  },
+  {
+    "id": "tdf-poster-libreoffice-draw",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/8850f30275349c51dcdf7c38cf84d07683a256d5/test/pdfs/issue1905.pdf",
+    "sha256": "a75f3220b351d509e954ba30ea131e55a2c7530d96586eb0968a1d7d1d8b3c56",
+    "bytes": 918339,
+    "pages": 1,
+    "producer": "LibreOffice 3.6",
+    "creator": "Draw",
+    "categories": [
+      "libreoffice",
+      "rotated-text",
+      "truetype-simple",
+      "type1-subset"
+    ],
+    "notes": "The Document Foundation poster with charts.",
+    "synthetic": false
+  },
+  {
+    "id": "structured-text-libreoffice7",
+    "url": "https://raw.githubusercontent.com/jsvine/pdfplumber/af4c1b149d736e876197c345a6b0378d17b3d189/tests/pdfs/pdf_structure.pdf",
+    "sha256": "247db629cecbb2d6c58eaac7531dfb82125608881c6433e620689c807900c64c",
+    "bytes": 34467,
+    "pages": 1,
+    "producer": "LibreOffice 7.3",
+    "creator": "Writer",
+    "categories": [
+      "libreoffice",
+      "truetype-simple"
+    ],
+    "notes": "Tagged French document with headings, lists and a table.",
+    "synthetic": false
+  },
+  {
+    "id": "invoice-fictional-wkhtmltopdf",
+    "url": "https://raw.githubusercontent.com/invoice-x/invoice2data/f1c517e6b34f5e852f09bcdbe3629621ad9fc421/tests/compare/SammyMaystoneLinesTest.pdf",
+    "sha256": "f014ddfa83dd456ca89643fe8f3ca6579e32f68839970a408fd85fffe343afe8",
+    "bytes": 15231,
+    "pages": 1,
+    "producer": "Qt 4.8.6",
+    "creator": "wkhtmltopdf 0.12.2.1",
+    "categories": [
+      "wkhtmltopdf-qt",
+      "invoice",
+      "cid-identity-h-truetype"
+    ],
+    "notes": "Invoice that states all names are fictitious.",
+    "synthetic": false
+  },
+  {
+    "id": "pdfkit-page-wkhtmltopdf",
+    "url": "https://raw.githubusercontent.com/py-pdf/sample-files/ef81aaf7595f8662f063375a9cd5cb6671ffb295/022-pdfkit/pdfkit.pdf",
+    "sha256": "8820ba44cd62264fd561e921aacc214cee7ba76723f525d591cdb2104a87f0dd",
+    "bytes": 14404,
+    "pages": 1,
+    "producer": "Qt 5.12.8",
+    "creator": "wkhtmltopdf 0.12.5",
+    "categories": [
+      "wkhtmltopdf-qt",
+      "cid-identity-h-truetype"
+    ],
+    "notes": "Web page converted by wkhtmltopdf.",
+    "synthetic": false
+  },
+  {
+    "id": "cdc-report-ghostscript",
+    "url": "https://raw.githubusercontent.com/camelot-dev/camelot/5e5fe3dcc3c9603ec93cb0d6378db06b5d429c31/tests/files/tabula/icdar2013-dataset/competition-dataset-us/us-023.pdf",
+    "sha256": "f75b64a8ed07e12b9080956a5b1e26089a9d100edacf93a5c5b7bf3ac2bd62b9",
+    "bytes": 85196,
+    "pages": 3,
+    "producer": "GPL Ghostscript 9.06",
+    "creator": "",
+    "categories": [
+      "ghostscript",
+      "cid-identity-h-cff",
+      "custom-differences",
+      "missing-tounicode",
+      "rotated-text",
+      "type1-subset"
+    ],
+    "notes": "Three pages of a CDC MMWR supplement, passed through Ghostscript.",
+    "synthetic": false
+  },
+  {
+    "id": "hebrew-table-ghostscript",
+    "url": "https://raw.githubusercontent.com/camelot-dev/camelot/5e5fe3dcc3c9603ec93cb0d6378db06b5d429c31/tests/files/tabula/indictb1h_14.pdf",
+    "sha256": "e34dcca8f56d602a4f13f60de5d7a8923b8892fbb9c65f468181e7789f75851b",
+    "bytes": 25665,
+    "pages": 1,
+    "producer": "GPL Ghostscript 9.05",
+    "creator": "PDFCreator Version 1.4.0",
+    "categories": [
+      "ghostscript",
+      "base14-not-embedded",
+      "hebrew",
+      "missing-tounicode",
+      "rtl",
+      "truetype-simple"
+    ],
+    "notes": "Hebrew statistical table printed through PDFCreator.",
+    "synthetic": false
+  },
+  {
+    "id": "federal-register-signed-itext",
+    "url": "https://raw.githubusercontent.com/jsvine/pdfplumber/af4c1b149d736e876197c345a6b0378d17b3d189/tests/pdfs/federal-register-2020-17221.pdf",
+    "sha256": "ac419e4e084ea7a7a33a7be3f129dd07bc705b1a9e45ad751e33357f17d60f5c",
+    "bytes": 713992,
+    "pages": 15,
+    "producer": "iText® 5.5.13 ©2000-2018 iText Group NV (Government Publishing Office; licensed version)",
+    "creator": "govinfo, U. S. Government Publishing Office",
+    "categories": [
+      "itext",
+      "acroform",
+      "custom-differences",
+      "missing-tounicode",
+      "rotated-text",
+      "signed",
+      "type1-embedded-full"
+    ],
+    "notes": "Federal Register rule signed by the US Government Publishing Office.",
+    "synthetic": false
+  },
+  {
+    "id": "sarbanes-oxley-signed",
+    "url": "https://www.govinfo.gov/content/pkg/PLAW-107publ204/pdf/PLAW-107publ204.pdf",
+    "sha256": "f6666256313bbaddac941da3f5bda04645e5abaf08a6c53394eef2d26a93a127",
+    "bytes": 290864,
+    "pages": 66,
+    "producer": "Acrobat Distiller 5.0.5 (Windows)",
+    "creator": "ACOMP.exe V010   11-MAY-2000",
+    "categories": [
+      "distiller",
+      "acroform",
+      "base14-not-embedded",
+      "custom-differences",
+      "missing-tounicode",
+      "signed",
+      "type1-subset"
+    ],
+    "notes": "Public Law 107-204, 66 pages, signed by the US Government Publishing Office. The publisher re-signs its files from time to time (this copy: January 2026), which changes the hash.",
+    "synthetic": false
+  },
+  {
+    "id": "invoice-demo-jasperreports",
+    "url": "https://raw.githubusercontent.com/ZaTribune/springboot-jasperreports-advanced-demo/531b5a5cb3285c22b0b3880a673a2e42f0da4c1a/samples/en.pdf",
+    "sha256": "6cb37a42ae950c202203ff3df87c569abb695e24f26ec7029498a088c8b58877",
+    "bytes": 38746,
+    "pages": 2,
+    "producer": "iText 2.1.7 by 1T3XT",
+    "creator": "JasperReports Library version 6.19.1-867c00bf88cd4d784d404379d6c05e1b419e8a4c",
+    "categories": [
+      "itext",
+      "jasperreports",
+      "invoice",
+      "base14-not-embedded",
+      "missing-tounicode"
+    ],
+    "notes": "Invoice-style report filled with demo data by a sample project.",
+    "synthetic": false
+  },
+  {
+    "id": "arabic-invoice-demo-jasperreports",
+    "url": "https://raw.githubusercontent.com/ZaTribune/springboot-jasperreports-advanced-demo/531b5a5cb3285c22b0b3880a673a2e42f0da4c1a/samples/ar.pdf",
+    "sha256": "aaf7143638cd26f7baf1193804e5fcc38aa79cb0904bb618f196ba8ff60f0d3c",
+    "bytes": 61352,
+    "pages": 2,
+    "producer": "iText 2.1.7 by 1T3XT",
+    "creator": "JasperReports Library version 6.19.1-867c00bf88cd4d784d404379d6c05e1b419e8a4c",
+    "categories": [
+      "itext",
+      "jasperreports",
+      "invoice",
+      "arabic",
+      "cid-identity-h-truetype",
+      "rtl"
+    ],
+    "notes": "Arabic version of the same demo report.",
+    "synthetic": false
+  },
+  {
+    "id": "hindi-report-jasperreports",
+    "url": "https://raw.githubusercontent.com/blueswen/jasperreports-with-spring-boot/ac52ebbad49a7e1aedb9e0c591e540f370082d95/reference/sample-hi.pdf",
+    "sha256": "c410631cd5b2caa3e1a0daf3835292129f167274ac4c341f3f6b522413bf81ac",
+    "bytes": 14457,
+    "pages": 1,
+    "producer": "iText 2.1.7 by 1T3XT",
+    "creator": "JasperReports Library version 6.20.0-2bc7ab61c56f459e8176eb05c7705e145cd400ad",
+    "categories": [
+      "itext",
+      "jasperreports",
+      "cid-identity-h-truetype",
+      "indic",
+      "page-rotate"
+    ],
+    "notes": "Small Hindi table on a rotated page, output of a sample project.",
+    "synthetic": false
+  },
+  {
+    "id": "course-syllabus-jasperreports",
+    "url": "https://bugzilla.mozilla.org/attachment.cgi?id=733257",
+    "sha256": "b8c27843956344eefc627e0c658adef5f979741b00b4659b84885b4b24d1a3b0",
+    "bytes": 77629,
+    "pages": 1,
+    "producer": "iText 2.1.5 (by lowagie.com)",
+    "creator": "JasperReports (SylabusPredmetuReport)",
+    "categories": [
+      "itext",
+      "jasperreports",
+      "custom-differences",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Czech university course sheet made with JasperReports.",
+    "synthetic": false
+  },
+  {
+    "id": "tcpdf-standard-fonts",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/8850f30275349c51dcdf7c38cf84d07683a256d5/test/pdfs/standard_fonts.pdf",
+    "sha256": "4d48fc12e619a823bf70b3a4d8e9d916a85683ecb176d138af66a57351bd21f9",
+    "bytes": 94800,
+    "pages": 14,
+    "producer": "TCPDF 6.2.11 (http://www.tcpdf.org)",
+    "creator": "TCPDF",
+    "categories": [
+      "tcpdf",
+      "base14-not-embedded",
+      "form-xobject-text",
+      "form-xobject-text-shared",
+      "missing-tounicode"
+    ],
+    "notes": "Character tables of all standard fonts, 14 pages.",
+    "synthetic": false
+  },
+  {
+    "id": "invoice-facturx-fpdf",
+    "url": "https://raw.githubusercontent.com/ZUGFeRD/corpus/031269e9c4f15dc1ce79da7e4b3f7dd5d294f059/ZUGFeRDv2/correct/PHP_%40gpFacturX/sample_inofficial_20190125_atgp_factur-x_v_1_0.pdf",
+    "sha256": "0f854894d28dc178e4f60ab4340ea5e2d907f3eaba0126b0a344f8f8f2f4745c",
+    "bytes": 113785,
+    "pages": 1,
+    "producer": "FPDF 1.81",
+    "creator": "",
+    "categories": [
+      "fpdf",
+      "invoice",
+      "form-xobject-text",
+      "truetype-simple"
+    ],
+    "notes": "German test invoice with embedded Factur-X data.",
+    "synthetic": false
+  },
+  {
+    "id": "rml-guide-reportlab",
+    "url": "https://www.reportlab.com/docs/rml-for-idiots.pdf",
+    "sha256": "8d552ea10078154a842fe5e08d1d6d05f1a831aad83635ecec09be43ed886f33",
+    "bytes": 129232,
+    "pages": 35,
+    "producer": "(ReportLab Internal,20100106154638) RML2PDF http://www.reportlab.com",
+    "creator": "(unspecified)",
+    "categories": [
+      "reportlab",
+      "base14-not-embedded",
+      "form-xobject-text",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "ReportLab tutorial, 35 pages. Unversioned URL.",
+    "synthetic": false
+  },
+  {
+    "id": "rst2pdf-math-reportlab",
+    "url": "https://raw.githubusercontent.com/rst2pdf/rst2pdf/4f2103605c70756d2bd24d4380a6643936deffad/tests/reference/sphinx-issue252.pdf",
+    "sha256": "736aaa33f86f7618419cd35a808b115bae09de0d0b1646585de2dc67c5d830ea",
+    "bytes": 373274,
+    "pages": 3,
+    "producer": "ReportLab PDF Library - (opensource)",
+    "creator": "(unspecified)",
+    "categories": [
+      "reportlab",
+      "base14-not-embedded",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Reference output of rst2pdf with inline math.",
+    "synthetic": false
+  },
+  {
+    "id": "vat-form-pdfsharp",
+    "url": "https://raw.githubusercontent.com/batas2/PdfSharp.Controls/15a6b5e0c4ce046597f35bae431cf6427968c438/VAT-UE2LibUnitTests/Samples/sample1_output.pdf",
+    "sha256": "0cfee6ce7f5050b2ccfaff57b021763b945b5be1c92d31d962ecd67f716f904f",
+    "bytes": 25985,
+    "pages": 2,
+    "producer": "PDFsharp 1.32.2602-g (www.pdfsharp.net)",
+    "creator": "PDFsharp 1.32.2602-g (www.pdfsharp.net)",
+    "categories": [
+      "pdfsharp",
+      "cid-identity-h-truetype",
+      "missing-tounicode",
+      "other-font-not-embedded"
+    ],
+    "notes": "Blank Polish VAT-UE form drawn with PDFsharp.",
+    "synthetic": false
+  },
+  {
+    "id": "family-tree-pdfsharp",
+    "url": "https://raw.githubusercontent.com/ststeiger/PdfSharpCore/d6ac8b092129a4f797365bbbf3eea2723d6c3ebd/PdfSharpCore.Test/Assets/FamilyTree.pdf",
+    "sha256": "05104a0ecb12140a71bdfd2c6500c2697c523f6e0bf638bb82226f8e6389d135",
+    "bytes": 38148,
+    "pages": 1,
+    "producer": "PDFsharp 1.50.4000-netstandard (www.PdfSharpCore.com)",
+    "creator": "PDFsharp 1.50.4000-netstandard (www.PdfSharpCore.com)",
+    "categories": [
+      "pdfsharp",
+      "cid-identity-h-truetype"
+    ],
+    "notes": "Diagram with small labels drawn with PdfSharpCore.",
+    "synthetic": false
+  },
+  {
+    "id": "invoice-sample-prince",
+    "url": "https://www.princexml.com/samples/invoice-plain/index.pdf",
+    "sha256": "bea481243a170c289d75f8ee3a1580d8106539531601f8a629e982ccaf9249d9",
+    "bytes": 24943,
+    "pages": 1,
+    "producer": "Prince 16 (www.princexml.com)",
+    "creator": "",
+    "categories": [
+      "prince",
+      "invoice",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Sample invoice from the Prince website. Unversioned URL.",
+    "synthetic": false
+  },
+  {
+    "id": "newsletter-prince",
+    "url": "https://www.princexml.com/samples/newsletter/drylab.pdf",
+    "sha256": "2c1a1a89a63bbaa842306f6bfb57f5712de7e48710b317ca5776585a2a7dd995",
+    "bytes": 1377202,
+    "pages": 3,
+    "producer": "Prince 16 (www.princexml.com)",
+    "creator": "",
+    "categories": [
+      "prince",
+      "missing-tounicode",
+      "truetype-simple"
+    ],
+    "notes": "Sample newsletter from the Prince website. Unversioned URL.",
+    "synthetic": false
+  },
+  {
+    "id": "docbook-manual-fop",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/8850f30275349c51dcdf7c38cf84d07683a256d5/test/pdfs/issue14847.pdf",
+    "sha256": "b9ab36bd304c557e20b6d7b80d8b39757cd3fb354bed361a64ebc117d2d1891f",
+    "bytes": 87012,
+    "pages": 6,
+    "producer": "Apache FOP Version 2.7",
+    "creator": "DocBook XSL Stylesheets with Apache FOP",
+    "categories": [
+      "fop",
+      "cid-identity-h-truetype"
+    ],
+    "notes": "DocBook output of Apache FOP.",
+    "synthetic": false
+  },
+  {
+    "id": "annapurna-design-weasyprint",
+    "url": "https://raw.githubusercontent.com/silnrsi/font-annapurna/c7b6d9fae2542e6be366bc64203ef6c8c6494d85/documentation/pdf/design.pdf",
+    "sha256": "2d33cfd57ff146dc1c230ce0889655df5d93bef0e10b921a6159d517aefd407c",
+    "bytes": 79381,
+    "pages": 4,
+    "producer": "WeasyPrint 70.0",
+    "creator": "",
+    "categories": [
+      "weasyprint",
+      "cid-identity-h-truetype",
+      "indic"
+    ],
+    "notes": "Documentation of the Annapurna SIL font in Devanagari and English.",
+    "synthetic": false
+  },
+  {
+    "id": "bank-statement-commerce-distiller",
+    "url": "https://commercebank.com/-/media/cb/pdf/personal/bank/statement_sample1.pdf?modified=20211119170100&revision=54d56c85-b8e2-40a4-bd17-e09697b71bc6",
+    "sha256": "53cb0d6fcea0691c567f874309df843df7d7386842a5443907825fc3ddeb235c",
+    "bytes": 55071,
+    "pages": 1,
+    "producer": "Acrobat Distiller 5.0.5 (Windows)",
+    "creator": "PScript5.dll Version 5.2",
+    "categories": [
+      "distiller",
+      "bank-statement",
+      "missing-tounicode",
+      "truetype-simple",
+      "type1-subset"
+    ],
+    "notes": "Specimen statement published by Commerce Bank (Jane Customer). Unversioned URL.",
+    "synthetic": false
+  },
+  {
+    "id": "bank-statement-carson-pdflib",
+    "url": "https://carsonbank.com/wp-content/uploads/2021/01/Sample-Statement.pdf",
+    "sha256": "f1aa9c97ef0a64fec8fac14f93153d10d1e10c305287d8400db2c2288d14fe67",
+    "bytes": 840338,
+    "pages": 6,
+    "producer": "PDFlib+PDI 9.1.2p1 (Win32)",
+    "creator": "Designer 18.0.6 Build: 138",
+    "categories": [
+      "pdflib",
+      "bank-statement",
+      "cid-identity-h-truetype",
+      "truetype-simple"
+    ],
+    "notes": "Specimen statement published by Carson Bank (John Test). Unversioned URL.",
+    "synthetic": false
+  },
+  {
+    "id": "irs-1040ez-1990-scan",
+    "url": "https://www.irs.gov/pub/irs-prior/f1040ez--1990.pdf",
+    "sha256": "12a6f152ed7b305c099ebeabf9b489274fb80ca469bbef01612ba0fa7e253775",
+    "bytes": 266901,
+    "pages": 2,
+    "producer": "Acrobat PDFWriter 4.0 for Windows NT",
+    "creator": "11329y90 - Imaging",
+    "categories": [
+      "scan",
+      "image-only"
+    ],
+    "notes": "IRS Form 1040EZ for 1990, stored as page images without text.",
+    "synthetic": false
+  },
+  {
+    "id": "sheet-music-scan",
+    "url": "https://raw.githubusercontent.com/DanBloomberg/leptonica/55fc4df6e9f354ef4cfcbc935ba113a23f76c477/prog/2_column_crop_input.pdf",
+    "sha256": "b88de53264d669634dffa6bb236636aadf469fd16a85f1da268ccf1c94a5d09b",
+    "bytes": 279773,
+    "pages": 5,
+    "producer": "leptonica: leptonica-1.84.0",
+    "creator": "",
+    "categories": [
+      "scan",
+      "image-only"
+    ],
+    "notes": "Scanned music book without text.",
+    "synthetic": false
+  },
+  {
+    "id": "nist-games-1974-ocr",
+    "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir74-554.pdf",
+    "sha256": "bc9248f0f9759dff388a02f16d87c071ebbd3113c09041d1ebbe273d88de5c1d",
+    "bytes": 634072,
+    "pages": 16,
+    "producer": "Recoded by LuraDocument PDF v2.65",
+    "creator": "Digitized by the Internet Archive",
+    "categories": [
+      "scan",
+      "base14-not-embedded",
+      "missing-tounicode",
+      "ocr-text-layer"
+    ],
+    "notes": "NBS report scanned by the Internet Archive.",
+    "synthetic": false
+  },
+  {
+    "id": "statutes-1789-ocr-signed",
+    "url": "https://www.govinfo.gov/content/pkg/STATUTE-1/pdf/STATUTE-1-Pg23.pdf",
+    "sha256": "e5e147c96735075d100ca0a4601d6a10f1e9b07ebdc6d38d6962cfbb2a35d523",
+    "bytes": 620392,
+    "pages": 2,
+    "producer": "",
+    "creator": "",
+    "categories": [
+      "scan",
+      "acroform",
+      "cid-identity-h-truetype",
+      "ocr-text-layer",
+      "signed"
+    ],
+    "notes": "Statutes at Large, volume 1, scanned and signed by the US Government Publishing Office. The publisher re-signs its files from time to time (this copy: April 2026), which changes the hash.",
+    "synthetic": false
+  },
+  {
+    "id": "typewritten-memo-ocr",
+    "url": "https://raw.githubusercontent.com/Unstructured-IO/unstructured/548f9edad794c083fc880cb46112e17c0f55770d/example-docs/pdf/pdf-with-ocr-text.pdf",
+    "sha256": "a0e8a73f4b94e9f04aabd8d74db9e23c6ef000b5d15ec389ebe86f91a31bb49b",
+    "bytes": 446834,
+    "pages": 1,
+    "producer": "iText 4.2.0 by 1T3XT",
+    "creator": "",
+    "categories": [
+      "itext",
+      "scan",
+      "base14-not-embedded",
+      "missing-tounicode",
+      "ocr-text-layer"
+    ],
+    "notes": "Typewritten memo from a public industry-documents archive.",
+    "synthetic": false
+  },
+  {
+    "id": "nics-checks-rotated",
+    "url": "https://raw.githubusercontent.com/jsvine/pdfplumber/af4c1b149d736e876197c345a6b0378d17b3d189/tests/pdfs/nics-background-checks-2015-11-rotated.pdf",
+    "sha256": "3820767f7b9c8a80d20916daa8664afee49421c4bc6d6efb70bb21ae5f9a7195",
+    "bytes": 90415,
+    "pages": 1,
+    "producer": "Mac OS X 10.11.6 Quartz PDFContext",
+    "creator": "",
+    "categories": [
+      "quartz",
+      "missing-tounicode",
+      "page-rotate",
+      "rotated-text",
+      "truetype-simple"
+    ],
+    "notes": "FBI statistics table on a page with /Rotate 90.",
+    "synthetic": false
+  },
+  {
+    "id": "bids-award-rotated",
+    "url": "https://raw.githubusercontent.com/tabulapdf/tabula-java/2cdf3b4fd3f7e921dca8cc6814cdd9316be40f0f/src/test/resources/technology/tabula/Publication_of_award_of_Bids_for_Transport_Sector__August_2016.pdf",
+    "sha256": "038126d57e3d9aadfee6c3ac44acc66d4fbdc13598dad8deadd7ec76a2a7d2ab",
+    "bytes": 121559,
+    "pages": 5,
+    "producer": "Acrobat Distiller 11.0 (Windows)",
+    "creator": "PScript5.dll Version 5.2.2",
+    "categories": [
+      "distiller",
+      "cid-identity-h-truetype",
+      "missing-tounicode",
+      "page-rotate",
+      "truetype-simple"
+    ],
+    "notes": "Public tender awards on rotated pages.",
+    "synthetic": false
+  },
+  {
+    "id": "hybrid-trial-encrypted",
+    "url": "https://raw.githubusercontent.com/camelot-dev/camelot/5e5fe3dcc3c9603ec93cb0d6378db06b5d429c31/tests/files/birdisland.pdf",
+    "sha256": "08a12a3530730ac983dffb4d4dd376e7dee2c98a183868da35dc6f632fe3d463",
+    "bytes": 144921,
+    "pages": 2,
+    "producer": "Acrobat Distiller 8.1.0 (Windows)",
+    "creator": "PScript5.dll Version 5.2.2",
+    "categories": [
+      "distiller",
+      "encrypted-no-modify",
+      "missing-tounicode",
+      "other-font-not-embedded",
+      "truetype-simple"
+    ],
+    "notes": "Crop trial results with a restricted permission set.",
+    "synthetic": false
+  },
+  {
+    "id": "magazine-page-encrypted",
+    "url": "https://raw.githubusercontent.com/pdfminer/pdfminer.six/0bd92531dde2a51931503ddfacf26d8c529c0b63/samples/contrib/issue-00352-asw-oct96-p41.pdf",
+    "sha256": "4a73f2d26fa6e7573435c010ddffb9be54eb944f13b8a37ec78e5b0e20026f13",
+    "bytes": 47426,
+    "pages": 1,
+    "producer": "Adobe PDF Library 7.0",
+    "creator": "Adobe InDesign CS2 (4.0.4)",
+    "categories": [
+      "adobe-pdf-library",
+      "indesign",
+      "custom-differences",
+      "encrypted-no-modify",
+      "type1-subset"
+    ],
+    "notes": "Accident-table page of a safety magazine with a restricted permission set.",
+    "synthetic": false
+  },
+  {
+    "id": "layoutparser-paper-encrypted",
+    "url": "https://raw.githubusercontent.com/Unstructured-IO/unstructured/548f9edad794c083fc880cb46112e17c0f55770d/example-docs/pdf/copy-protected.pdf",
+    "sha256": "ece36293ad73801de2e9f0c1a047b90ae62717bf63900726328613fd304478ae",
+    "bytes": 270117,
+    "pages": 2,
+    "producer": "macOS Version 12.5 (Build 21G72) Quartz PDFContext",
+    "creator": "",
+    "categories": [
+      "quartz",
+      "custom-differences",
+      "encrypted-no-modify",
+      "missing-tounicode",
+      "rotated-text",
+      "truetype-simple",
+      "type1-subset"
+    ],
+    "notes": "Two pages of a paper with a restricted permission set.",
+    "synthetic": false
+  },
+  {
+    "id": "irs-w9-2018-form",
+    "url": "https://www.irs.gov/pub/irs-prior/fw9--2018.pdf",
+    "sha256": "78366390cd4e3db89e06009fce54df272bee0d3b34003f3a786c4835239bfdff",
+    "bytes": 132144,
+    "pages": 6,
+    "producer": "Adobe LiveCycle Designer ES 9.0",
+    "creator": "Adobe LiveCycle Designer ES 9.0",
+    "categories": [
+      "livecycle",
+      "acroform",
+      "cid-identity-h-cff",
+      "missing-tounicode",
+      "rotated-text",
+      "type1-subset",
+      "usage-rights-signature",
+      "xfa"
+    ],
+    "notes": "IRS Form W-9 (October 2018), blank fillable form.",
+    "synthetic": false
+  },
+  {
+    "id": "irs-w4-2020-form",
+    "url": "https://www.irs.gov/pub/irs-prior/fw4--2020.pdf",
+    "sha256": "202f0432dfb665f62a50659aa9712a7a4b9e0e642a00257de9c329f85eb03a8c",
+    "bytes": 177615,
+    "pages": 4,
+    "producer": "Adobe LiveCycle Designer ES 9.0",
+    "creator": "Adobe LiveCycle Designer ES 9.0",
+    "categories": [
+      "livecycle",
+      "acroform",
+      "cid-identity-h-cff",
+      "missing-tounicode",
+      "type1-subset",
+      "usage-rights-signature",
+      "xfa"
+    ],
+    "notes": "IRS Form W-4 for 2020, blank fillable form.",
+    "synthetic": false
+  },
+  {
+    "id": "gsa-sf30-form",
+    "url": "https://www.gsa.gov/system/files/SF30-16c.pdf",
+    "sha256": "6e98a85076e713a83daf10e4098fab5a7157ffffd9759a97966ecf426af17fd4",
+    "bytes": 592927,
+    "pages": 2,
+    "producer": "Adobe LiveCycle Designer 11.0",
+    "creator": "Adobe LiveCycle Designer 11.0",
+    "categories": [
+      "livecycle",
+      "acroform",
+      "missing-tounicode",
+      "truetype-simple",
+      "usage-rights-signature",
+      "xfa"
+    ],
+    "notes": "GSA Standard Form 30, blank fillable form. Unversioned URL.",
+    "synthetic": false
+  },
+  {
+    "id": "irs-1040nr-2007-acroform",
+    "url": "https://raw.githubusercontent.com/pdfminer/pdfminer.six/0bd92531dde2a51931503ddfacf26d8c529c0b63/samples/nonfree/f1040nr.pdf",
+    "sha256": "050f06eeea8accf41ecfba6fef8dc1cc6761113c3525093be056df95ef1df339",
+    "bytes": 655458,
+    "pages": 5,
+    "producer": "APJavaScript 2.2.1 Windows SPDF_1112 Oct  3 2005",
+    "creator": "Amgraf OneForm Designer Plus",
+    "categories": [
+      "acroform",
+      "custom-differences",
+      "missing-tounicode",
+      "rotated-text",
+      "type1-embedded-full"
+    ],
+    "notes": "IRS Form 1040NR for 2007, blank fillable form with plain AcroForm fields and no XFA.",
+    "synthetic": false
+  }
+]

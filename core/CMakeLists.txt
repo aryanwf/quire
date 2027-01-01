@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.20)
+project(quire_core VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+set(QUIRE_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/linux" CACHE PATH "Prefix built from core/deps")
+option(QUIRE_BUILD_TOOLS "Build the command-line tool" ON)
+option(QUIRE_BUILD_TESTS "Build the tests" ON)
+
+add_library(quire_core STATIC
+  src/capi.cpp src/content.cpp src/edit.cpp src/fonts.cpp src/lexer.cpp src/lines.cpp
+  src/pdffont.cpp src/util.cpp src/verify.cpp src/view.cpp)
+target_include_directories(quire_core PUBLIC include PRIVATE src)
+target_include_directories(quire_core SYSTEM PRIVATE
+  "${QUIRE_DEPS}/include" "${QUIRE_DEPS}/include/freetype2" "${QUIRE_DEPS}/pdfium/include")
+target_compile_options(quire_core PRIVATE -Wall -Wextra)
+set_target_properties(quire_core PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+
+# PDFium ships as a shared library; everything else is static.
+if(APPLE)
+  target_link_libraries(quire_core PUBLIC "${QUIRE_DEPS}/pdfium/lib/pdfium.framework")
+else()
+  target_link_libraries(quire_core PUBLIC "${QUIRE_DEPS}/pdfium/lib/libpdfium.so")
+endif()
+foreach(lib qpdf harfbuzz-subset harfbuzz freetype jpeg z)
+  target_link_libraries(quire_core PUBLIC "${QUIRE_DEPS}/lib/lib${lib}.a")
+endforeach()
+
+if(QUIRE_BUILD_TOOLS)
+  add_executable(quire tools/quire.cpp)
+  target_link_libraries(quire PRIVATE quire_core)
+endif()
+if(QUIRE_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
