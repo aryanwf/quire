@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @Bindable var library: LibraryModel
@@ -43,11 +42,13 @@ struct LibraryView: View {
         .safeAreaInset(edge: .top, spacing: 0) { UpdateNotices() }
         .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar(hasBooks: !shelf.isEmpty) }
         .paperBackground()
-        .fileImporter(isPresented: $isPickerPresented, allowedContentTypes: [.pdf], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls): Task { await library.open(urls) }
-            case .failure(let error): library.message = error.localizedDescription
+        .sheet(isPresented: $isPickerPresented) {
+            FilePicker { url in
+                Task { await library.open(copy: url) }
+            } onFinish: {
+                isPickerPresented = false
             }
+            .ignoresSafeArea()
         }
         .alert("Rename", isPresented: isPresent($renaming), presenting: renaming) { record in
             TextField("Title", text: $newTitle)
@@ -204,6 +205,11 @@ private struct EmptyLibrary: View {
             Text("Open a PDF and it stays here. \(AppInfo.name) works on its own copy, so the file you pick is never changed.")
                 .font(AppFont.body)
                 .foregroundStyle(AppColor.inkSoft)
+            if LCRuntime.isFilePickerUnfixed {
+                Text("If nothing happens when you choose a file, turn on Fix File Picker for \(AppInfo.name) in LiveContainer's app settings.")
+                    .font(AppFont.footnote)
+                    .foregroundStyle(AppColor.inkSoft)
+            }
         }
         .padding(.horizontal, Spacing.screen)
         .padding(.bottom, Spacing.md)

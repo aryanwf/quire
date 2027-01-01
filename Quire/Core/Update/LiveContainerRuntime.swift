@@ -37,6 +37,16 @@ enum LCRuntime {
         return getter(UserDefaults.self, selector)
     }
 
+    /// Whether this runs in LiveContainer with neither of its file picker fixes turned on for the app.
+    static var isFilePickerUnfixed: Bool {
+        let selector = NSSelectorFromString("guestAppInfo")
+        guard let method = class_getClassMethod(UserDefaults.self, selector) else { return false }
+        typealias Getter = @convention(c) (AnyClass, Selector) -> NSDictionary?
+        let getter = unsafeBitCast(method_getImplementation(method), to: Getter.self)
+        guard let info = getter(UserDefaults.self, selector) else { return false }
+        return !["fixFilePickerNew", "doSymlinkInbox"].contains { (info[$0] as? NSNumber)?.boolValue == true }
+    }
+
     /// "livecontainer", "livecontainer2", ... for the LiveContainer that is running Quire.
     static var hostScheme: String {
         if let scheme = stringClassGetter("lcAppUrlScheme"), !scheme.isEmpty, scheme != "liveprocess" {
