@@ -313,6 +313,8 @@ final class FontTests: EngineTestCase {
         XCTAssertEqual(library.suggestions(for: "TimesNewRomanPS-ItalicMT").first?.postScriptName, "InstrumentSerif-Italic")
         XCTAssertEqual(library.suggestions(for: "Arial-BoldMT").first?.postScriptName, "InstrumentSans-Bold")
         XCTAssertEqual(library.suggestions(for: "", limit: 1).count, 1)
+        let sans = try appFonts("InstrumentSans"), imported = try sans.imported.add(appFontFile("InstrumentSerif-Italic.ttf"))
+        XCTAssertEqual(sans.suggestions(for: "Arial-BoldMT", limit: 1).last, imported.first, "what was imported is always on offer")
     }
 
     #if canImport(CoreText)

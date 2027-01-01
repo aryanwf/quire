@@ -66,11 +66,13 @@ final class FontLibrary: Sendable {
             return distance
         }
         var families = Set<String>()
-        return faces().map { (face: $0, distance: distance($0)) }
+        let found = faces().map { (face: $0, distance: distance($0)) }
             .filter { $0.distance < 20 }
             .sorted { ($0.distance, $0.face.id) < ($1.distance, $1.face.id) }
             .filter { families.insert($0.face.familyName).inserted }
-            .prefix(limit).map(\.face)
+            .map(\.face)
+        // A font someone took the trouble to import is always on offer.
+        return Array(found.prefix(limit)) + found.dropFirst(limit).filter { $0.origin == .imported }.prefix(limit)
     }
 
     /// The same comparison as the engine's: no punctuation, case, or the endings that only some names have.
