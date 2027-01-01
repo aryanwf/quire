@@ -85,11 +85,11 @@ final class UnlockTests: EngineTestCase {
     func testSaysWhenNoPasswordHelps() async throws {
         let certificate = try await PDFUnlocker.protection(of: fixture("certificate.pdf"))
         XCTAssertEqual(certificate.state, .unsupported)
-        XCTAssertEqual(PDFUnlocker.obstacle(certificate, size: 1000), certificate.message)
+        XCTAssertEqual(PDFUnlocker.obstacle(certificate), certificate.message)
         XCTAssertTrue(certificate.message.contains("certificates"))
         let locked = try await PDFUnlocker.protection(of: fixture("locked.pdf"))
-        XCTAssertNil(PDFUnlocker.obstacle(locked, size: 1000))
-        XCTAssertNotNil(PDFUnlocker.obstacle(locked, size: QuireDocument.largestEditable + 1))
+        XCTAssertNil(PDFUnlocker.obstacle(locked))
+        XCTAssertTrue(PDFUnlocker.tooLarge.contains("150 MB"))
     }
 
     func testNamesTheRestrictions() {

@@ -96,14 +96,14 @@ extension WriteGate {
 
 extension PDFUnlocker {
     /// Why no password would help with this file, or nil if the right one does.
-    static func obstacle(_ protection: PDFProtection, size: Int) -> String? {
+    static func obstacle(_ protection: PDFProtection) -> String? {
         switch protection.state {
         case .unsupported, .damaged: return protection.message
-        case .none, .password, .restricted:
-            guard size > QuireDocument.largestEditable else { return nil }
-            return "This file is larger than \(QuireDocument.largestEditable >> 20) MB. Unlocking it would take more memory than an iPhone has."
+        case .none, .password, .restricted: return nil
         }
     }
+
+    static let tooLarge = "This file is larger than \(QuireDocument.largestEditable >> 20) MB. Unlocking it would take more memory than an iPhone has."
 }
 
 extension PDFProtection {
@@ -131,7 +131,7 @@ extension PDFProtection {
 extension UnlockReceipt.Warnings {
     var sentences: [String] {
         var sentences: [String] = []
-        if contains(.signed) { sentences.append("The digital signature isn't valid in this copy. The locked original still has it.") }
+        if contains(.signed) { sentences.append("The digital signature isn't valid in this copy. The original still has it.") }
         if contains(.damaged) { sentences.append("The original is damaged or had to be repaired, so this copy may have the same faults.") }
         if contains(.attachments) { sentences.append("Some parts, such as attached files, couldn't be checked twice. Open them to make sure they are complete.") }
         return sentences
