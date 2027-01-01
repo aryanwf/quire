@@ -4,12 +4,12 @@ import UIKit
 /// Settings › Updates: version, last check, "Check for updates", auto-check, the GitHub token (Keychain),
 /// LiveContainer status and the update log.
 struct UpdateSettingsSection: View {
+    let openUpdate: () -> Void
     @State private var tokenDraft = ""
     @State private var isEditingToken = false
     @State private var isTesting = false
     @State private var tokenMessage: String?
     @State private var tokenMessageIsError = false
-    @State private var isUpdateSheetPresented = false
     @FocusState private var tokenFieldFocused: Bool
 
     var body: some View {
@@ -32,7 +32,7 @@ struct UpdateSettingsSection: View {
             if updater.isUpdateAvailable, let manifest = updater.manifest {
                 Button {
                     Haptics.selection()
-                    isUpdateSheetPresented = true
+                    openUpdate()
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -52,9 +52,7 @@ struct UpdateSettingsSection: View {
                     }
                 }
             } else if updater.installState == .installed {
-                Button {
-                    isUpdateSheetPresented = true
-                } label: {
+                Button(action: openUpdate) {
                     Text("Installed. Restart LiveContainer to finish.")
                         .foregroundStyle(AppColor.accent)
                 }
@@ -84,9 +82,6 @@ struct UpdateSettingsSection: View {
                 ? "\(AppInfo.name) checks \(UpdateConfig.feed.slug) at launch, at most every \(Int(UpdateConfig.autoCheckInterval / 3600)) hours. No account needed."
                 : "\(AppInfo.name) checks \(UpdateConfig.feed.slug) at launch, at most every \(Int(UpdateConfig.autoCheckInterval / 3600)) hours. That repository is still private, so checks only work with a GitHub token that can read it.")
             .foregroundStyle(AppColor.inkSoft)
-        }
-        .sheet(isPresented: $isUpdateSheetPresented, onDismiss: { updater.sheetDidDismiss() }) {
-            UpdateSheet()
         }
 
         Section {

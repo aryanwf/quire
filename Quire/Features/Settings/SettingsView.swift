@@ -4,6 +4,7 @@ struct SettingsView: View {
     let library: LibraryModel
     @Environment(\.dismiss) private var dismiss
     @State private var path: [Page] = []
+    @State private var isUpdatePresented = false
 
     private var fonts: FontImporter { .shared }
 
@@ -58,7 +59,7 @@ struct SettingsView: View {
             .navigationDestination(for: Page.self) { page in
                 switch page {
                 case .updates:
-                    List { UpdateSettingsSection().plainRow() }
+                    List { UpdateSettingsSection { isUpdatePresented = true }.plainRow() }
                         .settingsList()
                         .navigationTitle("Updates")
                         .navigationBarTitleDisplayMode(.inline)
@@ -75,6 +76,8 @@ struct SettingsView: View {
             }
         }
         .tint(AppColor.accent)
+        // Out here and not in the list: there, every row would present a sheet of its own, and they close each other.
+        .sheet(isPresented: $isUpdatePresented, onDismiss: { UpdateManager.shared.sheetDidDismiss() }) { UpdateSheet() }
         .task { await fonts.load() }
         #if targetEnvironment(simulator)
         .onAppear {
