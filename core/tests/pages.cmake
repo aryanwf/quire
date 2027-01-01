@@ -1,0 +1,7 @@
+add_executable(pages_test pages_test.cpp)
+target_link_libraries(pages_test PRIVATE quire_core)
+target_include_directories(pages_test PRIVATE ../src)
+target_include_directories(pages_test SYSTEM PRIVATE "${QUIRE_DEPS}/include")
+target_compile_options(pages_test PRIVATE -Wall -Wextra)
+add_test(NAME pages COMMAND pages_test "${CMAKE_CURRENT_BINARY_DIR}/pages")
+set_tests_properties(pages PROPERTIES TIMEOUT 600)
