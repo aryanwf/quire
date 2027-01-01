@@ -7,6 +7,8 @@ import Glibc
 
 /// Replaces a file in one step: readers see the old file or the new one, never half of either, even after a crash.
 enum AtomicFile {
+    static let draftPrefix = ".draft-"
+
     static func write(_ data: Data, to target: URL) throws {
         try replace(target) { draft in try data.write(to: draft) }
     }
@@ -20,7 +22,7 @@ enum AtomicFile {
 
     private static func replace(_ target: URL, writing write: (URL) throws -> Void) throws {
         // Same folder, because a rename is only atomic within one volume.
-        let draft = target.deletingLastPathComponent().appendingPathComponent(".draft-\(UUID().uuidString)")
+        let draft = target.deletingLastPathComponent().appendingPathComponent(draftPrefix + UUID().uuidString)
         do {
             try write(draft)
             let handle = try FileHandle(forUpdating: draft)

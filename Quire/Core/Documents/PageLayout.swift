@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Pages stacked in one column, each as wide as the screen. Frames are computed once; finding the visible pages is
 /// a binary search, so a document with thousands of pages scrolls like a short one.

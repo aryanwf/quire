@@ -9,10 +9,14 @@ enum DocumentError: Error, Equatable, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notAPDF: return "This file isn't a PDF."
-        case .unreadable(let detail): return "This PDF couldn't be read. (\(detail))"
+        case .unreadable(let detail): return "This PDF couldn't be read: \(Self.ended(detail))"
         case .needsPassword: return "This PDF is locked with a password."
-        case .cannotStore(let detail): return "The file couldn't be stored. (\(detail))"
+        case .cannotStore(let detail): return "The file couldn't be stored: \(Self.ended(detail))"
         }
+    }
+
+    private static func ended(_ detail: String) -> String {
+        detail.hasSuffix(".") ? detail : detail + "."
     }
 }
 
@@ -70,6 +74,13 @@ struct WorkingCopyStore: Sendable {
         where name.hasPrefix(".incoming-") || name.hasPrefix(".removed-") {
             try? fileManager.removeItem(at: root.appendingPathComponent(name))
         }
+        for id in storedIDs() {
+            for folder in [folder(for: id), folder(for: id).appendingPathComponent("Working")] {
+                for name in (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix(AtomicFile.draftPrefix) {
+                    try? fileManager.removeItem(at: folder.appendingPathComponent(name))
+                }
+            }
+        }
     }
 
     func remove(_ id: UUID) throws {
@@ -114,7 +125,8 @@ struct WorkingCopyStore: Sendable {
     }
 
     private func storedFile(in folder: URL) -> String? {
-        ((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []).first { !$0.hasPrefix(".") }
+        ((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .first { !$0.hasPrefix(AtomicFile.draftPrefix) && $0 != ".DS_Store" }
     }
 
     private func requireFile(_ url: URL) throws {
@@ -129,6 +141,9 @@ struct WorkingCopyStore: Sendable {
 
     private static func fileName(for url: URL) -> String {
         let name = url.lastPathComponent
-        return name.lowercased().hasSuffix(".pdf") ? name : name + ".pdf"
+        var stem = name.lowercased().hasSuffix(".pdf") ? String(name.dropLast(4)) : name
+        // File systems limit names to 255 bytes.
+        while stem.utf8.count > 250 { stem.removeLast() }
+        return stem + ".pdf"
     }
 }

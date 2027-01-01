@@ -42,8 +42,13 @@ struct PageTextSearch: Sendable {
         let source = text as NSString
         let start = max(0, range.location - reach)
         let end = min(source.length, NSMaxRange(range) + reach)
-        var before = oneLine(source.substring(with: source.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: range.location - start))))
-        var after = oneLine(source.substring(with: source.rangeOfComposedCharacterSequences(for: NSRange(location: NSMaxRange(range), length: end - NSMaxRange(range)))))
+        func part(_ from: Int, _ to: Int) -> String {
+            // An empty range would be widened to a whole character.
+            guard to > from else { return "" }
+            return oneLine(source.substring(with: source.rangeOfComposedCharacterSequences(for: NSRange(location: from, length: to - from))))
+        }
+        var before = part(start, range.location)
+        var after = part(NSMaxRange(range), end)
         // Cut words are dropped.
         if start > 0 { before = before.firstIndex(of: " ").map { String(before[before.index(after: $0)...]) } ?? "" }
         if end < source.length { after = after.lastIndex(of: " ").map { String(after[..<$0]) } ?? "" }

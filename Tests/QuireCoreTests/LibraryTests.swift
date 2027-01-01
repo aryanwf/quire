@@ -92,12 +92,24 @@ final class LibraryTests: TemporaryFolderTestCase {
         XCTAssertEqual(Set(library.load().map(\.id)), [recent.id, kept.id])
     }
 
+    func testUnusualNamesStayInTheLibrary() throws {
+        for name in ["...And Justice.pdf", ".hidden", String(repeating: "x", count: 253), String(repeating: "é", count: 125) + ".pdf"] {
+            let record = try library.importDocument(at: file(name, "%PDF-" + name))
+            XCTAssertEqual(try Data(contentsOf: library.copy(of: record).working), Data(("%PDF-" + name).utf8), name)
+            XCTAssertTrue(library.load().contains { $0.id == record.id }, name)
+        }
+    }
+
     func testClearsWhatACrashLeftBehind() throws {
         let record = try library.importDocument(at: file("A.pdf"))
+        try write("half", to: "library/\(record.id.uuidString)/Working/.draft-1")
+        try write("half", to: "library/\(record.id.uuidString)/.draft-2")
         try write("half", to: "library/.incoming-1/Original/B.pdf")
         try write("half", to: "library/.removed-1/Original/C.pdf")
         XCTAssertEqual(library.load(), [record])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.root.path), [record.id.uuidString])
+        XCTAssertFalse(exists("library/\(record.id.uuidString)/Working/.draft-1"))
+        XCTAssertFalse(exists("library/\(record.id.uuidString)/.draft-2"))
     }
 
     func testStorageCountsSharedFilesOnce() throws {

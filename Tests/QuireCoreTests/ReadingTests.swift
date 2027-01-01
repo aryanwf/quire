@@ -77,6 +77,13 @@ final class PageTextSearchTests: XCTestCase {
         XCTAssertEqual(PageTextSearch.excerpt(from: text, around: range, reach: 500), .init(before: "The tenant shall pay the ", match: "rent", after: " on the first day of every month."))
     }
 
+    func testExcerptsAtTheEdgesOfAPage() {
+        let range = PageTextSearch("the")!.matches(in: "The tenant")[0]
+        XCTAssertEqual(PageTextSearch.excerpt(from: "The tenant", around: range), .init(before: "", match: "The", after: " tenant"))
+        let last = PageTextSearch("tenant")!.matches(in: "The tenant")[0]
+        XCTAssertEqual(PageTextSearch.excerpt(from: "The tenant", around: last), .init(before: "The ", match: "tenant", after: ""))
+    }
+
     func testFastEnoughForLongDocuments() {
         let page = String(repeating: "The tenant shall pay the rent, café and größe. ", count: 60)
         let search = PageTextSearch("month")!

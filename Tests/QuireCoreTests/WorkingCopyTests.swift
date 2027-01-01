@@ -61,6 +61,7 @@ final class ContrastTests: XCTestCase {
             }
         }
         XCTAssertGreaterThanOrEqual(contrast(Palette.oxbloodDark, Palette.ink), 7)
+        XCTAssertGreaterThanOrEqual(contrast(Palette.paper, Palette.oxbloodFillDark), 7)
         XCTAssertGreaterThanOrEqual(contrast(Palette.stone, Palette.paper), 3, "large text only")
     }
 }

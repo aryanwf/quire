@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// What finding one's way around a document needs beyond drawing its pages. Separate from `OpenDocument`, so an
 /// engine without text search still works: the reader then leaves those controls out.
