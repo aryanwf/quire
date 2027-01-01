@@ -1,5 +1,7 @@
-import CoreGraphics
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// What the app needs from a PDF engine. The interface knows only these protocols, so the engine behind them
 /// can be replaced by changing `DocumentEngines.current`.
@@ -14,7 +16,34 @@ protocol OpenDocument: AnyObject, Sendable {
     var textEditor: (any TextEditor)? { get }
 
     /// Draws a page `pixelWidth` pixels wide.
+    /// The image can be smaller than asked for, because a page isn't drawn with more pixels than `DrawingLimits` allows.
     func renderPage(_ index: Int, pixelWidth: Int) async throws -> CGImage
+
+    /// Draws only `region` of a page that is `pixelWidth` pixels wide, for zooming in. The region is in those
+    /// pixels, from the top left, and is cut at the edges of the page.
+    func renderRegion(_ region: CGRect, ofPage index: Int, pixelWidth: Int) async throws -> CGImage
+}
+
+extension OpenDocument {
+    func renderRegion(_ region: CGRect, ofPage index: Int, pixelWidth: Int) async throws -> CGImage {
+        let page = try await renderPage(index, pixelWidth: pixelWidth)
+        guard page.width == pixelWidth, let part = page.cropping(to: region.integral) else {
+            throw DocumentError.unreadable("this part of page \(index + 1) couldn't be drawn")
+        }
+        return part
+    }
+
+    /// The full editing model, for engines that have one.
+    var lineEditor: (any LineEditor)? { textEditor as? any LineEditor }
+}
+
+enum DrawingLimits {
+    /// A whole page, 4 bytes each. Zooming further needs regions.
+    static let pagePixels = 16_000_000
+    /// One region. About two iPhone screens.
+    static let regionPixels = 8_000_000
+    /// The widest a page can be while drawing regions of it.
+    static let pageSide = 60_000
 }
 
 protocol TextEditor: AnyObject, Sendable {
@@ -44,5 +73,5 @@ enum TextEditResult: Equatable, Sendable {
 }
 
 enum DocumentEngines {
-    static let current: any DocumentEngine = PDFKitStandInEngine()
+    static let current: any DocumentEngine = QuireEngine()
 }

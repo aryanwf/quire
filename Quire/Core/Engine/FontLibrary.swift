@@ -1,0 +1,207 @@
+import Foundation
+
+/// A place fonts come from. Called on the engine's thread.
+protocol FontProvider: Sendable {
+    func faces() -> [FontFace]
+    /// Also finds a font that `faces` can't list.
+    func face(named postScriptName: String) -> FontFace?
+    /// A complete TrueType or OpenType file with just this font.
+    func data(for face: FontFace) throws -> Data
+}
+
+extension FontProvider {
+    func face(named postScriptName: String) -> FontFace? {
+        faces().first { $0.postScriptName == postScriptName }
+    }
+}
+
+/// Fonts the engine may use when a document's own font lacks a letter.
+final class FontLibrary: Sendable {
+    let imported: FontFolder
+    private let providers: [any FontProvider]
+
+    /// The user's own files come first, then the iPhone's fonts, then the app's.
+    init(imported: FontFolder, others: [any FontProvider]) {
+        self.imported = imported
+        providers = [imported] + others
+    }
+
+    func faces() -> [FontFace] { providers.flatMap { $0.faces() } }
+
+    func data(for face: FontFace) throws -> Data {
+        for provider in providers {
+            if let data = try? provider.data(for: face) { return data }
+        }
+        throw EngineError.unusableFont("\(face.fullName) can't be read.")
+    }
+
+    /// Fonts with the name a PDF gives its font. The engine still compares outlines and widths before it believes
+    /// that they are the same.
+    func fullVersions(of pdfFontName: String) -> [FontFace] {
+        guard !pdfFontName.isEmpty else { return [] }
+        let spellings = [pdfFontName, pdfFontName.replacingOccurrences(of: ",", with: "-")]
+        let wanted = Self.plain(pdfFontName)
+        var found: [FontFace] = []
+        for provider in providers {
+            let listed = provider.faces().filter {
+                !wanted.isEmpty && [$0.postScriptName, $0.fullName].contains { Self.plain($0) == wanted }
+            }
+            found += listed.isEmpty ? spellings.compactMap { provider.face(named: $0) }.prefix(1) : listed.prefix(2)
+        }
+        return found
+    }
+
+    /// Fonts worth comparing when letters are missing, one per family. The engine ranks them by their shapes.
+    func suggestions(for pdfFontName: String, limit: Int = 10) -> [FontFace] {
+        let traits = NameTraits(pdfFontName)
+        func distance(_ face: FontFace) -> Int {
+            var distance = abs(face.weight - traits.weight) / 100
+            if face.isItalic != traits.isItalic { distance += 6 }
+            if face.isMonospaced != traits.isMonospaced { distance += 5 }
+            if let style = traits.style, face.style != .unknown, face.style != style { distance += 4 }
+            if face.origin == .installed, !Self.latinFamilies.contains(face.familyName) { distance += 20 }
+            return distance
+        }
+        var families = Set<String>()
+        return faces().map { (face: $0, distance: distance($0)) }
+            .filter { $0.distance < 20 }
+            .sorted { ($0.distance, $0.face.id) < ($1.distance, $1.face.id) }
+            .filter { families.insert($0.face.familyName).inserted }
+            .prefix(limit).map(\.face)
+    }
+
+    /// The same comparison as the engine's: no punctuation, case, or the endings that only some names have.
+    private static func plain(_ name: String) -> String {
+        var name = String(name.unicodeScalars.filter { $0.isASCII && ($0.properties.isAlphabetic || $0.properties.numericType != nil) }).lowercased()
+        for ending in ["regular", "mt", "ps"] where name.hasSuffix(ending) { name.removeLast(ending.count) }
+        return name
+    }
+
+    /// Text families on the iPhone. The others are for one script or for display.
+    private static let latinFamilies: Set<String> = [
+        "American Typewriter", "Arial", "Avenir", "Avenir Next", "Avenir Next Condensed", "Baskerville", "Bodoni 72", "Charter",
+        "Cochin", "Copperplate", "Courier", "Courier New", "Didot", "Futura", "Georgia", "Gill Sans", "Helvetica",
+        "Helvetica Neue", "Hoefler Text", "Iowan Old Style", "Menlo", "Optima", "Palatino", "Rockwell", "Seravek",
+        "Times", "Times New Roman", "Trebuchet MS", "Verdana"
+    ]
+
+    private struct NameTraits {
+        var weight = 400
+        var isItalic = false
+        var isMonospaced = false
+        var style: FontFace.Style?
+
+        init(_ name: String) {
+            let name = name.lowercased()
+            func has(_ words: String...) -> Bool { words.contains { name.contains($0) } }
+            if has("black", "heavy") { weight = 900 }
+            else if has("semibold", "demi") { weight = 600 }
+            else if has("bold", "cmbx") { weight = 700 }
+            else if has("medium") { weight = 500 }
+            else if has("light") { weight = 300 }
+            isItalic = has("italic", "oblique", "cmti", "cmsl")
+            isMonospaced = has("mono", "courier", "consol", "typewriter", "cmtt", "menlo")
+            if has("sans", "helvetica", "arial", "calibri", "verdana", "segoe", "roboto", "frutiger", "myriad", "univers") {
+                style = .sansSerif
+            } else if has("serif", "times", "roman", "garamond", "georgia", "minion", "cambria", "palatino", "book", "cmr", "cmbx", "cmti") {
+                style = .serif
+            }
+        }
+    }
+}
+
+/// Font files in one folder: the app's own, or the ones the user imported.
+final class FontFolder: FontProvider, @unchecked Sendable {
+    private struct Entry {
+        let face: FontFace
+        let file: URL
+    }
+
+    static let largestFile = 60 << 20
+
+    let folder: URL
+    let origin: FontFace.Origin
+    private let lock = NSLock()
+    private var known: [Entry]?
+
+    init(_ folder: URL, origin: FontFace.Origin) {
+        self.folder = folder
+        self.origin = origin
+    }
+
+    func faces() -> [FontFace] { entries().map(\.face) }
+
+    func data(for face: FontFace) throws -> Data {
+        guard let entry = entries().first(where: { $0.face == face }) else {
+            throw EngineError.unusableFont("\(face.fullName) isn't here any more.")
+        }
+        let fonts = try FontFile.all(in: Data(contentsOf: entry.file))
+        guard let font = fonts.first(where: { (try? $0.face(origin: origin)) == face }) else {
+            throw EngineError.unusableFont("\(face.fullName) can't be read.")
+        }
+        return font.data()
+    }
+
+    /// Copies a font file the user picked. Returns the fonts in it.
+    func add(_ source: URL) throws -> [FontFace] {
+        let scoped = source.startAccessingFile()
+        defer { if scoped { source.stopAccessingFile() } }
+        let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size <= Self.largestFile else { throw EngineError.unusableFont("This font file is too large.") }
+        let data = try Data(contentsOf: source)
+        let faces = try FontFile.all(in: data).map { try $0.face(origin: origin) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let isFont = ["ttf", "otf", "ttc", "otc"].contains(source.pathExtension.lowercased())
+        // A newer import replaces fonts of the same name, so that a name always means one file.
+        for entry in entries() where faces.contains(where: { $0.postScriptName == entry.face.postScriptName }) {
+            try? FileManager.default.removeItem(at: entry.file)
+        }
+        try data.write(to: folder.appendingPathComponent("\(UUID().uuidString).\(isFont ? source.pathExtension : "ttf")"), options: .atomic)
+        lock.withLock { known = nil }
+        return faces
+    }
+
+    /// Removes the file, with every font in it.
+    func remove(_ face: FontFace) throws {
+        guard let entry = entries().first(where: { $0.face == face }) else { return }
+        try FileManager.default.removeItem(at: entry.file)
+        lock.withLock { known = nil }
+    }
+
+    private func entries() -> [Entry] {
+        lock.withLock {
+            if let known { return known }
+            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            let found = files.filter { ["ttf", "otf", "ttc", "otc"].contains($0.pathExtension.lowercased()) }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+                .flatMap { file -> [Entry] in
+                    guard let data = try? Data(contentsOf: file), let fonts = try? FontFile.all(in: data) else { return [] }
+                    return fonts.compactMap { font in (try? font.face(origin: origin)).map { Entry(face: $0, file: file) } }
+                }
+            known = found
+            return found
+        }
+    }
+}
+
+private extension URL {
+    #if canImport(ObjectiveC)
+    func startAccessingFile() -> Bool { startAccessingSecurityScopedResource() }
+    func stopAccessingFile() { stopAccessingSecurityScopedResource() }
+    #else
+    func startAccessingFile() -> Bool { false }
+    func stopAccessingFile() {}
+    #endif
+}
+
+extension FontLibrary {
+    static let standard: FontLibrary = {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        var others: [any FontProvider] = []
+        #if canImport(CoreText)
+        others.append(InstalledFonts())
+        #endif
+        if let bundled = Bundle.main.resourceURL { others.append(FontFolder(bundled, origin: .bundled)) }
+        return FontLibrary(imported: FontFolder(support.appendingPathComponent("Fonts", isDirectory: true), origin: .imported), others: others)
+    }()
+}
