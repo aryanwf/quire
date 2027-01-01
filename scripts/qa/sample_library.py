@@ -470,8 +470,17 @@ def editing(folder):
     page.parts.append(b"q 0.866 0.5 -0.5 0.866 330 150 cm BT /B 22 Tf 0.43 0.12 0.16 rg 0 0 Td (Save the date) Tj ET Q")
     page.parts.append(b"q 0 1 -1 0 560 300 cm BT /N 12 Tf 0.3 0.3 0.3 rg 0 0 Td (Sideways in the margin) Tj ET Q")
     picture = Page(A4)
-    rows = b"".join(bytes(0xFF if (x // 3 + y // 5) % 4 else 0x3C for x in range(16)) for y in range(160))
-    picture.parts.append(b"q 595 0 0 842 0 0 cm BI /W 128 /H 160 /BPC 1 /CS /G /F /AHx ID " + rows.hex().encode() + b"> EI Q")
+    # A scan: grey paper with something like typed lines on it.
+    rng, rows = random.Random(5), []
+    for y in range(168):
+        row = [0xE6 + rng.randrange(8) for _ in range(119)]
+        if 24 <= y < 130 and y % 7 < 2:
+            edge = 100 if y // 7 % 4 else 60
+            for x in range(16, edge):
+                if (x * 7 + y // 7 * 5) % 23 > 3:
+                    row[x] = 0x50 + rng.randrange(60)
+        rows.append(bytes(row))
+    picture.parts.append(b"q 595 0 0 842 0 0 cm BI /W 119 /H 168 /BPC 8 /CS /G /F /AHx ID " + b"".join(rows).hex().encode() + b"> EI Q")
     shapes = Page(A4)
     shapes.circle(300, 400, 120, (0.43, 0.12, 0.16))
     write(folder / "Letter to the Society.pdf", [page, picture, shapes])

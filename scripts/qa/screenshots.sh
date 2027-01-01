@@ -173,19 +173,21 @@ fill "$work/editing" 8
 letter="Letter to the Society"
 editor() { # seconds, name, arguments...
   local seconds="$1" name="$2"; shift 2
-  shot "$seconds" "$name" -document "$letter" -screenshot edit "$@"
+  shot "$seconds" "$name" -document "$letter" -page 1 -screenshot edit "$@"
 }
 dear="Dear members of the society,"
 for mode in light dark large; do
   [[ "$mode" != dark ]] || xcrun simctl ui "$device" appearance dark
   [[ "$mode" != large ]] || xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
   editor 5 "$mode-editor-mode"
+  shot 6 "$mode-select" -document "$letter" -page 1 -screenshot select -line "autumn"
   editor 7 "$mode-editor-open" -line "$dear"
   editor 8 "$mode-editor-typing" -line "$dear" -text "Dear friends of the society,"
   editor 8 "$mode-editor-missing" -line "$dear" -text "Dear Quiet members,"
   editor 9 "$mode-editor-matched" -line "$dear" -text "Dear Quiet members," -match YES
+  editor 8 "$mode-editor-style" -line "$dear" -text "Dear friends of the society," -styling YES
   editor 9 "$mode-editor-asking" -line "Seats 24" -text "Seats 24 and standing room" -done YES
-  editor 5 "$mode-editor-picture" -page 2 -tap YES
+  shot 5 "$mode-editor-picture" -document "$letter" -page 2 -screenshot edit -tap YES
   xcrun simctl ui "$device" appearance light
   xcrun simctl ui "$device" content_size large
 done
@@ -195,18 +197,17 @@ editor 8 light-editor-turned -line "Save the date" -text "Save that date"
 editor 8 light-editor-sideways -line "Sideways in the margin" -text "Sideways at the edge"
 editor 8 light-editor-tiny -line "Printed by the society. Not for sale. All rights with the authors." -text "Printed by the society. Not for sale."
 editor 8 light-editor-underlined -line "Underlined words keep their line." -text "Underlined words keep."
-editor 8 light-editor-size -line "$dear" -size 19
-editor 8 light-editor-colour -line "$dear" -color 6E1F2A
+editor 8 light-editor-restyled -line "$dear" -size 19 -color 6E1F2A -styling YES
 editor 8 light-editor-too-long -line "$dear" -text "Dear members of the society, and dear friends of the members of the society, and all others in the mill"
 editor 8 light-landscape-editor -line "$dear" -text "Dear friends of the society," -landscape YES
-editor 5 light-editor-shapes -page 3 -tap YES
+shot 5 light-editor-shapes -document "$letter" -page 3 -screenshot edit -tap YES
 shot 8 light-editor-turned-page -document "$mixed" -page 3 -screenshot edit -line "Turned by 90 degrees" -text "Turned by 90"
 shot 9 light-editor-signed -document "Agreement" -screenshot edit -line "The fee is 400 a year." -text "The fee is 500 a year." -done YES
-shot 10 light-editor-applied -document "$letter" -screenshot edited -line "$dear" -text "Dear friends of the society,"
-shot 6 light-editor-compare -document "$letter" -screenshot compare
-shot 6 light-history -document "$letter" -screenshot history
+shot 10 light-editor-applied -document "$letter" -page 1 -screenshot edited -line "$dear" -text "Dear friends of the society,"
+shot 6 light-editor-compare -document "$letter" -page 1 -screenshot compare
+shot 6 light-history -document "$letter" -page 1 -screenshot history
 xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
-shot 6 large-history -document "$letter" -screenshot history
+shot 6 large-history -document "$letter" -page 1 -screenshot history
 xcrun simctl ui "$device" content_size large
 
 # Protected files and the user's own fonts.
