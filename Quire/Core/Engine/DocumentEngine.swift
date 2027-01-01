@@ -26,6 +26,8 @@ extension OpenDocument {
     var readOnlyReason: String? { nil }
     /// The full editing model, for engines that have one.
     var lineEditor: (any LineEditor)? { textEditor as? any LineEditor }
+    /// For pen, highlights, notes, shapes and stamps.
+    var marker: (any DocumentMarker)? { textEditor as? any DocumentMarker }
 }
 
 enum DrawingLimits {

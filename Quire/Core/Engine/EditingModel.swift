@@ -42,6 +42,8 @@ struct EditingState: Equatable, Sendable {
     let isSigned: Bool
     /// false when the file's author forbids changes. The owner password lifts that, see `PDFUnlocker`.
     let isEditingAllowed: Bool
+    /// Something worth telling about the last step, as a sentence.
+    var note: String?
 }
 
 struct EditablePage: Sendable {

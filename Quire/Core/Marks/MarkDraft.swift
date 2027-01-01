@@ -32,6 +32,8 @@ struct MarkDraft: Equatable, Sendable {
     private(set) var undone = 0
     /// Storing was tried without anybody asking. It isn't tried again like that, in case it is what ends the app.
     private(set) var isTried = false
+    /// Somebody agreed that the document's signature becomes invalid.
+    private(set) var breaksSignature = false
     /// The pages as they were drawn on.
     private(set) var sizes: [Int: CGSize] = [:]
     private var next = 0
@@ -128,7 +130,7 @@ struct MarkDraft: Equatable, Sendable {
         guard !made.isEmpty || (includingUndone && !undone.isEmpty) else { return nil }
         let first = MarkBatch.limited(made), rest = first.count == made.count ? MarkBatch.limited(undone, after: first) : []
         storing = Set((first + rest).map(\.number))
-        return MarkBatch(draft: id, base: base, made: first, undone: rest)
+        return MarkBatch(draft: id, base: base, made: first, undone: rest, breaksSignature: breaksSignature)
     }
 
     /// Storing didn't work, and nothing was changed.
@@ -147,6 +149,13 @@ struct MarkDraft: Equatable, Sendable {
     mutating func noteTrying() {
         isTried = true
         unwritten.append(Line(isTried: true))
+    }
+
+    /// After asking. Kept with the draft, in case the app ends before the marks are stored.
+    mutating func allowBreakingSignature() {
+        guard !breaksSignature else { return }
+        breaksSignature = true
+        unwritten.append(Line(breaksSignature: true))
     }
 
     private mutating func keep(_ isKept: (Entry) -> Bool) {
@@ -200,12 +209,14 @@ struct MarkDraft: Equatable, Sendable {
         var size: CGSize?
         var undone: Int?
         var isTried: Bool?
+        var breaksSignature: Bool?
     }
 
     fileprivate var lines: [Line] {
         [Line(start: .init(id: id, base: base, order: order, next: next))]
             + entries.map { Line(entry: $0, size: sizes[$0.change.page]) }
             + (undone > 0 ? [Line(undone: undone)] : []) + (isTried ? [Line(isTried: true)] : [])
+            + (breaksSignature ? [Line(breaksSignature: true)] : [])
     }
 
     fileprivate init?(_ lines: [Line], length: UInt64) {
@@ -224,6 +235,7 @@ struct MarkDraft: Equatable, Sendable {
             }
             if let count = line.undone { undone = min(max(count, 0), entries.count) }
             if let isTried = line.isTried { self.isTried = isTried }
+            if line.breaksSignature == true { breaksSignature = true }
         }
         written = length
     }
@@ -235,6 +247,8 @@ struct MarkBatch: Equatable, Sendable {
     let base: String
     let made: [MarkDraft.Entry]
     let undone: [MarkDraft.Entry]
+    /// See `MarkDraft.allowBreakingSignature`.
+    let breaksSignature: Bool
 
     /// A batch takes one call of the engine and may become one version, so it has an end. See `VersionLimits`.
     static let mostChanges = 200
@@ -250,7 +264,7 @@ struct MarkBatch: Equatable, Sendable {
     }
 
     /// These and everything that has to do with the same marks: a stroke can't be stored without the word it belongs to.
-    static func related(to numbers: Set<Int>, in entries: [MarkDraft.Entry]) -> Set<Int> {
+    static func related(to numbers: Set<Int>, in entries: some Sequence<MarkDraft.Entry>) -> Set<Int> {
         let byNumber = Dictionary(uniqueKeysWithValues: entries.map { ($0.number, $0.change) })
         return Set(MarkPlan.related(to: numbers, in: byNumber))
     }

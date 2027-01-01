@@ -41,12 +41,91 @@ struct EditSaver: Sendable {
     /// Like `redo`, `restore` and `restoreOriginal`, this throws `EngineError.needsReopening` and changes nothing when the
     /// open document can't show the other state, for example because pages were added. Then call the function of the same
     /// name of `VersionStore`, and open the document again.
+    ///
+    /// A step back to a stroke of the pen makes the file again, from the version before the marks. If that can't be done,
+    /// undo goes on to the nearest state before it, redo to the next one that can be had, and `EditingState.note` says so.
     func undo() async throws -> EditingState {
-        try await show(versions.undoFile()) { try versions.undo() }
+        try await step(to: { try versions.undoTarget(skipping: $0) }) { try versions.undo(to: $0, skipping: $1) }
     }
 
     func redo() async throws -> EditingState {
-        try await show(versions.redoFile()) { try versions.redo() }
+        try await step(to: { try versions.redoTarget(skipping: $0) }) { try versions.redo(to: $0, skipping: $1) }
+    }
+
+    /// The same while the document isn't open. false when there is no such step. Marks that were left over are stored first,
+    /// because they were made on the pages as they are now, and are the newest steps.
+    static func undo(closed copy: WorkingCopy) async throws -> Bool {
+        let versions = VersionStore(copy: copy)
+        return try await withoutCancellation {
+            _ = await MarkSaver.finish(copy, includingUndone: true)
+            guard let found = try await find(versions.undoTarget) else { return false }
+            defer { found.cleanUp() }
+            return try versions.undo(to: found.file, skipping: found.skipped)
+        }
+    }
+
+    static func redo(closed copy: WorkingCopy) async throws -> Bool {
+        let versions = VersionStore(copy: copy)
+        return try await withoutCancellation {
+            _ = await MarkSaver.finish(copy, includingUndone: true)
+            guard let found = try await find(versions.redoTarget) else { return false }
+            defer { found.cleanUp() }
+            return try versions.redo(to: found.file, skipping: found.skipped)
+        }
+    }
+
+    private struct Found: Sendable {
+        let target: HistoryTarget
+        /// How many states before it couldn't be had.
+        let skipped: Int
+        /// Ready to be shown.
+        let file: URL
+
+        /// A file that was made for this step isn't needed any longer.
+        func cleanUp() { if file != target.file { try? FileManager.default.removeItem(at: file) } }
+    }
+
+    private static func find(_ target: (Int) throws -> HistoryTarget?, order: [Int]?? = nil) async throws -> Found? {
+        var skipped = 0, problem: (any Error)?
+        while true {
+            do {
+                guard let found = try target(skipped) else { break }
+                if let order, found.order != order { throw EngineError.needsReopening }
+                return Found(target: found, skipped: skipped, file: try await found.make())
+            } catch where isLasting(error) {
+                problem = problem ?? error
+                skipped += 1
+            }
+        }
+        guard let problem else { return nil }
+        throw EngineError.refused("The marks of this step can't be made again. \(problem.localizedDescription)")
+    }
+
+    /// Whether trying again would end the same way. A full disk is no reason to give up a state.
+    private static func isLasting(_ error: any Error) -> Bool {
+        switch error {
+        case is MarkRefusal, is DocumentError: return true
+        case EngineError.refused, EngineError.failedCheck, EngineError.needsConsent, EngineError.notAllowed: return true
+        default: return false
+        }
+    }
+
+    private func step(
+        to target: @escaping @Sendable (Int) throws -> HistoryTarget?, storing store: @escaping @Sendable (URL, Int) throws -> Bool
+    ) async throws -> EditingState {
+        try await withoutCancellation {
+            // Bookmarks and the place in the book have to follow their pages.
+            guard let found = try await Self.find(target, order: .some(versions.pageOrder())) else { return withStoredSteps(try await editor.state()) }
+            defer { found.cleanUp() }
+            var state = try await editor.replace(with: found.file)
+            try await orTakeBack { _ = try store(found.file, found.skipped) }
+            state = withStoredSteps(state)
+            if found.skipped > 0 {
+                let steps = found.skipped == 1 ? "one step" : "\(found.skipped) steps"
+                state.note = "The marks of \(steps) couldn't be made again, so this is the nearest state."
+            }
+            return state
+        }
     }
 
     func restore(_ version: DocumentVersion) async throws -> EditingState {
@@ -115,7 +194,26 @@ extension PDFUnlocker {
     }
 }
 
+extension HistoryTarget {
+    /// The state as a file: the version itself, or a new file with its marks, to be removed afterwards. The engine makes
+    /// the same of them every time, and checks it again.
+    func make() async throws -> URL {
+        guard !changes.isEmpty else { return file }
+        let document = try await QuireEngine().openDocument(file)
+        guard let marker = document.marker else { throw DocumentError.unreadable(document.readOnlyReason ?? "it can't be changed") }
+        _ = try await marker.apply(changes, accepting: breaksSignature ? .breakSignature : [])
+        let made = PageSaver.newDraft()
+        do {
+            try await document.save(to: made)
+        } catch {
+            try? FileManager.default.removeItem(at: made)
+            throw error
+        }
+        return made
+    }
+}
+
 /// Runs to the end, also when whoever waits for it is gone. Off the main thread.
-private func withoutCancellation<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+func withoutCancellation<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
     try await Task.detached(priority: .userInitiated) { try await work() }.value
 }
