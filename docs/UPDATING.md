@@ -21,7 +21,7 @@ Documents and settings live outside the app folder and aren't touched.
 
 `Config/App.xcconfig` is the only place that names the feed. The app gets it through `Info.plist`, the workflow through `scripts/release/config.py`.
 
-The feed repo is private, so GitHub answers 404 to anonymous requests. The app says so and carries on. A token entered in Settings › Updates does work: the app then uses the GitHub API, which serves private release assets. It needs a fine-grained token limited to the feed repo with read-only access to Contents. The direct IPA link, LiveContainer's install link and the SideStore source can't use a token and need a public feed.
+The feed is public, so checks and downloads need no account. A GitHub token in Settings › Updates is optional: it sends checks through the GitHub API, which helps on networks that share one address.
 
 To publish to a separate public repo:
 
@@ -29,5 +29,7 @@ To publish to a separate public repo:
 2. Set `UPDATE_FEED_REPO` (and `UPDATE_FEED_OWNER` if it differs) and `UPDATE_FEED_ACCESS = public`.
 3. Add a secret `FEED_TOKEN`, a fine-grained token with write access to that repo's Contents.
 
-If this repo itself becomes public, only `UPDATE_FEED_ACCESS` changes. Installed copies keep using the feed they were built with, so the first build with a new feed has to be installed by hand, or through the old feed with a token.
+`UPDATE_FEED_ACCESS = private` is for a feed that needs a token. The direct IPA link, LiveContainer's install link and the SideStore source can't use one.
+
+Installed copies keep the feed they were built with, so the first build with a new feed has to be installed by hand, or through the old feed.
 Release notes are made from commit subjects and become visible with the feed.

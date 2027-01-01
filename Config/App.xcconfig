@@ -9,6 +9,6 @@ UPDATE_FEED_REPO = quire
 UPDATE_FEED_TAG = latest
 UPDATE_FEED_IPA = Quire.ipa
 // "public" or "private". Changes only what the app says and which install links it offers.
-UPDATE_FEED_ACCESS = private
+UPDATE_FEED_ACCESS = public
 
 PRODUCT_BUNDLE_IDENTIFIER = $(APP_BUNDLE_ID)
