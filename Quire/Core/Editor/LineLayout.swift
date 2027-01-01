@@ -85,6 +85,15 @@ struct LineLayout: Equatable, Sendable {
         Caret(point: CGPoint(x: place.end.x + direction.x * distance, y: place.end.y + direction.y * distance), up: place.up)
     }
 
+    /// Where carets can stand: the offset, and how far along the line that is.
+    var columns: [(offset: Int, distance: CGFloat)] {
+        let first = stops[0].caret, size = max(hypot(first.up.x, first.up.y), 0.0001)
+        return stops.map { stop in
+            let x = stop.caret.point.x - first.point.x, y = stop.caret.point.y - first.point.y
+            return (stop.offset, (x * -first.up.y + y * first.up.x) / size)
+        }
+    }
+
     func caret(at offset: Int) -> Caret {
         (stops.last { $0.offset <= offset } ?? stops[0]).caret
     }

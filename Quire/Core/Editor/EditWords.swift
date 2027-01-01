@@ -77,12 +77,12 @@ struct EditNote: Equatable, Identifiable, Sendable {
     static func notes(for plan: EditPlan) -> [EditNote] {
         guard plan.canApply else { return [] }
         let sentences: [(EditConsequences, EditConsent, String)] = [
-            (.runsOverContent, .runOverContent, "The new text runs over other content."),
-            (.breaksSignature, .breakSignature, "This document is signed. A change makes the signature invalid."),
-            (.widerThanColumn, [], "The line becomes wider than the ones around it."),
-            (.decorationStays, [], "The line under the text keeps its length."),
-            (.fontNotInFile, [], "The font isn't in the file, so other apps may show another one."),
-            (.unconfirmedLetter, [], "Only the file itself says which letter a new shape is. Look at it closely.")
+            (.runsOverContent, .runOverContent, "The text runs over something else."),
+            (.breaksSignature, .breakSignature, "This breaks the digital signature."),
+            (.widerThanColumn, [], "Wider than the lines around it."),
+            (.decorationStays, [], "The underline keeps its length."),
+            (.fontNotInFile, [], "Other apps may show another font, because it isn't in the file."),
+            (.unconfirmedLetter, [], "Check the new letters. Only the file says what they are.")
         ]
         return sentences.filter { plan.consequences.contains($0.0) }
             .map { EditNote(text: $0.2, needsConsent: !$0.1.isEmpty && !plan.requiredConsent.isDisjoint(with: $0.1)) }
@@ -93,8 +93,8 @@ struct EditNote: Equatable, Identifiable, Sendable {
 enum EditRefusal {
     static func sentence(for kind: EditablePage.Kind) -> String {
         switch kind {
-        case .scan: return "This page is a picture. Its words can't be changed yet."
-        case .artwork: return "The words on this page are drawn as shapes, so they can't be changed."
+        case .scan: return "This page is a picture, so its words can't be changed yet."
+        case .artwork: return "The words here are drawn as shapes, so they can't be changed."
         case .empty: return "This page is empty."
         case .text: return "There is no text here."
         }

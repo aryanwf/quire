@@ -81,6 +81,18 @@ struct PageLayout: Equatable, Sendable {
 }
 
 enum PageGeometry {
+    /// The way back for a point: from fractions of the page as displayed to the page's own space.
+    static func own(_ point: CGPoint, cropBox: CGRect, rotation: Int) -> CGPoint {
+        let x = point.x, y = point.y, u: CGFloat, v: CGFloat
+        switch ((rotation % 360) + 360) % 360 {
+        case 90: (u, v) = (y, x)
+        case 180: (u, v) = (1 - x, y)
+        case 270: (u, v) = (1 - y, 1 - x)
+        default: (u, v) = (x, 1 - y)
+        }
+        return CGPoint(x: cropBox.minX + u * cropBox.width, y: cropBox.minY + v * cropBox.height)
+    }
+
     /// Converts a rectangle from a page's own space (origin bottom left, before rotation) to points from the top left
     /// of the page as displayed.
     static func displayed(_ rect: CGRect, cropBox: CGRect, rotation: Int) -> CGRect {

@@ -55,6 +55,7 @@ final class LineSession {
     /// The result for everything typed so far has been checked.
     private(set) var isSettled = false
     private var draft: Draft
+    private var setAside: Draft?
 
     var text: String { draft.text }
     var options: EditOptions { draft.options }
@@ -105,7 +106,11 @@ final class LineSession {
 
     func choose(_ anchor: LineAnchor) { change { $0.options.anchor = anchor } }
     func choose(_ match: FontFace?) { change { $0.options.match = match } }
-    func choose(size: Double?) { change { $0.options.size = size } }
+    func choose(size: Double?) {
+        // NaN isn't equal to itself, so it would never be done.
+        if let size, !size.isFinite { return }
+        change { $0.options.size = size }
+    }
     func choose(color: UInt32?) { change { $0.options.color = color } }
 
     /// The fonts to complete or match with have changed.
@@ -164,10 +169,27 @@ final class LineSession {
         }
     }
 
-    /// Takes back the question, to go on typing.
-    func reconsider() {
-        if phase == .asking { phase = .typing }
+    /// The line as it is in the document again. What was typed stays at hand, in case that was a slip.
+    func putBack() {
+        guard acceptsChanges, isChanged else { return }
+        setAside = draft
+        change {
+            $0.text = line.text
+            $0.options = EditOptions()
+        }
+        selection = text.utf16.count..<text.utf16.count
     }
+
+    func bringBack() {
+        guard acceptsChanges, let words = setAside else { return }
+        change {
+            $0.text = words.text
+            $0.options = words.options
+        }
+        selection = text.utf16.count..<text.utf16.count
+    }
+
+    var canBringBack: Bool { setAside != nil && !isChanged }
 
     func cancel() {
         guard phase != .saving else { return }
@@ -215,6 +237,8 @@ final class LineSession {
         body(&next)
         guard next != draft else { return }
         draft = next
+        // Also when a letter was typed and taken back: what is shown may be from in between.
+        done = nil
         phase = .typing
         problem = nil
         update()

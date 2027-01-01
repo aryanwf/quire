@@ -18,6 +18,8 @@ final class LineLayoutTests: XCTestCase {
         let layout = try XCTUnwrap(layout("Qui", ["Q", "u", "i"]))
         XCTAssertEqual((0...3).map { layout.caret(at: $0).point.x }, [50, 55, 60, 65])
         XCTAssertEqual(layout.caret(at: 99).point.x, 65)
+        XCTAssertEqual(layout.columns.map(\.offset), [0, 1, 2, 3])
+        XCTAssertEqual(layout.columns.map(\.distance), [0, 5, 10, 15])
         XCTAssertEqual(layout.offset(nearest: CGPoint(x: 56, y: 97)), 1)
         XCTAssertEqual(layout.offset(nearest: CGPoint(x: -500, y: 0)), 0)
         XCTAssertEqual(layout.offset(nearest: CGPoint(x: 500, y: 0)), 3)
@@ -44,6 +46,7 @@ final class LineLayoutTests: XCTestCase {
         XCTAssertEqual(layout.caret(at: 2).point.y, 110, accuracy: 0.001)
         XCTAssertGreaterThan(layout.caret(at: 3).point.y, 111)
         XCTAssertEqual(layout.caret(at: 3).point.x, 50, accuracy: 0.001)
+        XCTAssertEqual(layout.columns[1].distance, 5, accuracy: 0.001)
         XCTAssertEqual(layout.offset(nearest: CGPoint(x: 53, y: 104)), 1)
     }
 
@@ -232,6 +235,40 @@ final class LineSessionTests: EngineTestCase {
         }
     }
 
+    func testSizeAndColourAreStoredWithTheText() async throws {
+        let (session, document) = try await begin()
+        session.choose(size: 18)
+        session.choose(color: 0x6E1F2A)
+        XCTAssertTrue(session.isChanged)
+        await session.settle()
+        XCTAssertEqual(session.picture?.kind, .checked)
+        type("Invoice total 345", session)
+        await session.finish()
+        XCTAssertEqual(session.phase, .closed, session.problem ?? session.refusal ?? "")
+        let reopened = try await QuireEngine(fonts: appFonts()).openDocument(copy.working)
+        let line = try await line("Invoice total 345", in: reopened)
+        XCTAssertEqual(line.fontSize, 18, accuracy: 0.01)
+        XCTAssertEqual(line.color, 0x6E1F_2AFF)
+        XCTAssertEqual(line.fontName, "InstrumentSans-Regular")
+        XCTAssertEqual(line.baselineStart.x, 72, accuracy: 0.01)
+        let others = try await document.page(0).lines.filter { $0.text != line.text }
+        XCTAssertEqual(others.map(\.fontSize), [30, 14, 14])
+        XCTAssertEqual(Set(others.map(\.color)), [0x0000_00FF])
+    }
+
+    func testAnAbsurdSizeIsRefused() async throws {
+        let (session, _) = try await begin()
+        for size in [0.2, 400, 5000, -3] {
+            session.choose(size: size)
+            await session.settle()
+            XCTAssertNotNil(session.refusal, "\(size)")
+            XCTAssertNotEqual(session.picture?.kind, .checked)
+        }
+        session.choose(size: nil)
+        await session.settle()
+        XCTAssertNil(session.refusal)
+    }
+
     func testFastTypingEndsWithTheLastWord() async throws {
         let (session, _) = try await begin()
         for count in 1...17 {
@@ -280,11 +317,12 @@ final class LineSessionTests: EngineTestCase {
         let (session, _) = try await begin(in: "obstacle.pdf")
         type("Invoice total 120 and thirty", session)
         await session.settle()
-        XCTAssertEqual(session.notes.filter(\.needsConsent).map(\.text), ["The new text runs over other content."])
+        XCTAssertEqual(session.notes.filter(\.needsConsent).map(\.text), ["The text runs over something else."])
         await session.finish()
         XCTAssertEqual(session.phase, .asking)
-        session.reconsider()
-        XCTAssertEqual(session.phase, .typing)
+        type("Invoice total 120 and", session)
+        XCTAssertEqual(session.phase, .typing, "typing answers the question too")
+        type("Invoice total 120 and thirty", session)
         await session.finish()
         await session.finish(accepting: true)
         XCTAssertEqual(session.phase, .closed)
@@ -389,6 +427,60 @@ final class LineSessionTests: EngineTestCase {
         XCTAssertNil(LineDraftStore(copy: copy).load(), "it is stored now")
         let changed = try await document.page(0).lines
         XCTAssertNil(draft.find(in: changed))
+    }
+
+    func testPuttingALineBackLosesNothing() async throws {
+        let (session, _) = try await begin()
+        type("Invoice total 345", session)
+        session.choose(.right)
+        session.putBack()
+        XCTAssertEqual(session.text, "Invoice total 120")
+        XCTAssertFalse(session.isChanged)
+        XCTAssertTrue(session.canBringBack)
+        session.bringBack()
+        XCTAssertEqual(session.text, "Invoice total 345")
+        XCTAssertEqual(session.options.anchor, .right)
+        XCTAssertFalse(session.canBringBack)
+        session.putBack()
+        await session.finish()
+        XCTAssertEqual(session.phase, .closed)
+        XCTAssertEqual(VersionStore(copy: copy).list(), [])
+    }
+
+    /// From a key to the picture on the page, without the screen's own part.
+    func testEveryKeystrokeShowsAtOnceAndNothingJumps() async throws {
+        let (session, document) = try await begin()
+        await session.settle()
+        var times: [TimeInterval] = []
+        var text = "Invoice total 120"
+        let part = try XCTUnwrap(PagePart(area: LineCamera.strip(around: [session.line.bounds], fontSize: 14, angle: 0, page: document.pageSizes[0]), of: document.pageSizes[0], pageWidth: 1836))
+        let backdrop = try await document.backdrop(for: session.line, part: part)
+        for letter in " due in thirty days" {
+            text.append(letter)
+            let start = Date()
+            let plan = try await document.plan(session.line, text: text)
+            _ = try await document.sketch(plan, on: backdrop)
+            times.append(-start.timeIntervalSinceNow)
+        }
+        let plan = try await document.plan(session.line, text: text)
+        let sketch = try await document.sketch(plan, on: backdrop).pixels
+        let picture = try await document.picture(of: document.check(plan), part: part).pixels
+        // Ink of one picture without any in the other one within a pixel would be seen as a jump.
+        func strangers(_ first: [UInt8], _ second: [UInt8]) -> Int {
+            func dark(_ pixels: [UInt8], _ x: Int, _ y: Int) -> Bool { pixels[(y * part.width + x) * 4] < 110 }
+            var count = 0
+            for y in 1..<part.height - 1 {
+                for x in 1..<part.width - 1 where dark(first, x, y) {
+                    let isNear = (-1...1).contains { dy in (-1...1).contains { dx in second[((y + dy) * part.width + x + dx) * 4] < 170 } }
+                    if !isNear { count += 1 }
+                }
+            }
+            return count
+        }
+        XCTAssertEqual(strangers(sketch, picture), 0)
+        XCTAssertEqual(strangers(picture, sketch), 0)
+        times.sort()
+        print(String(format: "MEASURED a keystroke, planned and drawn at 3x: %.0f ms, at most %.0f ms", times[times.count / 2] * 1000, (times.last ?? 0) * 1000))
     }
 
     func testCancellingForgetsEverything() async throws {

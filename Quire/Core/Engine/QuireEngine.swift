@@ -383,7 +383,10 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
 
     private func planOnce(_ line: EditableLine, of page: PageHandle, text: String, options: EditOptions) throws -> EditPlan {
         let match = options.match.flatMap { suppliedFonts.firstIndex(of: $0) } ?? -1
-        var choices = qc_edit_options(anchor: options.anchor.core, match_font_id: Int32(match))
+        var choices = qc_edit_options(
+            anchor: options.anchor.core, match_font_id: Int32(match), size: options.size ?? 0, has_color: options.color == nil ? 0 : 1,
+            color: (options.color ?? 0) << 8
+        )
         var pointer: OpaquePointer?
         try check(qc_plan_edit(page.pointer, Int32(line.id), text, &choices, &pointer))
         guard let pointer else { throw EngineError.internalError("no plan") }
