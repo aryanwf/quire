@@ -8,6 +8,8 @@ import SwiftUI
 /// -documents <folder>  imports every PDF in it, in the order of their paths
 /// -document <title>    opens that one
 /// -page <number>       goes to that page
+/// -typing YES          brings up the keyboard for a password
+/// -fonts <folder>      imports every font in it
 /// -landscape YES       turns the phone
 /// -line <words>        with "edit": the line to change, and -text <words> what to change it to
 /// -password <word>     unlocks the document
