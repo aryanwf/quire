@@ -52,6 +52,9 @@ struct ImportedFontsView: View {
                         .foregroundStyle(outcome.isProblem ? AppColor.accent : AppColor.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if LCRuntime.isFilePickerUnfixed {
+                    FilePickerHint(problem: "If nothing happens when you choose a file")
+                }
                 Button(fonts.isImporting ? "Importing…" : "Import a font") { isPickerPresented = true }
                     .buttonStyle(.appPrimary)
                     .disabled(fonts.isImporting)
