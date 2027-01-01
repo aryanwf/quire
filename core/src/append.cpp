@@ -10,6 +10,7 @@
 #include <map>
 #include <qpdf/Buffer.hh>
 #include <qpdf/QPDFXRefEntry.hh>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 

@@ -1,7 +1,10 @@
 // Adds, changes and removes marks, and the calls for them.
 #include "marks.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <qpdf/Buffer.hh>
 #include <qpdf/QPDFWriter.hh>
 
 #include "append.h"
@@ -80,7 +83,7 @@ class Editor {
     if (c.page < 0 || size_t(c.page) >= pages_.size()) throw MarksFailure{QC_ERR_ARGUMENT, "There is no such page."};
     if (!c.mark.id || !*c.mark.id) throw MarksFailure{QC_ERR_ARGUMENT, "This mark has no name."};
     Sheet &s = sheet(c.page);
-    switch (c.action) {
+    switch (number(c.action)) {
       case QC_MARK_ADD: return add(s, c);
       case QC_MARK_CHANGE: return change(s, c);
       case QC_MARK_REMOVE: return remove(s, c);
@@ -122,6 +125,8 @@ class Editor {
       PageExpected e;
       e.page = page;
       e.gone = s.gone;
+      for (auto &[id, w] : s.windows)
+        if (!gone.count(id)) e.windows.emplace(id, w);
       for (auto &a : s.all)  // in the order in which they lie on the page
         if (auto found = s.expected.find(a.index); found != s.expected.end()) e.marks.push_back(std::move(found->second));
       out.push_back(std::move(e));
@@ -141,6 +146,7 @@ class Editor {
     std::set<int> gone;
     std::map<int, Object> replaced;
     std::map<int, Expected> expected;
+    std::map<QPDFObjGen, TextWindow> windows;
   };
 
   Sheet &sheet(int page) {
@@ -174,7 +180,7 @@ class Editor {
   }
 
   void add(Sheet &s, const qc_mark_change &c) {
-    Mark m = readCaller(c.mark, kWholeMark, c.mark.kind);
+    Mark m = readCaller(c.mark, kWholeMark, kindOf(c.mark));
     if (m.kind == QC_MARK_OTHER) throw MarksFailure{QC_ERR_ARGUMENT, "This kind of mark can't be made."};
     m.id = c.mark.id;
     if (m.id.size() > 127 || std::any_of(m.id.begin(), m.id.end(), [](char ch) { return ch <= 32 || ch >= 127; }))
@@ -218,6 +224,9 @@ class Editor {
       s.isListChanged = true;
     }
     Object o = a.object;
+    // Listed twice, it would be drawn twice.
+    for (size_t i = size_t(a.index) + 1; i < s.old.size(); i++)
+      if (s.old[i].isIndirect() && s.old[i].getObjGen() == o.getObjGen() && s.gone.insert(int(i)).second) s.isListChanged = true;
     std::set<std::string> keys{"/M", "/NM"};
     bool redraw = false;
     if (c.fields & QC_MARK_SHAPE) {
@@ -228,7 +237,10 @@ class Editor {
       for (size_t i = 0; isSame && i < p.size(); i++) isSame = std::fabs(q[i].x - p[i].x - by.x) < 0.002 && std::fabs(q[i].y - p[i].y - by.y) < 0.002;
       if (isSame) {
         const Point from = s.toPage.apply(0, 0), to = s.toPage.apply(by.x, by.y);
-        if (std::fabs(by.x) + std::fabs(by.y) > 1e-6) shift(o, {1, 0, 0, 1, to.x - from.x, to.y - from.y}, keys);
+        if (std::fabs(by.x) + std::fabs(by.y) > 1e-6) {
+          shift(o, {1, 0, 0, 1, to.x - from.x, to.y - from.y}, keys);
+          moveWindows(s, o, by);
+        }
       } else if (!seen.canResize) {
         refuse("This mark can only be moved.");
       } else if (want.kind == QC_MARK_OTHER) {
@@ -255,6 +267,7 @@ class Editor {
     if (c.fields & QC_MARK_TEXT) {
       want.text = given.text;
       writeText(o, want);
+      emptyWindows(s, o);
       keys.insert("/Contents");
       keys.insert("/RC");
       forgets = true;
@@ -324,6 +337,48 @@ class Editor {
     nameThem(s.all);
     s.isListChanged = true;
     forgets = true;
+  }
+
+  // The windows that show the text of an annotation, unless other pages have them too.
+  std::vector<Object> windowsOf(const Sheet &s, Object a) const {
+    std::vector<Object> out;
+    std::set<QPDFObjGen> seen;
+    auto add = [&](Object w) {
+      if (get(w, "/Subtype").isNameAndEquals("/Popup") && w.isIndirect() && !repeated_.count(w.getObjGen()) && seen.insert(w.getObjGen()).second) out.push_back(w);
+    };
+    add(get(a, "/Popup"));
+    for (auto &o : s.all)
+      if (Object of = get(o.object, "/Parent"); a.isIndirect() && of.isIndirect() && of.getObjGen() == a.getObjGen()) add(o.object);
+    return out;
+  }
+
+  // They move along, but not off the page.
+  void moveWindows(Sheet &s, Object a, Point by) {
+    for (auto &w : windowsOf(s, a)) {
+      const auto rect = rectOf(w.getKey("/Rect"));
+      if (!rect) continue;
+      Rect box;
+      box.add(s.toView.apply(rect->x0, rect->y0));
+      box.add(s.toView.apply(rect->x1, rect->y1));
+      auto held = [](double step, double from, double to, double low, double high) { return std::clamp(step, std::min(0.0, low - from), std::max(0.0, high - to)); };
+      const Point step{held(by.x, box.x0, box.x1, s.shown.x0, s.shown.x1), held(by.y, box.y0, box.y1, s.shown.y0, s.shown.y1)};
+      const Point from = s.toPage.apply(0, 0), to = s.toPage.apply(step.x, step.y);
+      w.replaceKey("/Rect", mapped(w.getKey("/Rect"), {1, 0, 0, 1, to.x - from.x, to.y - from.y}));
+      changed.insert(w.getObjGen());
+      s.windows[w.getObjGen()].rect = *rectOf(w.getKey("/Rect"));
+      s.windows[w.getObjGen()].keys.insert("/Rect");
+    }
+  }
+
+  // Some programs keep a copy of the text there.
+  void emptyWindows(Sheet &s, Object a) {
+    for (auto &w : windowsOf(s, a))
+      for (const char *key : {"/Contents", "/RC"})
+        if (w.hasKey(key)) {
+          w.removeKey(key);
+          changed.insert(w.getObjGen());
+          s.windows[w.getObjGen()].keys.insert(key);
+        }
   }
 
   void bury(Object o, bool wasThere) {

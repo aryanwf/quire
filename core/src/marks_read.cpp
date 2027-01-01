@@ -1,5 +1,7 @@
 // Reads the annotations of a page, whoever made them.
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 

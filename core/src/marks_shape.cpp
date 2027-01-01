@@ -1,4 +1,6 @@
 // The lines of every kind of mark. What the app shows while drawing and what the file gets both come from here.
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "marks.h"
@@ -65,6 +67,70 @@ void markPiece(const Mark &m, const Point *q, double pen, Path &out) {
     out.push_back(curveTo({a.x + 0.37 * step.x + side * rise.x, a.y + 0.37 * step.y + side * rise.y},
                           {a.x + 0.63 * step.x + side * rise.x, a.y + 0.63 * step.y + side * rise.y}, {a.x + step.x, a.y + step.y}));
   }
+}
+
+// The middle of a frame that is narrower than its line. Programs leave it empty, because the inner edge of the line is
+// inside out there.
+void fillMiddle(Point a, Point b, double pen, Path &out) {
+  const double w = std::fabs(b.x - a.x), h = std::fabs(b.y - a.y);
+  if (std::min(w, h) > pen || std::max(w, h) < 0.01) return;
+  const Point c = mix(a, b, 0.5);
+  out.push_back(moveTo(w >= h ? Point{a.x, c.y} : Point{c.x, a.y}));
+  out.push_back(lineTo(w >= h ? Point{b.x, c.y} : Point{c.x, b.y}));
+}
+
+// Whether a curve bends within less than half the width of its line.
+bool isTight(Point a, Point b, Point c, Point d, double pen) {
+  for (double t : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+    const double u = 1 - t;
+    const Point v{3 * (u * u * (b.x - a.x) + 2 * u * t * (c.x - b.x) + t * t * (d.x - c.x)), 3 * (u * u * (b.y - a.y) + 2 * u * t * (c.y - b.y) + t * t * (d.y - c.y))};
+    const Point w{6 * (u * (c.x - 2 * b.x + a.x) + t * (d.x - 2 * c.x + b.x)), 6 * (u * (c.y - 2 * b.y + a.y) + t * (d.y - 2 * c.y + b.y))};
+    const double speed = std::hypot(v.x, v.y);
+    if (std::fabs(v.x * w.y - v.y * w.x) * pen * 0.55 > speed * speed * speed) return true;
+  }
+  return false;
+}
+
+// There the inner edge of the line is inside out, and some programs leave gaps in it. So these parts become short lines
+// of their own, whose round ends cover everything.
+void openTight(Path &path, double pen) {
+  Path out;
+  Point start, at;
+  bool isCut = false, needsMove = false;  // since the last MOVE
+  for (auto &s : path) {
+    if (s.verb == QC_INK_CLOSE) {
+      if (!isCut) {
+        out.push_back(s);
+      } else if (distance(at, start) > 0.001) {
+        if (needsMove) out.push_back(moveTo(at));
+        out.push_back(lineTo(start));
+      }
+      at = start;
+      continue;
+    }
+    const int last = pointsOf(s.verb) - 1;
+    const Point end{s.x[last], s.y[last]};
+    if (s.verb == QC_INK_MOVE) {
+      start = end;
+      isCut = needsMove = false;
+      out.push_back(s);
+    } else if (s.verb == QC_INK_CURVE && isTight(at, {s.x[0], s.y[0]}, {s.x[1], s.y[1]}, end, pen)) {
+      bool isFirst = !needsMove && !out.empty() && out.back().verb == QC_INK_MOVE;
+      flatten({moveTo(at), s}, std::max(0.004, pen * 0.003), false, [&](Point a, Point b) {
+        if (distance(a, b) < 0.001) return;
+        if (!isFirst) out.push_back(moveTo(a));
+        isFirst = false;
+        out.push_back(lineTo(b));
+      });
+      isCut = needsMove = true;
+    } else {
+      if (needsMove) out.push_back(moveTo(at));
+      needsMove = false;
+      out.push_back(s);
+    }
+    at = end;
+  }
+  path = std::move(out);
 }
 
 void arrowHead(Point from, Point to, double pen, Path &out) {
@@ -168,7 +234,7 @@ void checkContent(const qc_mark &in, Mark &out) {
   bool draws = false;
   for (int i = 0; i < in.step_count; i++) {
     const qc_ink_step &s = in.steps[i];
-    if (s.verb < QC_INK_MOVE || s.verb > QC_INK_CLOSE) nonsense("This shape has an unknown step.");
+    if (const int verb = number(s.verb); verb < QC_INK_MOVE || verb > QC_INK_CLOSE) nonsense("This shape has an unknown step.");
     if (i == 0 && s.verb != QC_INK_MOVE) nonsense("This shape has no beginning.");
     draws |= s.verb == QC_INK_LINE || s.verb == QC_INK_CURVE;
     qc_ink_step clean{s.verb, {0, 0, 0}, {0, 0, 0}};
@@ -213,10 +279,15 @@ double usualWidth(const Mark &m) {
   return std::clamp(height * (m.kind == QC_MARK_SQUIGGLY ? 0.05 : 0.065), 0.4, 6.0);
 }
 
+qc_mark_kind kindOf(const qc_mark &mark) {
+  const int kind = number(mark.kind);
+  if (kind < QC_MARK_OTHER || kind > QC_MARK_STAMP) nonsense("There is no such kind of mark.");
+  return qc_mark_kind(kind);
+}
+
 Mark readCaller(const qc_mark &in, uint32_t fields, qc_mark_kind kind) {
   Mark m;
   m.kind = kind;
-  if (kind < QC_MARK_OTHER || kind > QC_MARK_STAMP) nonsense("There is no such kind of mark.");
   if (fields & QC_MARK_SHAPE) checkPoints(in, kind, m);
   if (fields & QC_MARK_COLOR) {
     if (!(in.opacity > 0 && in.opacity <= 1)) nonsense("The opacity has to be more than 0 and not more than 1.");
@@ -289,6 +360,16 @@ Drawing drawMark(const Mark &m) {
   return d;
 }
 
+Drawing drawForFile(const Mark &m) {
+  Drawing d = drawMark(m);
+  for (auto &l : d.layers) {
+    if (l.pen <= 0) continue;
+    if (m.kind == QC_MARK_RECTANGLE) fillMiddle(m.points[0], m.points[1], l.pen, l.path);
+    openTight(l.path, l.pen);
+  }
+  return d;
+}
+
 }  // namespace qc
 
 int qc_mark_get_path(const qc_mark *mark, qc_ink_step *out, int capacity, double *width) {
@@ -296,7 +377,8 @@ int qc_mark_get_path(const qc_mark *mark, qc_ink_step *out, int capacity, double
   if (!mark || capacity < 0 || (capacity > 0 && !out)) return 0;
   try {
     // Nothing but the shape matters here.
-    const Drawing d = drawMark(readCaller(*mark, QC_MARK_SHAPE | QC_MARK_WIDTH | (mark->kind == QC_MARK_STAMP && mark->steps ? kWholeMark : 0), mark->kind));
+    const qc_mark_kind kind = kindOf(*mark);
+    const Drawing d = drawMark(readCaller(*mark, QC_MARK_SHAPE | QC_MARK_WIDTH | (kind == QC_MARK_STAMP && mark->steps ? kWholeMark : 0), kind));
     if (d.layers.empty()) return 0;
     const Layer &l = d.layers.back();
     if (width) *width = l.pen;

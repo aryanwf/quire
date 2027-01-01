@@ -1,4 +1,6 @@
 #pragma once
+#include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -52,11 +54,23 @@ struct Drawing {
   Rect box() const;  // with the width of the lines
 };
 
+// What a caller put into an enum, which can be anything.
+template <class E>
+int number(const E &e) {
+  int n = 0;
+  static_assert(sizeof n == sizeof e);
+  memcpy(&n, &e, sizeof n);
+  return n;
+}
+qc_mark_kind kindOf(const qc_mark &mark);  // throws MarksFailure if there is no such kind
+
 // Takes over what `fields` says (QC_MARK_*), or everything. Throws MarksFailure if it makes no sense.
 constexpr uint32_t kWholeMark = ~0u;
 Mark readCaller(const qc_mark &in, uint32_t fields, qc_mark_kind kind);
 // Without anything for a stamp that is a picture, and for OTHER.
 Drawing drawMark(const Mark &mark);
+// The same lines, cut into pieces where programs would leave gaps in them.
+Drawing drawForFile(const Mark &mark);
 // The line of an underline and the like, if nobody chose a width.
 double usualWidth(const Mark &mark);
 constexpr double kNoteSize = 20;
@@ -138,10 +152,15 @@ struct Expected {
   std::set<std::string> keys;  // that may have changed
   enum Look { Drawn, Pictured, Kept } look = Kept;
 };
+struct TextWindow {  // for the text of a mark
+  std::optional<Rect> rect;  // where it went
+  std::set<std::string> keys;
+};
 struct PageExpected {
   int page = 0;
   std::vector<Expected> marks;  // that are new or changed
   std::set<int> gone;           // indexes in the old list
+  std::map<QPDFObjGen, TextWindow> windows;  // by the old object
 };
 struct MarksCheck {
   State &before, &after;

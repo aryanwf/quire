@@ -1,6 +1,8 @@
 // Draws a page before and after, and makes sure that the marks are seen, in their colour and place, and nothing else.
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <set>
 
 #include "marks.h"
 #include "pages.h"
@@ -16,18 +18,23 @@ struct Window {
   int pageW, pageH, left, top, w, h;
 };
 
-// How much of each pixel is covered, from 0 to 1, within a part of a window.
+// How much of each pixel is covered, from 0 to 1, within a part of a window. PDFium adds up what every pass of a line and
+// every piece of a shape covers, so where two edges lie in one pixel, it gets more than the larger of them. Other
+// programs don't, which makes no difference that can be seen.
 struct Cover {
   int x = 0, y = 0, w = 0, h = 0;
   std::vector<float> v;
+  std::vector<uint8_t> isWhole;  // covered by one pass alone
   Cover(const Rect &box, int width, int height) {
     const Rect r = box.cut({0, 0, double(width), double(height)});
     if (!(r.x1 > r.x0 && r.y1 > r.y0)) return;
     x = int(r.x0), y = int(r.y0);
     w = std::min(width, int(std::ceil(r.x1))) - x, h = std::min(height, int(std::ceil(r.y1))) - y;
     v.resize(size_t(w) * size_t(h));
+    isWhole.resize(v.size());
   }
-  float *row(int line) { return &v[size_t(line) * size_t(w)]; }
+  size_t at(int column, int line) const { return size_t(line) * size_t(w) + size_t(column); }
+  float *row(int line) { return &v[at(0, line)]; }
 };
 
 // These two have nothing in common with how PDFium draws, which is the point of them.
@@ -37,60 +44,119 @@ Cover traced(const Path &path, double pen, const Window &win) {
   const double r = std::max(pen, 1.0) / 2;  // PDFium draws no line thinner than a pixel
   Cover c(boxOf(path).grown(r + 1), win.w, win.h);
   if (c.v.empty()) return c;
+  // The pass that touched a pixel last: how much it covers, and where along the line it came and left.
+  struct Pass {
+    float now = 0, first = 0;  // `first` of the pass at the beginning of a closed line
+    double from = -1, to = -1;
+  };
+  std::vector<Pass> passes(c.v.size());
+  double along = 0, begin = 0;
+  constexpr double kGap = 1;
   auto piece = [&](Point a, Point b) {
     Rect box;
     box.add(a), box.add(b);
     box = box.grown(r + 1);
     const int x0 = std::max(c.x, int(std::floor(box.x0))), x1 = std::min(c.x + c.w, int(std::ceil(box.x1)));
     const int y0 = std::max(c.y, int(std::floor(box.y0))), y1 = std::min(c.y + c.h, int(std::ceil(box.y1)));
-    const double dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy;
-    for (int y = y0; y < y1; y++) {
-      float *row = c.row(y - c.y);
+    const double dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy, end = along + std::sqrt(length);
+    for (int y = y0; y < y1; y++)
       for (int x = x0; x < x1; x++) {
         const double px = x + 0.5 - a.x, py = y + 0.5 - a.y;
         const double t = length > 0 ? std::clamp((px * dx + py * dy) / length, 0.0, 1.0) : 0;
-        const double far = std::hypot(px - t * dx, py - t * dy);
-        if (far < r + 0.5) row[x - c.x] = std::max(row[x - c.x], float(std::min(1.0, r + 0.5 - far)));
+        // Round ends are drawn as polygons that stay up to an eighth of a pixel inside the circle.
+        constexpr double kInside = 0.08;  // on average
+        const double far = std::hypot(px - t * dx, py - t * dy) + (t <= 0 || t >= 1 ? std::min(kInside, 0.1 * r) : 0);
+        if (far >= r + 0.5) continue;
+        const float part = float(std::min(1.0, r + 0.5 - far));
+        const size_t at = c.at(x - c.x, y - c.y);
+        Pass &p = passes[at];
+        if (p.to < along - kGap) {
+          c.v[at] += p.now;
+          p.now = 0;
+          p.from = along;
+        }
+        p.now = std::max(p.now, part);
+        p.to = end;
+        if (p.from <= begin) p.first = p.now;
+        c.isWhole[at] = c.isWhole[at] || part >= 1;
       }
-    }
+    along = end;
   };
-  flatten(path, 0.1, false, [&](Point a, Point b) {
-    // In short pieces, so that a long slanted line doesn't look at every pixel of its box.
-    const int n = int(std::clamp(distance(a, b) / 48, 1.0, 100000.0));
-    for (int i = 0; i < n; i++) piece(mix(a, b, double(i) / n), mix(a, b, double(i + 1) / n));
-  });
+  for (size_t i = 0; i < path.size();) {
+    size_t next = i + 1;
+    while (next < path.size() && path[next].verb != QC_INK_MOVE) next++;
+    const Path line(path.begin() + long(i), path.begin() + long(next));
+    begin = along += 10;
+    for (auto &p : passes) p.first = 0;
+    flatten(line, 0.1, false, [&](Point a, Point b) {
+      // In short pieces, so that a long slanted line doesn't look at every pixel of its box.
+      const int n = int(std::clamp(distance(a, b) / 48, 1.0, 100000.0));
+      for (int k = 0; k < n; k++) piece(mix(a, b, double(k) / n), mix(a, b, double(k + 1) / n));
+    });
+    // Where a closed line ends, it began: that is one pass, not two.
+    if (line.back().verb == QC_INK_CLOSE)
+      for (size_t k = 0; k < passes.size(); k++)
+        if (const Pass &p = passes[k]; p.first > 0 && p.to >= along - kGap && p.from > begin) c.v[k] -= std::min(p.first, p.now);
+    i = next;
+  }
+  for (size_t k = 0; k < passes.size(); k++) c.v[k] = std::min(c.v[k] + passes[k].now, 1.0f);
   return c;
 }
 
-// Everything that the path goes around.
+// Everything that the path goes around, by the exact area of each pixel that is inside.
 Cover filled(const Path &path, const Window &win) {
   Cover c(boxOf(path).grown(1), win.w, win.h);
   if (c.v.empty()) return c;
-  constexpr int kLines = 5;  // per pixel
-  std::vector<std::vector<std::pair<double, int>>> crossings(size_t(c.h) * kLines);
-  flatten(path, 0.1, true, [&](Point a, Point b) {
+  // Each edge tells how much the sum of areas changes from one column to the next. Two more columns on each side take
+  // in what lies outside.
+  const size_t wide = size_t(c.w) + 6;
+  std::vector<double> change(wide * size_t(c.h));
+  flatten(path, 0.02, true, [&](Point a, Point b) {
     if (a.y == b.y) return;
-    const int turn = a.y < b.y ? 1 : -1;
+    const double turn = a.y < b.y ? 1 : -1;
     if (turn < 0) std::swap(a, b);
-    auto line = [&](double y) { return (y - c.y) * kLines - 0.5; };
-    const int first = int(std::ceil(std::max(0.0, line(a.y)))), last = int(std::ceil(std::min(double(crossings.size()), line(b.y))));
-    for (int i = first; i < last; i++) crossings[size_t(i)].emplace_back(a.x + (b.x - a.x) * ((c.y + (i + 0.5) / kLines - a.y) / (b.y - a.y)), turn);
+    const double slope = (b.x - a.x) / (b.y - a.y), top = a.y - c.y, bottom = b.y - c.y;
+    for (int y = std::max(0, int(std::floor(top))); y < c.h && y < bottom; y++) {
+      const double from = std::max(top, double(y)), to = std::min(bottom, y + 1.0), high = (to - from) * turn;
+      if (to <= from) continue;
+      auto column = [&](double at) { return std::clamp(a.x - c.x + 2 + (at - top) * slope, 0.0, c.w + 4.0); };
+      double x0 = column(from), x1 = column(to);
+      if (x0 > x1) std::swap(x0, x1);
+      double *row = &change[size_t(y) * wide];
+      // The area to the right of the edge, pixel by pixel.
+      double before = 0;
+      for (int x = int(x0);; x++) {
+        double area = 1;  // of this pixel, for a whole row of height 1
+        if (x < x1) {
+          const double l = std::max(x0, double(x)), r = std::min(x1, x + 1.0), run = x1 - x0;
+          const double passed = run > 0 ? (l - x0) / run : 1, here = run > 0 ? (r - l) / run : 0;
+          area = run > 0 ? passed + here * (x + 1 - (l + r) / 2) : x + 1 - x0;
+        } else if (x1 == x0 && x == int(x0)) {
+          area = x + 1 - x0;
+        }
+        row[x] += high * (area - before);
+        before = area;
+        if (x >= x1) break;
+      }
+      if (before < 1) row[int(std::floor(x1)) + 1] += high * (1 - before);
+    }
   });
-  for (size_t i = 0; i < crossings.size(); i++) {
-    auto &all = crossings[i];
-    std::sort(all.begin(), all.end());
-    float *row = c.row(int(i) / kLines);
-    int winding = 0;
-    for (size_t k = 0; k + 1 < all.size(); k++) {
-      winding += all[k].second;
-      if (!winding) continue;
-      const double from = std::max(all[k].first - c.x, 0.0), to = std::min(all[k + 1].first - c.x, double(c.w));
-      for (int x = int(from); x < to; x++) row[x] += float(std::max(0.0, std::min(to, x + 1.0) - std::max(from, double(x))) / kLines);
+  for (int y = 0; y < c.h; y++) {
+    double sum = 0;
+    for (int x = 0; x < c.w + 2; x++) {
+      sum += change[size_t(y) * wide + size_t(x)];
+      if (x < 2) continue;
+      c.v[c.at(x - 2, y)] = float(std::min(std::fabs(sum), 1.0));
+      c.isWhole[c.at(x - 2, y)] = std::fabs(sum) > 0.9999;
     }
   }
-  for (auto &v : c.v) v = std::min(v, 1.0f);
+  for (auto &v : c.v)
+    if (v < 1e-5f) v = 0;
   return c;
 }
+
+// An opacity as it is kept in a byte.
+float inByte(float v) { return std::floor(v * 255 + 0.001f) / 255; }
 
 class Painter {
  public:
@@ -123,7 +189,6 @@ class Painter {
     else old = before_.view->picture(page_.page, w, h, 0, 0, w, h, hidden_);
     Image now = after_.view->picture(page_.page, w, h, 0, 0, w, h);
     if (old.px.empty() || now.px.empty()) throw MarksFailure{QC_ERR_REFUSED, "This page can't be drawn, so the result couldn't be checked."};
-    std::vector<Window> windows;
     bool isFine = true;
     for (auto &i : items_)
       if (i.detail > 1.15 * scale) isFine = false;
@@ -161,7 +226,7 @@ class Painter {
       for (double y : {rect.y0, rect.y1}) i.box.add(toView_.apply(x, y));
     const double least = std::min(i.box.x1 - i.box.x0, i.box.y1 - i.box.y0);
     if (e.look == Expected::Drawn) {
-      i.drawing = drawMark(e.mark);
+      i.drawing = drawForFile(e.mark);
       const Rect drawn = i.drawing.box();
       if (!(i.box.x0 <= drawn.x0 + 0.01 && i.box.y0 <= drawn.y0 + 0.01 && i.box.x1 >= drawn.x1 - 0.01 && i.box.y1 >= drawn.y1 - 0.01) && e.mark.kind != QC_MARK_STAMP)
         wrong("a mark is larger than its frame");
@@ -316,7 +381,7 @@ class Painter {
       for (int y = 0; y < c.h; y++)
         for (int x = 0; x < c.w; x++) {
           const float v = c.row(y)[x];
-          const bool isSure = v <= 0 || v > 0.999f;
+          const bool isSure = c.isWhole[c.at(x, y)];
           if (v <= 0) continue;
           for (int dy = -margin; dy <= margin; dy++)
             for (int dx = -margin; dx <= margin; dx++) {
@@ -332,7 +397,7 @@ class Painter {
         for (int x = -margin; x < c.w + margin; x++) {
           const int px = c.x + x, py = c.y + y;
           if (px < 0 || py < 0 || px >= win.w || py >= win.h) continue;
-          const bool isIn = x >= 0 && y >= 0 && x < c.w && y < c.h && c.row(y)[x] > 0.999f;
+          const bool isIn = x >= 0 && y >= 0 && x < c.w && y < c.h && c.isWhole[c.at(x, y)];
           const size_t at = size_t(py) * size_t(win.w) + size_t(px);
           if (!isIn && near[at]) edge[at] = 1;
         }
@@ -345,17 +410,25 @@ class Painter {
         Cover c = l.pen > 0 ? traced(path, l.pen * std::sqrt(pixels.a * pixels.d), win) : filled(path, win);
         for (int y = 0; y < c.h; y++)
           for (int x = 0; x < c.w; x++) {
-            const float part = c.row(y)[x] * float(item.drawing.opacity);
-            if (part <= 0) continue;
+            const float part = inByte(c.row(y)[x] * inByte(float(item.drawing.opacity)));
+            if (c.row(y)[x] <= 0) continue;
             const size_t at = (size_t(c.y + y) * size_t(win.w) + size_t(c.x + x)) * 3;
             for (auto *all : {&want, &other})
               for (size_t k = 0; k < 3 && !all->empty(); k++) {
                 const float color = float(l.color >> (24 - 8 * k) & 255);
                 float &p = (*all)[at + k];
-                p += part * ((item.drawing.multiply ? p * color / 255 : color) - p);
+                // In whole numbers that are cut off, as programs do. A few layers of it would add up otherwise.
+                const float mixed = item.drawing.multiply ? std::floor(p * color / 255) : color;
+                p = std::floor(p * (1 - part) + mixed * part + 0.001f);
               }
           }
         spread(c, 2);
+        // PDFium moves the edges of a single upright rectangle to whole pixels.
+        const auto &q = l.path;
+        if (l.pen == 0 && q.size() == 5 && ((q[0].x[0] == q[1].x[0] && q[1].y[0] == q[2].y[0]) || (q[0].y[0] == q[1].y[0] && q[1].x[0] == q[2].x[0])))
+          for (int y = std::max(0, c.y - 2); y < std::min(win.h, c.y + c.h + 2); y++)
+            for (int x = std::max(0, c.x - 2); x < std::min(win.w, c.x + c.w + 2); x++)
+              if (const size_t at = size_t(y) * size_t(win.w) + size_t(x); edge[at] && !rough[at]) rough[at] = 2;
       }
     } else if (item.e->look == Expected::Pictured) {
       const auto &q = item.e->mark.points;
@@ -387,10 +460,10 @@ class Painter {
               const float mixed = item.e->mark.multiply ? p * (1 - sum[3]) + p * sum[k] / 255 : p * (1 - sum[3]) + sum[k];
               p += part * (mixed - p);
             }
-          rough[at] = 1;
+          rough[at] = c.isWhole[c.at(x, y)] ? 1 : 2;
         }
       spread(c, 2);
-      // A picture fills every pixel that it touches, so the rim around it says nothing.
+      // A picture fills every pixel that it touches, so its rim says nothing.
       for (int y = std::max(0, c.y - 2); y < std::min(win.h, c.y + c.h + 2); y++)
         for (int x = std::max(0, c.x - 2); x < std::min(win.w, c.x + c.w + 2); x++)
           if (uint8_t &r = rough[size_t(y) * size_t(win.w) + size_t(x)]; !r) r = 2;

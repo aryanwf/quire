@@ -229,6 +229,8 @@ void checkMarks(const MarksCheck &in) {
     for (auto &m : p.marks)
       if (m.origin >= 0 && Object(items[size_t(m.origin)]).isIndirect()) walk.free[Object(items[size_t(m.origin)]).getObjGen()] = m.keys;
   }
+  for (auto &p : in.pages)
+    for (auto &[id, w] : p.windows) walk.free[id] = w.keys;
   walk.run(*a.pdf, *b.pdf);
   if (!walk.why.empty()) wrong("something else than the marks changed, " + walk.why);
 
@@ -272,11 +274,20 @@ void checkMarks(const MarksCheck &in) {
     }
     // Everything else on the page, in the same order.
     const auto old = a.view->marks(p.page);
+    const auto items = annotationsOf(before[size_t(p.page)]);
     size_t k = 0;
     for (size_t i = 0; i < old.size(); i++) {
       if (p.gone.count(int(i))) continue;
       if (k >= seen.size()) wrong("PDFium doesn't find an annotation");
-      const ViewMark &x = old[i], &y = seen[k++];
+      ViewMark x = old[i];
+      const ViewMark &y = seen[k++];
+      if (auto w = i < items.size() ? p.windows.find(items[i].getObjGen()) : p.windows.end(); w != p.windows.end()) {
+        if (w->second.keys.count("/Contents")) x.text.clear();
+        if (const auto &r = w->second.rect) {
+          if (std::fabs(y.rect.x0 - r->x0) + std::fabs(y.rect.y0 - r->y0) + std::fabs(y.rect.x1 - r->x1) + std::fabs(y.rect.y1 - r->y1) > 0.05) wrong("the window of a mark is in another place");
+          x.rect = y.rect;
+        }
+      }
       bool isOurs = false;
       for (auto &e : p.marks) isOurs = isOurs || e.origin == int(i);
       if (!isOurs && (x.subtype != y.subtype || x.flags != y.flags || x.text != y.text || !sameRect(x.rect, y.rect))) wrong("PDFium reads another annotation differently");

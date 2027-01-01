@@ -1,4 +1,6 @@
 // Pictures for stamps: JPEG data that goes into the file as it is, or plain rows of colours.
+#include <algorithm>
+#include <cmath>
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>

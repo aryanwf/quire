@@ -1,5 +1,8 @@
 // Turns marks into annotations that every PDF reader shows in the same way.
+#include <cmath>
+#include <cstdio>
 #include <ctime>
+#include <qpdf/Buffer.hh>
 
 #include "fonts.h"
 #include "marks.h"
@@ -9,13 +12,13 @@ namespace qc {
 
 namespace {
 
-std::string number(double v) { return formatNumber(v, 3); }
+std::string digits(double v) { return formatNumber(v, 3); }
 
 std::string content(const Path &path) {
   std::string out;
   static const char *const kOperators[] = {"m", "l", "c", "h"};
   for (auto &s : path) {
-    for (int i = 0; i < pointsOf(s.verb); i++) out += number(s.x[i]) + ' ' + number(s.y[i]) + ' ';
+    for (int i = 0; i < pointsOf(s.verb); i++) out += digits(s.x[i]) + ' ' + digits(s.y[i]) + ' ';
     out += kOperators[s.verb];
     out += '\n';
   }
@@ -41,23 +44,38 @@ Object name(const char *n) { return Object::newName(n); }
 
 Object rectangle(const Rect &r) { return numbers({r.x0, r.y0, r.x1, r.y1}); }
 
-// `data` in a box of its own. One state says how everything in it is laid over the page; there is no group around it,
-// because a group could keep the colours from mixing with those of the page.
-Object newLook(QPDF &pdf, const std::string &data, const Rect &box, const Matrix &m, const Mark &mark, Object resources) {
-  Object look = newStream(pdf, "/G gs\n" + data), dict = look.getDict();
+Object newForm(QPDF &pdf, const std::string &data, const Rect &box, Object resources) {
+  Object form = newStream(pdf, data), dict = form.getDict();
   dict.replaceKey("/Type", name("/XObject"));
   dict.replaceKey("/Subtype", name("/Form"));
   dict.replaceKey("/BBox", rectangle(box));
-  std::vector<Object> matrix;
-  for (double v : {m.a, m.b, m.c, m.d, m.e, m.f}) matrix.push_back(Object::newReal(formatNumber(v, 7)));
-  if (m.a != 1 || m.b != 0 || m.c != 0 || m.d != 1 || m.e != 0 || m.f != 0) dict.replaceKey("/Matrix", Object::newArray(matrix));
+  dict.replaceKey("/Resources", resources);
+  return form;
+}
+
+// `data` in a box of its own. One state says how everything in it is laid over the page.
+Object newLook(QPDF &pdf, std::string data, const Rect &box, const Matrix &m, const Mark &mark, Object resources) {
+  if (mark.multiply && mark.kind != QC_MARK_HIGHLIGHT) {
+    // As a group, in which an invisible rectangle comes first. PDFium mixes things with the page only within a box that
+    // it takes from their points, and it forgets the width of curved lines. The state is set outside the group: inside,
+    // the colours couldn't mix with those of the page.
+    resources.replaceKey("/ExtGState", Object::newDictionary({{"/N", Object::newDictionary({{"/Type", name("/ExtGState")}, {"/CA", Object::newInteger(0)}, {"/ca", Object::newInteger(0)}})}}));
+    data = "q /N gs " + digits(box.x0) + ' ' + digits(box.y0) + ' ' + digits(box.x1 - box.x0) + ' ' + digits(box.y1 - box.y0) + " re f Q\n" + data;
+    Object group = newForm(pdf, data, box, resources);
+    group.getDict().replaceKey("/Group", Object::newDictionary({{"/Type", name("/Group")}, {"/S", name("/Transparency")}, {"/CS", name("/DeviceRGB")}}));
+    resources = Object::newDictionary({{"/XObject", Object::newDictionary({{"/X", group}})}});
+    data = "/X Do\n";
+  }
   Object opacity = Object::newReal(formatNumber(mark.opacity, 4));
   resources.replaceKey("/ExtGState", Object::newDictionary({{"/G", Object::newDictionary({{"/Type", name("/ExtGState")},
                                                                                          {"/CA", opacity},
                                                                                          {"/ca", opacity},
                                                                                          {"/AIS", Object::newBool(false)},
                                                                                          {"/BM", name(mark.multiply ? "/Multiply" : "/Normal")}})}}));
-  dict.replaceKey("/Resources", resources);
+  Object look = newForm(pdf, "/G gs\n" + data, box, resources);
+  std::vector<Object> matrix;
+  for (double v : {m.a, m.b, m.c, m.d, m.e, m.f}) matrix.push_back(Object::newReal(formatNumber(v, 7)));
+  if (m.a != 1 || m.b != 0 || m.c != 0 || m.d != 1 || m.e != 0 || m.f != 0) look.getDict().replaceKey("/Matrix", Object::newArray(matrix));
   return look;
 }
 
@@ -109,7 +127,7 @@ void writeStamp(QPDF &pdf, Object a, const Mark &m, const Matrix &toPage) {
   Object look, old = lookOf(a);
   if (m.image) {
     Object resources = Object::newDictionary({{"/XObject", Object::newDictionary({{"/Im", newPicture(pdf, m)}})}});
-    look = newLook(pdf, "q " + number(w) + " 0 0 " + number(h) + " 0 0 cm /Im Do Q\n", {0, 0, w, h}, place, m, resources);
+    look = newLook(pdf, "q " + digits(w) + " 0 0 " + digits(h) + " 0 0 cm /Im Do Q\n", {0, 0, w, h}, place, m, resources);
   } else if (!m.steps.empty()) {
     Path path = m.steps;
     transform(path, Matrix{w / m.boxWidth, 0, 0, -h / m.boxHeight, 0, h});
@@ -136,7 +154,7 @@ void writeStamp(QPDF &pdf, Object a, const Mark &m, const Matrix &toPage) {
 Object numbers(const std::vector<double> &values) {
   std::vector<Object> out;
   out.reserve(values.size());
-  for (double v : values) out.push_back(Object::newReal(number(v)));
+  for (double v : values) out.push_back(Object::newReal(digits(v)));
   return Object::newArray(out);
 }
 
@@ -177,11 +195,11 @@ void writeShape(Object a, const Mark &m, const Matrix &toPage) {
 
 void writeLook(QPDF &pdf, Object a, const Mark &m, const Matrix &toPage) {
   if (m.kind == QC_MARK_STAMP) return writeStamp(pdf, a, m, toPage);
-  Drawing d = drawMark(m);
+  Drawing d = drawForFile(m);
   std::string data = "1 J 1 j\n";
   for (auto &l : d.layers) {
     data += colorOperators(l.color, l.pen > 0);
-    if (l.pen > 0) data += number(l.pen) + " w\n";
+    if (l.pen > 0) data += digits(l.pen) + " w\n";
     transform(l.path, toPage);
     data += content(l.path) + (l.pen > 0 ? "S\n" : "f\n");
   }
@@ -205,7 +223,7 @@ void writeLook(QPDF &pdf, Object a, const Mark &m, const Matrix &toPage) {
   a.replaceKey("/CA", Object::newReal(formatNumber(m.opacity, 4)));
   a.removeKey("/ca");
   if (m.kind != QC_MARK_HIGHLIGHT && m.kind != QC_MARK_NOTE) {
-    a.replaceKey("/BS", Object::newDictionary({{"/Type", name("/Border")}, {"/W", Object::newReal(number(m.width))}, {"/S", name("/S")}}));
+    a.replaceKey("/BS", Object::newDictionary({{"/Type", name("/Border")}, {"/W", Object::newReal(digits(m.width))}, {"/S", name("/S")}}));
     a.removeKey("/Border");
   }
 }
