@@ -1168,7 +1168,7 @@ TEST(api_open_to_view) {
   std::ofstream(path, std::ios::binary) << bytes;
   qc_doc *strict = nullptr, *d = nullptr;
   const qc_status status = qc_doc_open_file(path.c_str(), nullptr, &strict);
-  CHECK(qc_doc_open_to_view(path.c_str(), nullptr, &d) == QC_OK && d);
+  CHECK(qc_doc_open_to_view(path.c_str(), nullptr, 0, &d) == QC_OK && d);
   qc_doc_info info{};
   CHECK(qc_doc_get_info(d, &info) == QC_OK && info.page_count > 0);
   if (status != QC_OK) {
@@ -1192,9 +1192,23 @@ TEST(api_open_to_view) {
   CHECK(!ok.info().view_only);
   for (const char *bad : {"", "hello", "%PDF-1.7\n"}) {
     std::ofstream(path, std::ios::binary) << bad;
-    CHECK(qc_doc_open_to_view(path.c_str(), nullptr, &d) == QC_ERR_FILE && !d);
+    CHECK(qc_doc_open_to_view(path.c_str(), nullptr, 0, &d) == QC_ERR_FILE && !d && qc_doc_open_to_view(path.c_str(), nullptr, 1, &d) == QC_ERR_FILE && !d);
   }
-  CHECK(qc_doc_open_to_view("/tmp", nullptr, &d) == QC_ERR_FILE && qc_doc_open_to_view((dir + "/enc_rc4.pdf").c_str(), nullptr, &d) == QC_ERR_PASSWORD);
+  for (int fromDisk : {0, 1}) {
+    CHECK(qc_doc_open_to_view("/tmp", nullptr, fromDisk, &d) == QC_ERR_FILE);
+    CHECK(qc_doc_open_to_view((dir + "/enc_rc4.pdf").c_str(), nullptr, fromDisk, &d) == QC_ERR_PASSWORD && !d);
+  }
+  CHECK(qc_doc_open_to_view((dir + "/form_field.pdf").c_str(), nullptr, 1, &d) == QC_OK && d);
+  std::vector<uint8_t> shown(612 * 792 * 4), usual(shown.size());
+  CHECK(qc_page_draw(d, 0, 612, 792, 0, 0, shown.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+  Doc loaded(read(dir + "/form_field.pdf"));
+  CHECK(qc_page_draw(loaded.d, 0, 612, 792, 0, 0, usual.data(), 612, 792, 612 * 4, nullptr, nullptr) == QC_OK);
+  CHECK_MSG(shown == usual, "the same picture from the disk");
+  const uint8_t *data = nullptr;
+  size_t size = 0;
+  CHECK(qc_doc_get_info(d, &info) == QC_OK && info.view_only && qc_doc_get_bytes(d, &data, &size) == QC_ERR_REFUSED);
+  CHECK(qc_doc_save_file(d, path.c_str()) == QC_ERR_REFUSED);
+  qc_doc_free(d);
   unlink(path.c_str());
 }
 

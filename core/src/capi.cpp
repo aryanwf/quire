@@ -1,3 +1,5 @@
+#include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -287,7 +289,31 @@ static qc_status openFile(const char *path, const char *password, bool evenIfDam
 
 qc_status qc_doc_open_file(const char *path, const char *password, qc_doc **out) { return openFile(path, password, false, out); }
 
-qc_status qc_doc_open_to_view(const char *path, const char *password, qc_doc **out) { return openFile(path, password, true, out); }
+qc_status qc_doc_open_to_view(const char *path, const char *password, int from_disk, qc_doc **out) {
+  if (!from_disk) return openFile(path, password, true, out);
+  if (!path || !out) return QC_ERR_ARGUMENT;
+  *out = nullptr;
+  return guarded(nullptr, [&] {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return QC_ERR_FILE;
+    struct stat info {};
+    const bool usable = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0;
+    const size_t size = usable ? size_t(info.st_size) : 0;
+    void *data = usable ? mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    close(fd);
+    if (data == MAP_FAILED) return QC_ERR_FILE;
+    std::shared_ptr<const void> owner(data, [size](const void *p) { munmap(const_cast<void *>(p), size); });
+    auto d = std::make_unique<qc_doc>();
+    d->password = password ? password : "";
+    d->view = std::make_unique<View>(owner, static_cast<const char *>(data), size, d->password);
+    if (d->view->needsPassword()) return QC_ERR_PASSWORD;
+    d->pages = d->view->pageCount();
+    if (d->pages <= 0) return QC_ERR_FILE;
+    d->canEdit = false;
+    *out = d.release();
+    return QC_OK;
+  });
+}
 
 void qc_doc_free(qc_doc *doc) {
   guarded(nullptr, [&] {
@@ -377,7 +403,7 @@ qc_status qc_page_open(qc_doc *d, int page, qc_page **out) {
   *out = nullptr;
   return guarded(d, [&] {
     if (!d->pdf) {
-      d->note("This file is damaged, so it can only be read.");
+      d->note("This file can only be read.");
       return QC_ERR_REFUSED;
     }
     auto p = std::make_unique<qc_page>();
@@ -617,6 +643,7 @@ qc_status qc_doc_redo(qc_doc *d) { return d ? step(d, d->redo, d->undo) : QC_ERR
 qc_status qc_doc_get_bytes(qc_doc *d, const uint8_t **data, size_t *size) {
   if (!d || !data || !size) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
+    if (!d->bytes) return QC_ERR_REFUSED;
     *data = reinterpret_cast<const uint8_t *>(d->bytes->data());
     *size = d->bytes->size();
     return QC_OK;
@@ -626,6 +653,7 @@ qc_status qc_doc_get_bytes(qc_doc *d, const uint8_t **data, size_t *size) {
 qc_status qc_doc_save_file(qc_doc *d, const char *path) {
   if (!d || !path) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
+    if (!d->bytes) return QC_ERR_REFUSED;
     // A short name of its own: the file's name may be as long as a name can be, and nothing may be overwritten.
     const char *slash = strrchr(path, '/');
     std::string tmp = (slash ? std::string(path, size_t(slash + 1 - path)) : std::string()) + ".quire-save-XXXXXX";

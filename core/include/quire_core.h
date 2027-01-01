@@ -120,7 +120,7 @@ typedef struct qc_doc_info {
   int revision;          /* grows with every edit, undo or redo */
   int can_undo;
   int can_redo;
-  int view_only;         /* from qc_doc_open_to_view: too damaged to edit */
+  int view_only;         /* from qc_doc_open_to_view: can't be edited */
 } qc_doc_info;
 
 typedef struct qc_line_info {
@@ -188,9 +188,12 @@ QC_API const char *qc_status_text(qc_status status);
 QC_API qc_status qc_doc_open_file(const char *path, const char *password, qc_doc **out);
 QC_API qc_status qc_doc_open_bytes(const uint8_t *data, size_t size, const char *password,
                                    qc_doc **out);
-/* Also opens files that are too damaged to edit, as long as their pages can be drawn. Then view_only is set, and only
- * the calls for information, page sizes, drawing and saving work. */
-QC_API qc_status qc_doc_open_to_view(const char *path, const char *password, qc_doc **out);
+/*
+ * Also opens files that are too damaged to edit, as long as their pages can be drawn. Then view_only is set, and only
+ * the calls for information, page sizes and drawing work. With from_disk that is always so, and the file isn't loaded
+ * into memory: for very large ones. It may be replaced in the meantime, but not written to.
+ */
+QC_API qc_status qc_doc_open_to_view(const char *path, const char *password, int from_disk, qc_doc **out);
 QC_API void qc_doc_free(qc_doc *doc);
 QC_API qc_status qc_doc_get_info(qc_doc *doc, qc_doc_info *out);
 QC_API const char *qc_doc_last_error(qc_doc *doc);

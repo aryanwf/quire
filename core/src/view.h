@@ -38,6 +38,8 @@ constexpr double kLongestSide = 16000;
 class View {
  public:
   View(std::shared_ptr<const std::string> bytes, const std::string &password);
+  // `owner` keeps the data alive.
+  View(std::shared_ptr<const void> owner, const char *data, size_t size, const std::string &password);
   ~View();
   bool ok() const { return doc_ != nullptr; }
   bool needsPassword() const;
@@ -68,7 +70,9 @@ class View {
   std::unique_ptr<Form> form_;
   bool formTried_ = false;
   fpdf_page_t__ *load(int page);
-  std::shared_ptr<const std::string> bytes_;
+  std::shared_ptr<const void> owner_;
+  const char *data_;
+  size_t size_;
   fpdf_document_t__ *doc_ = nullptr;
   fpdf_page_t__ *page_ = nullptr;
   fpdf_textpage_t__ *text_ = nullptr;

@@ -16,8 +16,8 @@ struct View::Form {
   FPDF_PAGE page = nullptr;
   int index = -1;
 
-  Form(const std::string &bytes, const std::string &password) {
-    doc = FPDF_LoadMemDocument64(bytes.data(), bytes.size(), password.empty() ? nullptr : password.c_str());
+  Form(const char *data, size_t size, const std::string &password) {
+    doc = FPDF_LoadMemDocument64(data, size, password.empty() ? nullptr : password.c_str());
     if (!doc) return;
     // Nobody fills anything in here, so the callbacks have nothing to do.
     info.version = 1;
@@ -71,7 +71,7 @@ View::Form *View::form(const std::string &password, int page) {
     // Some files have fields but no form that lists them.
     if (!needed) eachAnnotation(load(page), [&](FPDF_ANNOTATION a) { needed |= FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_WIDGET; });
     if (!needed) return nullptr;
-    form_ = std::make_unique<Form>(*bytes_, password);
+    form_ = std::make_unique<Form>(data_, size_, password);
     if (!form_->handle) form_.reset();
     formTried_ = true;
   }
@@ -79,7 +79,10 @@ View::Form *View::form(const std::string &password, int page) {
 }
 
 View::View(std::shared_ptr<const std::string> bytes, const std::string &password)
-    : bytes_(std::move(bytes)) {
+    : View(bytes, bytes->data(), bytes->size(), password) {}
+
+View::View(std::shared_ptr<const void> owner, const char *data, size_t size, const std::string &password)
+    : owner_(std::move(owner)), data_(data), size_(size) {
   static bool once = [] {
     FPDF_LIBRARY_CONFIG c{};
     c.version = 2;
@@ -87,7 +90,7 @@ View::View(std::shared_ptr<const std::string> bytes, const std::string &password
     return true;
   }();
   (void)once;
-  doc_ = FPDF_LoadMemDocument64(bytes_->data(), bytes_->size(),
+  doc_ = FPDF_LoadMemDocument64(data_, size_,
                                 password.empty() ? nullptr : password.c_str());
   if (!doc_) error_ = FPDF_GetLastError();
 }
