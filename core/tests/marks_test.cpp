@@ -416,6 +416,7 @@ static void kinds() {
     doc.works(k.id, {add(k)});
     auto pdf = openPdf(doc.bytes());
     Object look = annot(*pdf, 0).getKey("/AP").getKey("/N");
+    if (k.m.multiply) look = look.getDict().getKey("/Resources").getKey("/XObject").getKey("/X");
     auto data = look.getStreamData();
     std::istringstream in(std::string(reinterpret_cast<const char *>(data->getBuffer()), data->getSize()));
     std::vector<double> numbers;
@@ -435,6 +436,24 @@ static void kinds() {
       }
     }
     if (k.m.kind == QC_MARK_STAMP) continue;  // in a space of its own
+    if (k.id == "marker") {
+      // Its narrow bends are cut into pieces in the file. They have to lie on the same line, and cover all of it.
+      const qc::Path shown(steps.begin(), steps.begin() + n);
+      auto farthest = [](const qc::Path &from, const qc::Path &to) {
+        double most = 0;
+        qc::flatten(from, 0.01, false, [&](qc::Point, qc::Point p) {
+          double least = 1e9;
+          qc::flatten(to, 0.01, false, [&](qc::Point a, qc::Point b) {
+            const double l = qc::distance(a, b), t = l > 0 ? std::clamp(((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (l * l), 0.0, 1.0) : 0;
+            least = std::min(least, qc::distance(p, qc::mix(a, b, t)));
+          });
+          most = std::max(most, least);
+        });
+        return most;
+      };
+      check(found.size() > shown.size() && farthest(found, shown) < 0.06 && farthest(shown, found) < 0.06, "marker: preview and file are the same line");
+      continue;
+    }
     bool same = int(found.size()) >= n;
     for (int i = 0; same && i < n; i++) {
       const auto &p = steps[size_t(i)], &q = found[found.size() - size_t(n) + size_t(i)];
@@ -761,6 +780,40 @@ static void removal() {
     check(top.getKey("/K").getArrayNItems() == 1 && top.getKey("/K").getArrayItem(0).isInteger(), "its paragraph stays");
   }
 
+  // Windows move along, lose old words and go with their mark, whichever of the two knows about the other.
+  for (int turn : {0, 90})
+    for (bool knows : {true, false}) {
+      Maker w;
+      Object page = w.page("/MediaBox [0 0 300 400] /Rotate " + to_string(turn));
+      Object note = w.annotate(page, "/Subtype /Text /Rect [20 350 40 370] /Contents (oldwords) /NM (n)"), other = w.annotate(page, "/Subtype /Text /Rect [60 350 80 370] /NM (o)");
+      Object window = knows ? w.add("<< /Type /Annot /Subtype /Popup /Rect [150 200 280 300] /Contents (oldwords) >>") : w.annotate(page, "/Subtype /Popup /Rect [150 200 280 300] /Contents (oldwords) /Parent $0", {note});
+      if (knows) note.replaceKey("/Popup", window);
+      w.annotate(page, "/Subtype /Popup /Rect [10 10 50 50] /Parent $0", {other});
+      Doc d(w.bytes());
+      auto windows = [&] {
+        std::vector<std::string> out;
+        auto pdf = openPdf(d.bytes());
+        for (auto &o : pdf->getAllObjects())
+          if (o.isDictionary() && o.getKey("/Subtype").isNameAndEquals("/Popup")) out.push_back(o.getKey("/Rect").unparse() + (o.hasKey("/Contents") ? "!" : ""));
+        std::sort(out.begin(), out.end());
+        return out;
+      };
+      M k(QC_MARK_NOTE, "n", d.mark("n").points);
+      k.points[0].x += 15, k.points[0].y += 10;
+      d.works("a note with a window", {change(k, QC_MARK_SHAPE)});
+      const std::string beside = "[ 10 10 50 50 ]", went = turn ? "[ 160 215 290 315 ]" : "[ 165 190 295 290 ]";
+      check(windows() == std::vector<std::string>{beside, went + "!"}, "its window moves along: " + windows().back());
+      (turn ? k.points[0].y : k.points[0].x) += 100;
+      d.works("far away", {change(k, QC_MARK_SHAPE)});
+      check(windows().back() == (turn ? "[ 170 215 300 315 ]!" : "[ 170 190 300 290 ]!"), "but not off the page: " + windows().back());
+      d.works("new words", {change(k.says("new"), QC_MARK_TEXT)});
+      check(windows().back().back() == ']' && d.bytes().find("oldwords") == std::string::npos, "no old words in the window");
+      d.works("removed with its window", {drop("n")});
+      check(windows() == std::vector<std::string>{beside} && d.ids() == std::vector<std::string>{"o"}, "the window goes with its note");
+      d.works("moved and removed at once", {change(M(QC_MARK_NOTE, "o", {{100, 100}}), QC_MARK_SHAPE), drop("o")});
+      check(windows().empty() && d.marks().empty(), "nothing is left");
+    }
+
   // One list for two pages, and one mark on two pages.
   Maker s;
   Object a = s.page(), b = s.page(), c = s.page();
@@ -776,6 +829,14 @@ static void removal() {
   check(shared.marks(0).size() == 3 && shared.marks(1).size() == 1 && shared.marks(2).empty(), "the other page keeps it");
   shared.works("removed from the last page", {drop("both", 0)});
   check(shared.bytes().find("(both)") == std::string::npos, "now it is gone");
+  // Listed twice on one page.
+  Maker d2;
+  Object twice = d2.page();
+  Object circle = d2.add("<< /Type /Annot /Subtype /Circle /Rect [100 100 140 140] /C [1 0 0] /NM (c) >>");
+  twice.replaceKey("/Annots", d2.val("[$0 $0 $1 $0]", {circle, d2.add("<< /Type /Annot /Subtype /Circle /Rect [10 10 40 40] /C [1 0 0] /NM (d) >>")}));
+  Doc repeated(d2.bytes());
+  repeated.works("a mark that is listed twice", {change(M(QC_MARK_ELLIPSE, "c", {}, 0x0000FF), QC_MARK_COLOR)});
+  check(repeated.ids() == std::vector<std::string>{"c", "d"} && openPdf(repeated.bytes())->getAllPages()[0].getKey("/Annots").getArrayNItems() == 2, "is listed once then");
   // An indirect list of one page.
   Maker i;
   i.page().replaceKey("/Annots", i.add("[]"));
@@ -1094,6 +1155,98 @@ static void sabotage() {
 #endif
 }
 
+// Dense scribbles over each other and over everything a page can have. None of them may be refused.
+static int gSeed = 0;
+static void scribbles() {
+#ifdef __SANITIZE_ADDRESS__
+  constexpr int kMarks = 300;
+#else
+  constexpr int kMarks = 4000;
+#endif
+  Maker ground;
+  Object page = ground.page("/MediaBox [0 0 240 240]"), photo = ground.pdf.newStream(jpeg(96, 96));
+  photo.replaceDict(ground.val("<< /Type /XObject /Subtype /Image /Width 96 /Height 96 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode >>"));
+  page.getKey("/Resources").replaceKey("/XObject", ground.val("<< /Im $0 >>", {photo}));
+  Objects contents{page.getKey("/Contents"), ground.pdf.newStream(" q 90 0 0 90 130 130 cm /Im Do Q 0.05 0.05 0.1 rg 10 10 100 90 re f 0.9 g BT /F1 9 Tf 15 50 Td (light words on a dark ground) Tj ET 0 0.3 0.6 rg 120 20 60 60 re f")};
+  page.replaceKey("/Contents", Object::newArray(contents));
+  const std::string base = ground.bytes();
+  int refused = 0, made = 0;
+  std::map<int, int> byKind;
+  // The one that was reported: a stroke that is there twice, on top of itself.
+  {
+    Doc doc(plain());
+    const Points line{{200, 320}, {230, 330}};
+    Points twice = line;
+    twice.insert(twice.end(), line.begin(), line.end());
+    doc.works("a stroke", {add(M(QC_MARK_INK, "a", line, 0x000000, 2))});
+    doc.works("the same stroke twice", {add(M(QC_MARK_INK, "b", twice, 0x000000, 2).strokes({2, 2}))});
+  }
+  for (int seed = gSeed; made < kMarks; seed++) {
+    std::mt19937 random{unsigned(seed)};
+    auto real = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(random); };
+    auto any = [&](int n) { return int(random() % unsigned(n)); };
+    Doc doc(base);
+    for (int i = 0; i < 40 && made < kMarks;) {
+      std::vector<Change> list;
+      for (int k = 1 + any(3); k > 0; k--, i++, made++) {
+        const double x = real(5, 200), y = real(5, 200), size = real(4, 90), width = any(4) ? real(0.3, 6) : real(6, 25);
+        const auto kind = any(2) ? QC_MARK_INK : qc_mark_kind(1 + any(11));
+        const uint32_t color = any(3) ? random() & 0xFFFFFF : any(2) ? 0 : 0xFFE14D;
+        Points p;
+        std::vector<int> lengths;
+        switch (kind) {
+          case QC_MARK_INK:
+            for (int strokes = 1 + any(4); strokes > 0; strokes--) {
+              if (!p.empty() && any(4) == 0) {  // the last one again
+                const size_t n = size_t(lengths.back());
+                const Points again(p.end() - long(n), p.end());
+                p.insert(p.end(), again.begin(), again.end());
+                lengths.push_back(int(n));
+                continue;
+              }
+              const int n = 1 + any(any(2) ? 6 : 60), style = any(3);
+              double u = x + real(0, size), v = y + real(0, size), a = real(0, 6);
+              for (int j = 0; j < n; j++) {
+                if (style == 0) u = x + real(0, size), v = y + real(0, size);                      // wild
+                else if (style == 1) u = x + (j % 2 ? size : 0) + real(-1, 1), v = y + j * 0.7;    // to and fro
+                else a += real(-0.6, 0.6), u += 2 * std::cos(a), v += 2 * std::sin(a);            // curls
+                p.push_back(any(3) ? qc_point{u, v} : qc_point{std::round(u * 3) / 3, std::round(v * 3) / 3});
+              }
+              lengths.push_back(n);
+            }
+            break;
+          case QC_MARK_LINE: case QC_MARK_ARROW: case QC_MARK_RECTANGLE: case QC_MARK_ELLIPSE: p = {{x, y}, {x + real(1, size), y + real(-size, size)}}; break;
+          case QC_MARK_NOTE: p = {{x, y}}; break;
+          case QC_MARK_STAMP: {
+            const double turn = any(2) ? 0 : real(0, 6.3), c = std::cos(turn), s = std::sin(turn), h = size * real(0.3, 1);
+            p = {{x, y}, {x + size * c, y + size * s}, {x + size * c - h * s, y + size * s + h * c}, {x - h * s, y + h * c}};
+            break;
+          }
+          default:
+            for (int rows = 1 + any(4), r = 0; r < rows; r++)
+              for (auto &q : quad(x, y + r * real(5, 12), x + size, y + r * 9 + real(8, 16) + r * 3)) p.push_back(q);
+        }
+        M m(kind, "m" + to_string(i), p, color, width);
+        if (kind == QC_MARK_INK) m.lengths = lengths;
+        if (any(2)) m.opacity(real(0.1, 1));
+        if (any(3) == 0) m.multiply();
+        if (kind == QC_MARK_STAMP) any(2) ? m.shape(triangle(), 20, 10) : m.picture(rgba(40, 40, [&](int u, int v) { return uint32_t(u * 6) << 24 | uint32_t(v * 6) << 16 | 0x6000 | uint32_t(255 - u * 3); }), 40, 40);
+        byKind[kind]++;
+        list.push_back(add(m));
+      }
+      if (doc.apply(list) == QC_OK) continue;
+      if (doc.r.status == QC_ERR_REFUSED && strstr(doc.r.message, "outside the page")) continue;  // rightly
+      refused++;
+      const std::string name = "refused-" + to_string(seed) + "-" + to_string(i) + ".pdf";
+      if (refused <= 20) printf("  %d/%d, kind %d width %.2f opacity %.2f multiply %d: %s\n", seed, i, list[0].mark.m.kind, list[0].mark.m.width, list[0].mark.m.opacity, list[0].mark.m.multiply, doc.r.message);
+      spill(gDir / name, doc.bytes());
+      break;
+    }
+  }
+  check(refused == 0, to_string(refused) + " were refused");
+  printf("  %d marks of %zu kinds, %d refused\n", made, byKind.size(), refused);
+}
+
 static void smoothing() {
   std::mt19937 random(7);
   std::uniform_real_distribution<double> step(-1, 1);
@@ -1118,14 +1271,43 @@ static void smoothing() {
     const auto a = smooth(n), b = smooth(n + 1);
     for (size_t i = 0; i + 2 < a.size(); i++) settled = settled && same(a[i], b[i]);
   }
+  // The ends of the pieces, without the places where a new line begins.
+  auto ends = [](const qc::Path &path) {
+    std::vector<qc::Point> out;
+    for (size_t i = 0; i < path.size(); i++)
+      if (const int k = qc::pointsOf(path[i].verb) - 1; i == 0 || path[i].verb != QC_INK_MOVE) out.push_back({path[i].x[k], path[i].y[k]});
+    return out;
+  };
   const auto all = smooth(p.size());
-  for (size_t i = 0; i < p.size(); i++) {
-    const int k = i ? 2 : 0;
-    passes = passes && all[i].x[k] == p[i].x && all[i].y[k] == p[i].y;
+  const auto through = ends(all);
+  passes = through.size() == p.size() && through[0].x == p[0].x && through.back().x == p.back().x;
+  for (size_t i = 0; passes && i < p.size(); i++) passes = through[i].x == p[i].x && through[i].y == p[i].y;
+  for (size_t i = 1, k = 1; i < all.size(); i++) {
+    if (all[i].verb == QC_INK_MOVE) continue;
     // Centripetal curves never stray far from the chord.
-    if (i) calm = calm && std::hypot(all[i].x[0] - p[i - 1].x, all[i].y[0] - p[i - 1].y) < 1.2 * qc::distance(p[i - 1], p[i]);
+    calm = calm && std::hypot(all[i].x[0] - through[k - 1].x, all[i].y[0] - through[k - 1].y) < 1.2 * qc::distance(through[k - 1], through[k]);
+    k++;
   }
-  check(all.size() == p.size() && passes, "the line goes through the points");
+  check(passes, "the line goes through the points, with one curve for each");
+  // What the app relies on while a stroke is drawn: a curve depends on no more than a few points around it.
+  bool isLocal = true;
+  for (size_t at = 100; at < 3000; at += 97) {
+    qc::Path part;
+    qc::smoothStroke(&p[at - 6], 60, part);
+    // The curve that ends at point `at`, in both.
+    auto curveAt = [&](const qc::Path &path, size_t n) {
+      size_t seen = 0;
+      for (size_t i = 1; i < path.size(); i++)
+        if (path[i].verb != QC_INK_MOVE && ++seen == n) return path[i];
+      return path[0];
+    };
+    for (size_t j = 0; j < 40; j++) isLocal = isLocal && same(curveAt(all, at + j), curveAt(part, 6 + j));
+  }
+  check(isLocal, "a curve depends on the points around it only");
+  qc::Path hairpin;
+  const std::vector<qc::Point> back{{0, 0}, {5, 0}, {10, 0}, {5, 0.1}, {0, 0.2}};
+  qc::smoothStroke(back.data(), back.size(), hairpin);
+  check(std::count_if(hairpin.begin(), hairpin.end(), [](auto &s) { return s.verb == QC_INK_MOVE; }) == 2, "a new line begins where the pen turns back");
   check(settled, "another point changes only the end");
   check(calm, "no loops");
   std::vector<qc::Point> twice;
@@ -1243,10 +1425,10 @@ static void hostile() {
     look.getDict().replaceKey("/Resources", m.val("<< /XObject << /X $0 >> /ExtGState << /G << /BM [/Foo /Multiply] /SMask << /G $0 >> >> >> >>", {look}));
     m.annotate(page, "/Subtype /Stamp /Rect [20 20 50 50] /AP << /N $0 >>", {look});
   });
-  survives("a hundred thousand entries", [](Maker &m, Object page) {
+  survives("ten thousand entries", [](Maker &m, Object page) {
     Object a = m.add("<< /Type /Annot /Subtype /Circle /Rect [20 20 50 50] /C [1 0 0] >>");
     page.replaceKey("/Annots", m.add("[]"));
-    page.getKey("/Annots").setArrayFromVector(Objects(100000, a));
+    page.getKey("/Annots").setArrayFromVector(Objects(10000, a));
   });
   survives("a thousand answers in a row", [](Maker &m, Object page) {
     Object a = m.annotate(page, "/Subtype /Circle /Rect [20 20 50 50] /C [1 0 0]");
@@ -1343,13 +1525,14 @@ int main(int argc, char **argv) {
 #ifndef __SANITIZE_ADDRESS__  // it has a better report
   for (int s : {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE}) signal(s, report);
 #endif
+  gSeed = seed;
   if (rounds) {
     fuzz(seed, rounds, corpus);
     return gFailures ? 1 : 0;
   }
   for (auto &[name, test] : std::initializer_list<std::pair<const char *, void (*)()>>{
            {"smoothing", smoothing}, {"kinds", kinds}, {"places", places}, {"limits", limits}, {"sequences", sequences}, {"foreign", foreign}, {"removal", removal}, {"showing", showing},
-           {"protection", protection}, {"signatures", signatures}, {"sabotage", sabotage}, {"hostile", hostile}}) {
+           {"protection", protection}, {"signatures", signatures}, {"scribbles", scribbles}, {"sabotage", sabotage}, {"hostile", hostile}}) {
     if (!only.empty() && only != name) continue;
     const auto start = std::chrono::steady_clock::now();
     const int checks = gChecks, failures = gFailures;

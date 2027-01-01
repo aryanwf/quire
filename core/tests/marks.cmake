@@ -17,7 +17,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(marks_test PRIVATE "-Wl,--wrap=_ZN2qc15writeRepeatablyB5cxx11ER4QPDFm"
     "-Wl,--wrap=_ZN2qc13appendChangesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEER4QPDFRKSt3setI10QPDFObjGenSt4lessISB_ESaISB_EERS5_")
 endif()
-foreach(group smoothing kinds places limits sequences foreign removal showing protection signatures sabotage hostile)
+foreach(group smoothing kinds places limits sequences foreign removal showing protection signatures scribbles sabotage hostile)
   add_test(NAME marks.${group} COMMAND marks_test "${CMAKE_CURRENT_BINARY_DIR}/marks-${group}" --only ${group})
   set_tests_properties(marks.${group} PROPERTIES TIMEOUT 600)
 endforeach()
