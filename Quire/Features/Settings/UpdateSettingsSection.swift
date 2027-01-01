@@ -95,7 +95,7 @@ struct UpdateSettingsSection: View {
             SettingsHead("GitHub token")
         } footer: {
             Text(UpdateConfig.feed.isPublic
-                ? "Not needed. A token only sends checks through the GitHub API, which has a higher rate limit. It's kept in the Keychain and only sent to api.github.com."
+                ? "Not needed. A token only sends checks through the GitHub API, which has a higher rate limit. It's kept in the Keychain and only sent to api.github.com. Inside LiveContainer, other apps may be able to read it."
                 : "Create a fine-grained token for \(UpdateConfig.feed.slug) only, with read-only access to Contents. It's kept in the Keychain and only sent to api.github.com. Inside LiveContainer, other apps may be able to read it.")
             .foregroundStyle(AppColor.inkSoft)
         }
