@@ -29,14 +29,17 @@ storage="$(xcrun simctl get_app_container "$device" com.apple.DocumentsApp group
 test -n "$storage" || { echo "::error::The simulator has no \"On My iPhone\""; exit 1; }
 mkdir -p "$storage/File Provider Storage"
 
-cp "$out"/samples/*.pdf "$storage/File Provider Storage/"
+cp "$out"/generated/*/*.pdf "$storage/File Provider Storage/"
+# More files than fit on the picker's first screen would put the last ones out of reach.
+python3 "$here/sample_library.py" "$out/editing" editing
+cp "$out"/editing/*.pdf "$out/samples/"
 
 # The system finds these files by a number. On a new simulator that fails for a while, and the file picker then ignores
 # every tap on them. A changed file is looked up again, so this goes on until the system has found each of them.
 xcrun simctl spawn "$device" log stream --level debug --predicate 'process == "LocalStorageFileProvider" AND eventMessage CONTAINS " resolve"' > "$out/files.log" &
 log=$!
 missing() {
-  for name in "$out"/samples/*.pdf; do
+  for name in "$out"/generated/*/*.pdf; do
     grep -qF "/$(basename "$name")\"" <(grep "resolved did=" "$out/files.log") || basename "$name"
   done
 }
@@ -57,12 +60,12 @@ TEST_RUNNER_QUIRE_SAMPLES="$(cd "$out/samples" && pwd)" TEST_RUNNER_QUIRE_ON_MY_
   xcodebuild test-without-building -project Quire.xcodeproj -scheme Touch -destination "id=$device" -derivedDataPath "$build" \
   -resultBundlePath "$out/touch.xcresult" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 180 \
   -collect-test-diagnostics never "$@" > "$out/test.log" 2>&1 || status=$?
-grep -E "^Test Case .*(passed|failed)|error: |^\*\* |Executed" "$out/test.log" || tail -n 60 "$out/test.log"
+grep -E "^Test Case .*(passed|failed)|^MEASURED|error: |^\*\* |Executed" "$out/test.log" || tail -n 60 "$out/test.log"
 
 if [ "$status" -ne 0 ]; then
   xcrun xcresulttool export attachments --path "$out/touch.xcresult" --output-path "$out/failures" --only-failures >/dev/null || true
 fi
-for name in "$out"/samples/*.pdf; do
+for name in "$out"/generated/*/*.pdf; do
   cmp "$name" "$storage/File Provider Storage/$(basename "$name")" || { echo "::error::A chosen file was changed"; status=1; }
 done
 exit "$status"

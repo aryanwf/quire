@@ -4,47 +4,55 @@ import SwiftUI
 struct BlockedDocumentView: View {
     let library: LibraryModel
     let record: DocumentRecord
+    @State private var unlocking = Unlocking()
+    @State private var file: LockedFile?
     @State private var shared: SharedFile?
     @State private var isDeleting = false
-    @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var isLocked: Bool { record.status == .locked }
+    /// Once unlocked, a document counts as new until it is opened.
+    private var isLocked: Bool { record.status != .unreadable }
+
+    /// Why it can't be shown, and no password would change that.
+    private var obstacle: String? {
+        if let obstacle = file?.obstacle { return obstacle }
+        return isLocked ? nil : record.problem ?? "The file is damaged or incomplete."
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button("Library") { library.closeReader() }
-                .buttonStyle(.word)
-                .padding(.horizontal, Spacing.screen)
-                .frame(minHeight: ReaderMetrics.topBar)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.md) {
-                    Text(isLocked ? "This document is locked" : "This document can't be read")
-                        .displayStyle(40)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(record.title)
-                        .font(AppFont.headline)
-                        .foregroundStyle(AppColor.ink)
-                    if isLocked {
-                        LockedNote(library: library, id: record.id)
-                    } else {
-                        Text(record.problem ?? "The file is damaged or incomplete.")
-                            .font(AppFont.body)
-                            .foregroundStyle(AppColor.ink)
-                    }
-                    Text("The file is kept exactly as it arrived. You can share it to another app, or delete it.")
-                        .font(AppFont.body)
-                        .foregroundStyle(AppColor.inkSoft)
-                    // Large text needs the whole screen, so the buttons scroll with it.
-                    if typeSize.isAccessibilitySize { buttons }
-                }
-                .padding(.horizontal, Spacing.screen)
-                .padding(.top, Spacing.xl)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        UnlockPage(close: "Library") {
+            library.closeReader()
+        } words: {
+            if let warnings = unlocking.warnings, !warnings.isEmpty {
+                UnlockedWords(title: record.title, warnings: warnings)
+            } else {
+                explanation
             }
-            if !typeSize.isAccessibilitySize { buttons.padding(.horizontal, Spacing.screen) }
+        } controls: {
+            if let warnings = unlocking.warnings {
+                // Without a warning the document opens by itself.
+                if !warnings.isEmpty {
+                    Button("Open the document") { open() }
+                        .buttonStyle(.appPrimary)
+                        .padding(.horizontal, Spacing.screen)
+                        .padding(.vertical, Spacing.xs)
+                }
+            } else if file != nil, obstacle == nil {
+                PasswordForm(unlocking: unlocking, prompt: "Password") { password in
+                    unlocking.start(password) { try await library.unlock(record.id, password: $0, progress: $1) }
+                }
+            } else if file != nil {
+                Button("Share the file") { share() }
+                    .buttonStyle(.appPrimary)
+                    .padding(.horizontal, Spacing.screen)
+                    .padding(.vertical, Spacing.xs)
+            }
         }
-        .paperBackground()
         .accessibilityAction(.escape) { library.closeReader() }
+        .task { file = await library.lockedFile(record.id) }
+        .onChange(of: unlocking.warnings) { _, warnings in
+            if warnings == [] { open() }
+        }
+        .onDisappear { unlocking.cancel() }
         .sheet(item: $shared) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
         .alert("Delete “\(record.title)”?", isPresented: $isDeleting) {
             Button("Delete", role: .destructive) { library.delete(record.id) }
@@ -54,72 +62,43 @@ struct BlockedDocumentView: View {
         }
     }
 
-    private var buttons: some View {
-        VStack(spacing: 0) {
-            Button("Share the file") {
-                Task { shared = await library.exportCopy(of: record.id, named: record.title).map(SharedFile.init) }
-            }
-            .buttonStyle(.appPrimary)
-            HStack {
-                Button("Try again") { Task { await library.open(record.id) } }
-                Spacer()
-                Button("Delete") { isDeleting = true }
-            }
-            .buttonStyle(.word)
+    @ViewBuilder
+    private var explanation: some View {
+        Text(heading)
+            .displayStyle(40)
+            .accessibilityAddTraits(.isHeader)
+        Text(record.title).font(AppFont.headline)
+        if let obstacle {
+            Text(obstacle)
+            Text("The file is kept exactly as it arrived. You can share it to another app, or delete it.")
+                .foregroundStyle(AppColor.inkSoft)
+        } else {
+            Text("Enter its password to work on an unlocked copy.")
+            Text("The original stays locked, and the password isn't stored.")
+                .foregroundStyle(AppColor.inkSoft)
         }
-        .padding(.vertical, Spacing.xs)
-    }
-}
-
-/// Plain for now: the password, and what came of it.
-private struct LockedNote: View {
-    let library: LibraryModel
-    let id: UUID
-    @State private var password = ""
-    @State private var problem: String?
-    @State private var isUnlocking = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
-            Text("Enter its password to work on an unlocked copy. The original stays locked, and the password isn't stored.")
-                .font(AppFont.body)
-                .foregroundStyle(AppColor.ink)
-            SecureField("Password", text: $password)
-                .font(AppFont.body)
-                .submitLabel(.go)
-                .onSubmit(unlock)
-                .frame(minHeight: minimumTarget)
-            Hairline()
-            if let problem {
-                Text(problem).font(AppFont.callout).foregroundStyle(AppColor.accent)
+        HStack(spacing: Spacing.lg) {
+            if obstacle == nil {
+                Button("Share") { share() }.accessibilityLabel("Share the locked file")
+            } else {
+                Button("Try again") { open() }
             }
-            Button(isUnlocking ? "Unlocking…" : "Unlock", action: unlock)
-                .buttonStyle(.accentWord)
-                .disabled(password.isEmpty || isUnlocking)
+            Button("Delete") { isDeleting = true }
         }
-        #if targetEnvironment(simulator)
-        .task {
-            guard let word = UserDefaults.standard.string(forKey: "password") else { return }
-            password = word
-            unlock()
-        }
-        #endif
+        .buttonStyle(.word(size: 15, color: AppColor.inkSoft))
+        .disabled(unlocking.isChecking)
     }
 
-    private func unlock() {
-        guard !password.isEmpty, !isUnlocking else { return }
-        let buffer = PasswordBuffer(password)
-        password = ""
-        problem = nil
-        isUnlocking = true
-        Task {
-            defer { isUnlocking = false }
-            do {
-                try await library.unlock(id, password: buffer)
-            } catch {
-                problem = error.localizedDescription
-                UIAccessibility.post(notification: .announcement, argument: error.localizedDescription)
-            }
-        }
+    private var heading: String {
+        if !isLocked, file?.protection?.state != .unsupported { return "This document can't be read" }
+        return obstacle == nil ? "This document is locked" : "This document can't be unlocked"
+    }
+
+    private func open() {
+        Task { await library.open(record.id) }
+    }
+
+    private func share() {
+        Task { shared = await library.exportCopy(of: record.id, named: record.title).map(SharedFile.init) }
     }
 }

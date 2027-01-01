@@ -18,12 +18,18 @@ final class ReaderSession: Identifiable {
     let document: any OpenDocument
     let copy: WorkingCopy
     let search: ReaderSearch
-    /// nil when the engine can't change this document.
-    let editing: LineEditing?
+    let editing: LineEditing
     let modes: [ReaderMode]
 
-    var mode = ReaderMode.read
-    private(set) var currentPage: Int
+    var mode = ReaderMode.read {
+        didSet {
+            editing.isOn = mode == .edit
+            selection?.clear()
+        }
+    }
+    private(set) var currentPage: Int {
+        didSet { editing.page = currentPage }
+    }
     private(set) var bookmarks: [Int]
     private(set) var outline: [OutlineItem] = []
     private(set) var navigator: (any DocumentNavigator)?
@@ -31,11 +37,17 @@ final class ReaderSession: Identifiable {
     private(set) var isScrolling = false
     var pendingLink: URL?
     var isNight: Bool {
-        didSet { UserDefaults.standard.set(isNight, forKey: Self.nightKey) }
+        didSet {
+            UserDefaults.standard.set(isNight, forKey: Self.nightKey)
+            editing.isNight = isNight
+        }
     }
 
     @ObservationIgnored private(set) var position: ReadingPosition
-    @ObservationIgnored weak var canvas: PageCanvasView?
+    @ObservationIgnored weak var canvas: PageCanvasView? {
+        didSet { editing.canvas = canvas }
+    }
+    @ObservationIgnored weak var selection: SelectionOverlay?
     @ObservationIgnored var onChange: ((ReaderSession) -> Void)?
     @ObservationIgnored var onClose: (() -> Void)?
     /// The first page is drawn and the document was read for search.
@@ -61,14 +73,17 @@ final class ReaderSession: Identifiable {
         bookmarks = record.bookmarks.filter { (0...last).contains($0) }
         isNight = UserDefaults.standard.bool(forKey: Self.nightKey)
         search = ReaderSearch(pageCount: document.pageSizes.count)
-        editing = document.lineEditor.map { LineEditing(editor: $0, copy: copy, gate: gate, onStored: onEdit) }
-        modes = editing == nil ? [.read, .pages] : [.read, .edit, .pages]
-        editing?.onChange = { [weak self] in await self?.documentChanged() }
+        editing = LineEditing(document: document, copy: copy, gate: gate, onStored: onEdit)
+        modes = [.read, .edit, .pages]
+        editing.page = currentPage
+        editing.isNight = isNight
+        editing.onChange = { [weak self] in self?.documentChanged() }
     }
 
     /// Search, outline and links come after the first page, so they never delay it.
     func prepare() async {
         guard navigator == nil else { return }
+        if await editing.resume() { mode = .edit }
         await loadNavigator()
         isPrepared = true
         reportReady()
@@ -87,11 +102,12 @@ final class ReaderSession: Identifiable {
         if read == reads { outline = items }
     }
 
-    private func documentChanged() async {
+    private func documentChanged() {
         canvas?.reload()
+        selection?.clear()
         // Hits from before the edit could point to the wrong place.
         search.close()
-        await loadNavigator()
+        Task { await loadNavigator() }
     }
 
     func firstPageDrawn() {
@@ -154,9 +170,14 @@ final class ReaderSession: Identifiable {
     // MARK: From the canvas
 
     func tapped(page: Int, at point: CGPoint) {
-        if mode == .edit, let editing {
-            let size = document.pageSizes[page]
-            return editing.tapped(page: page, at: CGPoint(x: point.x * size.width, y: point.y * size.height))
+        if selection?.hasSelection == true {
+            selection?.clear()
+            return
+        }
+        if editing.isComparing { return editing.compare(false) }
+        if mode == .edit, let canvas {
+            let size = document.pageSizes[page], point = CGPoint(x: point.x * size.width, y: point.y * size.height)
+            return editing.tapped(page: page, at: point, place: canvas.place(point, onPage: page), reach: reach(onPage: page))
         }
         guard let navigator else { return toggleControls() }
         Task {
@@ -174,7 +195,21 @@ final class ReaderSession: Identifiable {
         Task { currentPage = page }
     }
 
+    /// From the menu of selected text, without going to Edit first.
+    func edit(_ selected: PageSelection) {
+        guard let canvas else { return }
+        let size = document.pageSizes[selected.page]
+        func own(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x * size.width, y: point.y * size.height) }
+        let start = own(selected.start), end = own(selected.areas.count == 1 ? selected.end : CGPoint(x: selected.areas[0].maxX, y: selected.areas[0].midY))
+        mode = .edit
+        editing.tapped(page: selected.page, at: start, to: end, place: canvas.place(start, onPage: selected.page), reach: reach(onPage: selected.page))
+    }
+
+    /// How far a finger may miss, in the page's points.
+    private func reach(onPage page: Int) -> CGFloat { 14 / max(canvas?.pointSize(onPage: page) ?? 1, 0.0001) }
+
     func scrolled() {
+        editing.dismissCallout()
         if !isScrolling { withAppAnimation { isScrolling = true } }
         hidePageTab?.cancel()
     }

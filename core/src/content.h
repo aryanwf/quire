@@ -63,7 +63,10 @@ struct ShowOp {
   double size = 0, charSpace = 0, wordSpace = 0, scale = 1, rise = 0;
   double setWordSpace = 0, setCharSpace = 0;  // operands of the " operator
   int renderMode = 0;
+  double lineWidth = 0;       // of stroked letters, user space
   std::string paint;          // operators that set the colour and transparency
+  std::string fill;           // operators that set this fill colour again
+  enum { Plain, Pattern, Elsewhere } fillKind = Plain;  // Elsewhere: `fill` means something else here
   Rect clip;                  // box around the clipping path, user space
   bool hidden = false;        // inside a switched-off layer
   int alt = -1;               // index into PageContent::alts, -2 when nested
@@ -78,6 +81,7 @@ struct PageContent {
   Rect crop;
   int rotate = 0;
   int imageCount = 0, pathCount = 0;
+  std::vector<size_t> looks;  // colours and transparency at every operator that draws something other than text
   double imageArea = 0;  // share of the page covered by the largest image
   bool truncated = false;
 };

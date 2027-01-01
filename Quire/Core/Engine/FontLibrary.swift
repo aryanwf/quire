@@ -66,11 +66,13 @@ final class FontLibrary: Sendable {
             return distance
         }
         var families = Set<String>()
-        return faces().map { (face: $0, distance: distance($0)) }
+        let found = faces().map { (face: $0, distance: distance($0)) }
             .filter { $0.distance < 20 }
             .sorted { ($0.distance, $0.face.id) < ($1.distance, $1.face.id) }
             .filter { families.insert($0.face.familyName).inserted }
-            .prefix(limit).map(\.face)
+            .map(\.face)
+        // A font someone took the trouble to import is always on offer.
+        return Array(found.prefix(limit)) + found.dropFirst(limit).filter { $0.origin == .imported }.prefix(limit)
     }
 
     /// The same comparison as the engine's: no punctuation, case, or the endings that only some names have.
@@ -121,6 +123,8 @@ final class FontFolder: FontProvider, @unchecked Sendable {
     }
 
     static let largestFile = 60 << 20
+    /// Of font files.
+    static let endings = ["ttf", "otf", "ttc", "otc"]
 
     let folder: URL
     let origin: FontFace.Origin
@@ -149,23 +153,55 @@ final class FontFolder: FontProvider, @unchecked Sendable {
     }
 
     /// Copies a font file the user picked. Returns the fonts in it.
-    func add(_ source: URL) throws -> [FontFace] {
+    func add(_ source: URL) throws -> [FontFace] { try addFile(source).faces }
+
+    /// Also says why fonts in a collection were left out. Reads and writes files, so call it off the main thread.
+    func addFile(_ source: URL) throws -> (faces: [FontFace], leftOut: [String]) {
         let scoped = source.startAccessingFile()
         defer { if scoped { source.stopAccessingFile() } }
-        let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size <= Self.largestFile else { throw EngineError.unusableFont("This font file is too large.") }
-        let data = try Data(contentsOf: source)
-        let faces = try FontFile.all(in: data).map { try $0.face(origin: origin) }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let isFont = ["ttf", "otf", "ttc", "otc"].contains(source.pathExtension.lowercased())
+        let data: Data
+        do {
+            let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= Self.largestFile else {
+                throw EngineError.unusableFont("This font file is larger than \(Self.largestFile >> 20) MB, which is too large for \(AppInfo.name).")
+            }
+            data = try Data(contentsOf: source)
+        } catch let error as EngineError {
+            throw error
+        } catch {
+            throw EngineError.unusableFont("The font file couldn't be read. (\(error.localizedDescription))")
+        }
+        let content = try FontFile.read(data)
+        var faces: [FontFace] = [], leftOut = content.leftOut
+        for font in content.fonts {
+            do {
+                try font.requireEmbeddable()
+                faces.append(try font.face(origin: origin))
+            } catch { leftOut.append(error) }
+        }
+        if faces.isEmpty, let reason = leftOut.first { throw reason }
+        let isFont = Self.endings.contains(source.pathExtension.lowercased())
         defer { reload() }
         let older = Dictionary(grouping: files().flatMap(Self.names(in:)), by: \.file)
         let file = folder.appendingPathComponent("\(UUID().uuidString).\(isFont ? source.pathExtension : "ttf")")
-        try data.write(to: file, options: .atomic)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+        } catch {
+            throw EngineError.unusableFont("The font couldn't be stored. (\(error.localizedDescription))")
+        }
         // Older files with nothing but the same fonts have no use any more. The newest of a name counts.
         let added = Set(faces.map(\.postScriptName))
         for (file, names) in older where added.isSuperset(of: names.map(\.name)) { try? FileManager.default.removeItem(at: file) }
-        return faces
+        return (faces, leftOut.map(\.localizedDescription))
+    }
+
+    /// The fonts of each file, newest file first. They can only be removed together.
+    func facesByFile() -> [[FontFace]] {
+        let entries = entries()
+        var files: [URL] = []
+        for entry in entries where files.last != entry.file { files.append(entry.file) }
+        return files.map { file in entries.filter { $0.file == file }.map(\.face) }
     }
 
     /// Removes the file, with every font in it.
@@ -186,7 +222,7 @@ final class FontFolder: FontProvider, @unchecked Sendable {
     private func files() -> [URL] {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey]
         let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []
-        return found.filter { ["ttf", "otf", "ttc", "otc"].contains($0.pathExtension.lowercased()) }
+        return found.filter { Self.endings.contains($0.pathExtension.lowercased()) }
             .map { file in (file, (try? file.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast) }
             .sorted { ($1.1, $0.0.lastPathComponent) < ($0.1, $1.0.lastPathComponent) }
             .map(\.0)
@@ -194,7 +230,7 @@ final class FontFolder: FontProvider, @unchecked Sendable {
 
     private static func names(in file: URL) -> [(file: URL, name: String)] {
         guard let data = try? Data(contentsOf: file), let fonts = try? FontFile.all(in: data) else { return [] }
-        return fonts.compactMap { font in (try? font.face(origin: .imported)).map { (file, $0.postScriptName) } }
+        return fonts.filter(\.isEmbeddable).compactMap { font in (try? font.face(origin: .imported)).map { (file, $0.postScriptName) } }
     }
 
     private func entries() -> [Entry] {
@@ -204,7 +240,7 @@ final class FontFolder: FontProvider, @unchecked Sendable {
             let found = files()
                 .flatMap { file -> [Entry] in
                     guard let data = try? Data(contentsOf: file), let fonts = try? FontFile.all(in: data) else { return [] }
-                    return fonts.compactMap { font in (try? font.face(origin: origin)).map { Entry(face: $0, file: file) } }
+                    return fonts.filter(\.isEmbeddable).compactMap { font in (try? font.face(origin: origin)).map { Entry(face: $0, file: file) } }
                 }
                 .filter { names.insert($0.face.postScriptName).inserted }
             known = found

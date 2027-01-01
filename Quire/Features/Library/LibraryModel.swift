@@ -149,6 +149,14 @@ final class LibraryModel {
                 Task { await self.covers.trust(session.id) }
             }
             session.onClose = { [weak self] in self?.closeReader() }
+            session.editing.reopen = { [weak self] change in
+                guard let self else { return }
+                try await self.gate.run(id) { try await Task.detached(priority: .userInitiated) { try change() }.value }
+                self.update(id) { $0.editedAt = Date() }
+                guard self.reader?.id == id else { return }
+                await self.open(id)
+                self.reader?.mode = .edit
+            }
             UserDefaults.standard.set(id.uuidString, forKey: Self.lastDocumentKey)
             withAppAnimation { reader = session }
         } catch {
@@ -162,33 +170,39 @@ final class LibraryModel {
         }
     }
 
-    /// Makes the working copy one that opens without a password, and opens it. The original stays locked. Throws
-    /// `UnlockError`, for example when the password is wrong. The password is wiped.
-    func unlock(_ id: UUID, password: PasswordBuffer) async throws {
-        let store = store
-        let receipt = try await gate.run(id) { [weak self] () -> UnlockReceipt? in
-            // An earlier try may have done it already.
-            guard let record = self?.record(id), record.status == .locked else { return nil }
-            return try await PDFUnlocker.unlock(store.copy(of: record), password: password)
-        }
-        password.wipe()
+    /// Makes the working copy one that opens without a password and can be changed. The original stays as it is. Open
+    /// the document afterwards. nil if an earlier attempt did it already.
+    ///
+    /// Throws `UnlockError`, for example when the password is wrong, or `CancellationError`. The password is wiped.
+    func unlock(_ id: UUID, password: PasswordBuffer, progress: @escaping Unlocking.Progress = { _, _ in }) async throws -> UnlockReceipt? {
+        defer { password.wipe() }
+        guard let record = record(id) else { throw DocumentError.unreadable("its file is missing") }
+        let receipt = try await gate.unlock(store.copy(of: record), password: password, progress: progress)
         measureStorage()
-        if let receipt, !receipt.warnings.isEmpty { message = receipt.message }
-        // Someone who has gone elsewhere in the meantime stays there.
-        if blocked == id {
-            await open(id)
-        } else if record(id)?.status == .locked {
+        if self.record(id)?.status == .locked {
             update(id) {
                 $0.status = .new
                 $0.problem = nil
             }
         }
+        return receipt
+    }
+
+    func lockedFile(_ id: UUID) async -> LockedFile {
+        guard let record = record(id), let copy = try? store.copy(of: record) else { return LockedFile(protection: nil, obstacle: nil) }
+        // Reading the protection takes the whole file into memory.
+        guard store.workingSize(of: record) <= QuireDocument.largestEditable else {
+            return LockedFile(protection: nil, obstacle: record.status == .unreadable ? nil : PDFUnlocker.tooLarge)
+        }
+        let protection = try? await PDFUnlocker.protection(of: copy.working)
+        return LockedFile(protection: protection, obstacle: protection.flatMap(PDFUnlocker.obstacle))
     }
 
     func closeReader() {
         guard reader != nil || blocked != nil else { return }
         UserDefaults.standard.removeObject(forKey: Self.lastDocumentKey)
         UserDefaults.standard.removeObject(forKey: Self.openingKey)
+        reader?.editing.close()
         withAppAnimation {
             reader = nil
             blocked = nil
@@ -311,6 +325,13 @@ final class LibraryModel {
         let records = records
         Task { storageUsed = await Task.detached(priority: .utility) { records.reduce(0) { $0 + store.storageUsed(by: $1) } }.value }
     }
+}
+
+/// What is known about a protected file before anyone enters a password.
+struct LockedFile {
+    let protection: PDFProtection?
+    /// Why no password would help, as a sentence.
+    let obstacle: String?
 }
 
 extension LibraryStore {

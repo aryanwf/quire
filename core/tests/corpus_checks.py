@@ -491,3 +491,92 @@ class Checker:
             self.set("glyph_ink", "inconclusive", "no reliable letter positions")
             return self.set("glyph_shape", "inconclusive", "no reliable letter positions")
         corpus_glyphs.check_letters(self)
+
+
+class StyleChecker(Checker):
+    """A line with another size or colour. `scale` and `color` (RRGGBB or None) are what was asked for."""
+
+    def __init__(self, page, orig, saved, line, case, result, ctx):
+        super().__init__(page, orig, saved, line, case["new"], result, ctx)
+        self.scale, self.color = case["scale"], case["color"]
+
+    def run(self, other_pages):
+        for fn in [self.qpdf, self.text_mutool, self.text_poppler, self.text_pdfium, self.letters, self.others, self.render] + \
+                ([self.other_pages] if other_pages else []):
+            try:
+                fn()
+            except Exception as e:
+                self.set(fn.__name__, "inconclusive", "harness error: " + "".join(traceback.format_exception(e))[-600:])
+        return self.checks
+
+    def _judge(self, lt, name):
+        if lt.old and lt.stray:  # raised letters move away from the baseline as they grow
+            lt.new, lt.stray = lt._ordered(lt.new + lt.stray), []
+        super()._judge(lt, name)
+
+    def letters(self):
+        """Size, colour, font and place of every letter of the line, as MuPDF has them."""
+        if not self.aligned():
+            return self.set("letters", "inconclusive", "no reliable letter positions")
+        f, k, old, new, problems = self.f, self.scale, self.lt.old, self.lt.new, []
+        ends = lambda ts: (min(f.start(t) for t in ts), max(f.start(t) + t.adv for t in ts))
+        (a0, a1), (b0, b1) = ends(old), ends(new)
+        anchor = self.result.get("anchor", 1)
+        moved = {2: (b0 + b1 - a0 - a1) / 2, 3: b1 - a1}.get(anchor, b0 - a0)
+        if abs(moved) > 0.3 + 0.02 * f.size:
+            problems.append(f"anchor {anchor} moved {moved:.2f}pt")
+        same = [t.c for t in old] == [t.c for t in new]
+        want = lambda t: "#" + self.color.lower() if self.color else t.color
+        for i, t in enumerate(new):
+            models = [old[i]] if same else old
+            fits = [o for o in models if abs(t.size - k * o.size) <= 0.01 * k * o.size + 0.02 and t.color == want(o) and key(t.font) == key(o.font)]
+            if not fits:
+                problems.append(f"{t.c!r} has {t.font} {t.size} {t.color}, expected {models[0].font} {k * models[0].size:.2f} {want(models[0])}")
+            elif min(abs(f.up(t.x, t.y) - k * f.up(o.x, o.y)) for o in fits) > 0.05 + 0.01 * f.size:
+                problems.append(f"{t.c!r} stands at another height")
+            elif same and abs(f.along(t.x, t.y) - b0 - k * (f.along(old[i].x, old[i].y) - a0)) > 0.05 + 0.01 * f.size:
+                problems.append(f"{t.c!r} is {f.along(t.x, t.y) - b0:.2f}pt along, expected {k * (f.along(old[i].x, old[i].y) - a0):.2f}")
+        self.set("letters", "fail" if problems else "pass", "; ".join(problems[:4]))
+
+    def others(self):
+        """Nothing of the new look may leak to the rest of the page."""
+        if not self.lt or not self.lt.old:
+            return self.set("others", "inconclusive", "reader baseline mismatch")
+        mine = {id(t) for t in self.lt.new}
+        cells = {}
+        for t in self.saved.stext(self.page):
+            if id(t) not in mine and norm(t.c):
+                cells.setdefault((t.c, round(t.size, 1), t.color, key(t.font)), []).append((t.x, t.y))
+        changed = ""
+        for t in self.lt.others:
+            places = cells.get((t.c, round(t.size, 1), t.color, key(t.font)), ())
+            if not any(abs(x - t.x) + abs(y - t.y) < 0.35 for x, y in places):
+                changed += t.c
+        self.set("others", "fail" if changed else "pass", f"size, colour or place changed: {changed[:60]!r}" if changed else "")
+
+    def render(self):
+        box = self.region()
+        self.notes["region"] = [round(v, 2) for v in box]
+        # Only a few pixels, or strokes too thin to reach their full colour.
+        tiny = self.f.size * min(1, self.scale) * len(norm(self.new_text)) < 8 or not set(norm(self.new_text)) - set("|iIl1.,:;'-\u2013")
+        for engine in ("mutool", "poppler"):
+            name = "render_" + engine
+            first = self._diff(engine, 100, box)
+            if first is None:
+                self.set(name, "fail", "page size changed")
+                continue
+            inside, outside, where = first
+            second = self._diff(engine, 144, box) if outside > 3 else None
+            if second and second[1] > 3:
+                self.set(name, "fail", f"{outside}px @100, {second[1]}px @144 changed outside; {where}")
+            elif not inside:
+                self.set(name, "inconclusive" if tiny else "fail", "nothing changed visibly in the line")
+            else:
+                self.set(name, "pass", f"rounding only: {outside}px" if outside > 3 else "")
+            if self.color:
+                s, image = 200 / 72, self.saved.render(engine, self.page, 200)
+                part = image[max(0, int(box[1] * s)):int(box[3] * s) + 1, max(0, int(box[0] * s)):int(box[2] * s) + 1].astype(np.int16)
+                want = np.array([int(self.color[i:i + 2], 16) for i in (0, 2, 4)])
+                seen = int((np.abs(part - want).max(axis=2) < 40).sum()) if part.size else 0
+                solid = self.line["color"].endswith("FF") and not tiny
+                self.set("color_" + engine, "pass" if seen > 3 else "fail" if solid else "inconclusive", "" if seen > 3 else f"{seen}px in the new colour")

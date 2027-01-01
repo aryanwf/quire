@@ -106,6 +106,9 @@ struct qc_page {
   qc_doc *doc;
   int index, revision;
   std::shared_ptr<const PageText> text;
+  // The page without one of its lines, as last drawn. No view when that line can't be taken off.
+  mutable int withoutLine = -1;
+  mutable std::unique_ptr<View> without;
 };
 
 struct qc_plan {
@@ -122,6 +125,7 @@ struct qc_plan {
   std::shared_ptr<const std::string> edited;
   CheckReport report;
   bool unbuildable = false;
+  std::unique_ptr<View> shown;  // of the edited file, once it was drawn
 };
 
 namespace {
@@ -211,6 +215,55 @@ void rehearse(qc_plan *p) {
   if (p->report.ok) p->edited = in.after;
 }
 
+void giveUp(qc_plan *p) {
+  p->plan.message = p->report.message;
+  p->plan.possible = false;
+  p->consent = 0;
+}
+
+// Limits of all calls that draw part of a page.
+bool drawable(int pageWidth, int pageHeight, int left, int top, const uint8_t *px, int width, int height, int stride) {
+  if (!px || width <= 0 || height <= 0) return false;
+  if (width > 32768 || height > 32768 || int64_t(width) * height > 100000000 || stride / 4 < width) return false;
+  // PDFium places the page with 32-bit numbers.
+  constexpr int kMost = 1 << 20;
+  if (pageWidth <= 0 || pageHeight <= 0 || pageWidth > kMost || pageHeight > kMost) return false;
+  return left >= 0 && top >= 0 && left <= pageWidth - width && top <= pageHeight - height;
+}
+
+qc_status drawView(qc_doc *d, View &view, int page, const Canvas &c, qc_should_cancel shouldCancel, void *context) {
+  switch (view.draw(page, c.pageW, c.pageH, c.left, c.top, c.px, c.w, c.h, c.stride, shouldCancel, context, d->password)) {
+    case View::Done: return QC_OK;
+    case View::Cancelled: return QC_ERR_CANCELLED;
+    default: d->note("This page can't be drawn."); return QC_ERR_FILE;
+  }
+}
+
+// Replaces the document's state as one change that can be undone.
+void advance(qc_doc *d, State &&next) {
+  auto history = d->undo;
+  history.push_back(d->bytes);
+  size_t held = 0, keep = 0;
+  for (size_t i = history.size(); i-- > 0 && keep < kMaxHistory; keep++) {
+    held += history[i]->size();
+    if (held > kMaxHistoryBytes && keep > 0) break;
+  }
+  history.erase(history.begin(), history.end() - long(keep));
+  d->undo.swap(history);
+  d->redo.clear();
+  d->adopt(std::move(next));
+}
+
+std::shared_ptr<const std::string> readFile(const char *path) {
+  std::ifstream f(path, std::ios::binary);
+  struct stat info {};
+  if (!f || stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) return nullptr;
+  // Read once into its final place: these files can be large.
+  auto bytes = std::make_shared<std::string>(size_t(info.st_size), '\0');
+  f.read(bytes->data(), std::streamsize(bytes->size()));
+  return size_t(f.gcount()) == bytes->size() ? bytes : nullptr;
+}
+
 }  // namespace
 
 extern "C" {
@@ -276,13 +329,8 @@ static qc_status openFile(const char *path, const char *password, bool evenIfDam
   if (!path || !out) return QC_ERR_ARGUMENT;
   *out = nullptr;
   return guarded(nullptr, [&] {
-    std::ifstream f(path, std::ios::binary);
-    struct stat info {};
-    if (!f || stat(path, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) return QC_ERR_FILE;
-    // Read once into its final place: these files can be large.
-    auto bytes = std::make_shared<std::string>(size_t(info.st_size), '\0');
-    f.read(bytes->data(), std::streamsize(bytes->size()));
-    if (size_t(f.gcount()) != bytes->size()) return QC_ERR_FILE;
+    auto bytes = readFile(path);
+    if (!bytes) return QC_ERR_FILE;
     return openShared(std::move(bytes), password, evenIfDamaged, out);
   });
 }
@@ -358,19 +406,11 @@ qc_status qc_page_render(qc_doc *d, int page, double scale, uint8_t *rgba, int w
 
 qc_status qc_page_draw(qc_doc *d, int page, int pageWidth, int pageHeight, int left, int top, uint8_t *bgrx,
                        int width, int height, int stride, qc_should_cancel shouldCancel, void *context) {
-  if (!d || !bgrx || page < 0 || page >= d->pages || width <= 0 || height <= 0) return QC_ERR_ARGUMENT;
-  if (width > 32768 || height > 32768 || int64_t(width) * height > 100000000 || stride / 4 < width) return QC_ERR_ARGUMENT;
-  // PDFium places the page with 32-bit numbers.
-  constexpr int kMost = 1 << 20;
-  if (pageWidth <= 0 || pageHeight <= 0 || pageWidth > kMost || pageHeight > kMost) return QC_ERR_ARGUMENT;
-  if (left < 0 || top < 0 || left > pageWidth - width || top > pageHeight - height) return QC_ERR_ARGUMENT;
+  if (!d || page < 0 || page >= d->pages) return QC_ERR_ARGUMENT;
+  if (!drawable(pageWidth, pageHeight, left, top, bgrx, width, height, stride)) return QC_ERR_ARGUMENT;
   return guarded(d, [&] {
     if (shouldCancel && shouldCancel(context)) return QC_ERR_CANCELLED;
-    switch (d->view->draw(page, pageWidth, pageHeight, left, top, bgrx, width, height, stride, shouldCancel, context, d->password)) {
-      case View::Done: return QC_OK;
-      case View::Cancelled: return QC_ERR_CANCELLED;
-      default: d->note("This page can't be drawn."); return QC_ERR_FILE;
-    }
+    return drawView(d, *d->view, page, {pageWidth, pageHeight, left, top, bgrx, width, height, stride}, shouldCancel, context);
   });
 }
 
@@ -505,6 +545,9 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     if (options) {
       p->request.anchor = options->anchor;
       p->request.matchFont = options->match_font_id;
+      p->request.size = options->size;
+      p->request.recolor = options->has_color != 0;
+      p->request.color = options->color & ~255u;
     }
     std::string why;
     if (!normalizeInput(text, p->request.text, why)) {
@@ -513,12 +556,9 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
       p->plan = planEdit(*page->text, p->request, p->supplied, *d->view);
     }
     // Don't ask for consent to something that then turns out to be impossible.
-    if (p->plan.possible && p->plan.changes && p->plan.flags & QC_FLAG_COLLISION) {
+    if (p->plan.possible && p->plan.changes && p->plan.flags & QC_FLAG_COLLISION && !(options && options->is_draft)) {
       rehearse(p.get());
-      if (!p->edited) {
-        p->plan.possible = false;
-        p->plan.message = p->report.message;
-      }
+      if (!p->edited) giveUp(p.get());
     }
     p->flags = p->plan.flags;
     if (d->isSigned) p->flags |= QC_FLAG_SIGNED;
@@ -560,7 +600,7 @@ qc_status qc_plan_get_info(const qc_plan *p, qc_plan_info *out) {
 qc_status qc_plan_get_letter(const qc_plan *p, int i, qc_letter *out) {
   if (!p || !out || i < 0 || i >= int(p->plan.letters.size())) return QC_ERR_ARGUMENT;
   const PlanLetter &l = p->plan.letters[i];
-  *out = {p->letterText[i].c_str(), l.step, l.font.c_str(), l.detail.c_str()};
+  *out = {p->letterText[i].c_str(), l.step, l.font.c_str(), l.detail.c_str(), l.unsupported};
   return QC_OK;
 }
 
@@ -570,6 +610,92 @@ qc_status qc_plan_get_candidate(const qc_plan *p, int i, qc_candidate *out) {
   *out = {c.id, c.name.c_str(), c.match.score(), c.match.shape, c.match.width, c.match.weight,
           c.match.slant, c.match.xHeight, c.coversAll, c.allowed, c.detail.c_str()};
   return QC_OK;
+}
+
+qc_status qc_plan_get_place(const qc_plan *p, int i, qc_place *out) {
+  if (!p || !out || i < 0 || i >= int(p->plan.letters.size())) return QC_ERR_ARGUMENT;
+  if (!p->plan.placed) return QC_ERR_REFUSED;
+  const Place at = placeOf(*p->page, p->request, p->plan, p->plan.slots[i]);
+  *out = {at.from.x, at.from.y, at.to.x, at.to.y, at.up.x, at.up.y};
+  return QC_OK;
+}
+
+qc_status qc_page_draw_without_line(const qc_page *p, int line, int pageWidth, int pageHeight, int left, int top, uint8_t *bgrx,
+                                    int width, int height, int stride) {
+  if (!p || line < 0 || line >= int(p->text->lines.size())) return QC_ERR_ARGUMENT;
+  if (!drawable(pageWidth, pageHeight, left, top, bgrx, width, height, stride)) return QC_ERR_ARGUMENT;
+  qc_doc *d = p->doc;
+  return guarded(d, [&] {
+    if (p->revision != d->revision) return QC_ERR_STALE;
+    if (const Line &l = p->text->lines[line]; l.reason != QC_REASON_NONE) {
+      d->note(l.detail.c_str());
+      return QC_ERR_REFUSED;
+    }
+    if (p->withoutLine != line) {
+      std::unique_ptr<View> view;
+      try {
+        QPDF copy;
+        openPdf(copy, *d->bytes, d->password);
+        FontCache fonts;
+        PageText text;
+        text.content = readPage(copy, QPDFPageDocumentHelper(copy).getAllPages().at(p->index), fonts);
+        if (text.content.glyphs.size() != p->text->content.glyphs.size()) throw std::runtime_error("the page reads differently");
+        text.lines = {p->text->lines[line]};
+        eraseLine(copy, text, p->index, 0);
+        view = std::make_unique<View>(std::make_shared<const std::string>(writePdf(copy)), d->password);
+        if (!view->ok() || view->pageCount() != d->pages) view.reset();
+      } catch (std::bad_alloc &) {
+        throw;
+      } catch (std::exception &e) {
+        d->note(e.what());
+      }
+      p->without = std::move(view);
+      p->withoutLine = line;
+    }
+    if (!p->without) return QC_ERR_REFUSED;
+    return drawView(d, *p->without, p->index, {pageWidth, pageHeight, left, top, bgrx, width, height, stride}, nullptr, nullptr);
+  });
+}
+
+qc_status qc_plan_draw_letters(const qc_plan *p, int pageWidth, int pageHeight, int left, int top, uint8_t *bgrx, int width,
+                               int height, int stride) {
+  if (!p || !drawable(pageWidth, pageHeight, left, top, bgrx, width, height, stride)) return QC_ERR_ARGUMENT;
+  qc_doc *d = p->doc;
+  return guarded(d, [&] {
+    if (p->revision != d->revision) return QC_ERR_STALE;
+    if (!p->plan.placed) return QC_ERR_REFUSED;
+    drawLetters(*d->view, *p->page, p->request, p->plan, {pageWidth, pageHeight, left, top, bgrx, width, height, stride});
+    return QC_OK;
+  });
+}
+
+qc_status qc_plan_check(qc_plan *p) {
+  if (!p) return QC_ERR_ARGUMENT;
+  qc_doc *d = p->doc;
+  return guarded(d, [&] {
+    if (p->revision != d->revision) return QC_ERR_STALE;
+    if (!d->canEdit) return QC_ERR_PERMISSION;
+    if (!p->plan.possible) return QC_ERR_REFUSED;
+    if (!p->plan.changes) return QC_OK;
+    rehearse(p);
+    if (p->edited) return QC_OK;
+    giveUp(p);
+    return p->unbuildable ? QC_ERR_REFUSED : QC_ERR_VERIFY;
+  });
+}
+
+qc_status qc_plan_draw(qc_plan *p, int pageWidth, int pageHeight, int left, int top, uint8_t *bgrx, int width, int height,
+                       int stride) {
+  if (!p || !drawable(pageWidth, pageHeight, left, top, bgrx, width, height, stride)) return QC_ERR_ARGUMENT;
+  qc_doc *d = p->doc;
+  return guarded(d, [&] {
+    if (p->revision != d->revision) return QC_ERR_STALE;
+    const bool same = p->plan.possible && !p->plan.changes;
+    if (!same && !p->edited) return QC_ERR_REFUSED;
+    if (!same && !p->shown) p->shown = std::make_unique<View>(p->edited, d->password);
+    return drawView(d, same ? *d->view : *p->shown, p->request.page,
+                    {pageWidth, pageHeight, left, top, bgrx, width, height, stride}, nullptr, nullptr);
+  });
 }
 
 qc_status qc_plan_apply(qc_plan *p, uint32_t consent, qc_edit_result *out) {
@@ -604,18 +730,8 @@ qc_status qc_plan_apply(qc_plan *p, uint32_t consent, qc_edit_result *out) {
     if (!r.ok) return finish(QC_ERR_VERIFY, r.message);
     // Prepare everything that can fail, then switch.
     State next = State::open(p->edited, d->password);
-    auto history = d->undo;
-    history.push_back(d->bytes);
-    size_t held = 0, keep = 0;
-    for (size_t i = history.size(); i-- > 0 && keep < kMaxHistory; keep++) {
-      held += history[i]->size();
-      if (held > kMaxHistoryBytes && keep > 0) break;
-    }
-    history.erase(history.begin(), history.end() - long(keep));
     finish(QC_OK, "Saved and checked.");
-    d->undo.swap(history);
-    d->redo.clear();
-    d->adopt(std::move(next));
+    advance(d, std::move(next));
     return QC_OK;
   });
   if (s != out->status || !out->message) {
@@ -639,6 +755,40 @@ static qc_status step(qc_doc *d, std::vector<std::shared_ptr<const std::string>>
 
 qc_status qc_doc_undo(qc_doc *d) { return d ? step(d, d->undo, d->redo) : QC_ERR_ARGUMENT; }
 qc_status qc_doc_redo(qc_doc *d) { return d ? step(d, d->redo, d->undo) : QC_ERR_ARGUMENT; }
+
+qc_status qc_doc_replace(qc_doc *d, const char *path) {
+  if (!d || !path) return QC_ERR_ARGUMENT;
+  return guarded(d, [&] {
+    auto refuse = [&](const char *why) {
+      d->note(why);
+      return QC_ERR_REFUSED;
+    };
+    if (!d->pdf) return refuse("This file can only be read.");
+    if (!d->canEdit) return refuse(qc_status_text(QC_ERR_PERMISSION));
+    auto bytes = readFile(path);
+    if (!bytes) return QC_ERR_FILE;
+    State next;
+    try {
+      next = State::open(std::move(bytes), d->password);
+    } catch (WrongPassword &) {
+      return QC_ERR_PASSWORD;
+    } catch (std::bad_alloc &) {
+      throw;
+    } catch (std::exception &e) {
+      d->note(e.what());
+      return QC_ERR_FILE;
+    }
+    if (!next.canEdit) return refuse(qc_status_text(QC_ERR_PERMISSION));
+    if (next.pages != d->pages || next.view->pageCount() != d->pages) return refuse("The other file has another number of pages.");
+    for (int i = 0; i < d->pages; i++) {
+      double w = 0, h = 0, u = 0, v = 0;
+      if (!d->view->pageExtent(i, w, h) || !next.view->pageExtent(i, u, v) || w != u || h != v)
+        return refuse("The pages of the other file have other sizes.");
+    }
+    advance(d, std::move(next));
+    return QC_OK;
+  });
+}
 
 qc_status qc_doc_get_bytes(qc_doc *d, const uint8_t **data, size_t *size) {
   if (!d || !data || !size) return QC_ERR_ARGUMENT;

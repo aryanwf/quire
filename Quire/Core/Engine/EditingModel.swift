@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Editing one line at a time. Plan first: a plan changes nothing and says what would happen. Then apply it.
 ///
@@ -13,8 +16,21 @@ protocol LineEditor: TextEditor {
     /// Makes the edit, reads the result back and checks it. On any error the document is exactly as it was.
     /// Afterwards, lines and plans from before are out of date.
     func apply(_ plan: EditPlan, accepting consent: EditConsent) async throws -> EditReceipt
+
+    /// The page without the letters of a line, to draw on while the line is typed.
+    func backdrop(for line: EditableLine, part: PagePart) async throws -> LineBackdrop
+    /// The letters of a plan on the backdrop of its line. Quick, but not checked: `picture(of:part:)` has to follow.
+    func sketch(_ plan: EditPlan, on backdrop: LineBackdrop) async throws -> CGImage
+    /// Makes the edit on a copy and checks it there. The plan that comes back can't be applied if the check failed.
+    /// Applying it then takes no second check.
+    func check(_ plan: EditPlan) async throws -> EditPlan
+    /// The page as it will be. Only after a successful `check`.
+    func picture(of plan: EditPlan, part: PagePart) async throws -> CGImage
     func undo() async throws -> EditingState
     func redo() async throws -> EditingState
+    /// Takes another state of the same document from a file, as one change that `undo` takes back. Throws
+    /// `EngineError.needsReopening` if the open document can't become that state.
+    func replace(with url: URL) async throws -> EditingState
 }
 
 struct EditingState: Equatable, Sendable {
@@ -97,16 +113,21 @@ enum FontStep: Int, Comparable, Sendable {
     static func < (first: FontStep, second: FontStep) -> Bool { first.rawValue < second.rawValue }
 }
 
-enum LineAnchor: Sendable {
+enum LineAnchor: String, Codable, Sendable {
     /// Judged from the lines around it, left if unclear. Offer the choice, because one line alone says little.
     case automatic
     case left, center, right
 }
 
-struct EditOptions: Sendable {
+struct EditOptions: Equatable, Sendable {
     var anchor: LineAnchor = .automatic
     /// The font the user picked for letters that can't be had in the original one.
     var match: FontFace?
+    /// For the whole line: the size its first letter gets, in points as seen, and the colour, 0xRRGGBB. nil keeps them.
+    var size: Double?
+    var color: UInt32?
+    /// While typing. Quicker, but text that runs over other content may still turn out to be impossible in `check`.
+    var isDraft = false
 }
 
 struct EditConsequences: OptionSet, Sendable {
@@ -142,6 +163,8 @@ struct PlannedLetter: Equatable, Sendable {
     let fontName: String
     /// Why it was refused, or where its font came from. Can be empty.
     let explanation: String
+    /// Refused, and no other font would change that.
+    var isUnsupported = false
 }
 
 /// A font that could draw the missing letters, compared with the one in the file.
@@ -158,13 +181,23 @@ struct FontCandidate: Identifiable, Equatable, Sendable {
     var id: String { face.id }
 }
 
+/// Where a letter stands on the page, in points from the top left as displayed.
+struct LetterPlace: Equatable, Sendable {
+    /// On the baseline.
+    let start: CGPoint, end: CGPoint
+    /// From the baseline to 1 em above it.
+    let up: CGPoint
+}
+
 struct EditPlan: Sendable {
     let line: EditableLine
     let text: String
-    let canApply: Bool
+    var canApply: Bool
     /// One plain sentence.
-    let message: String
+    var message: String
     let letters: [PlannedLetter]
+    /// One for each letter. Empty when the line can't be laid out.
+    let places: [LetterPlace]
     let consequences: EditConsequences
     /// Pass these to `apply` once the user has accepted them.
     let requiredConsent: EditConsent
@@ -200,6 +233,8 @@ enum EngineError: Error, Equatable, LocalizedError {
     /// The document changed since the line or plan was made.
     case outOfDate
     case notAllowed
+    /// The other state has different pages, or can't be edited. Nothing changed.
+    case needsReopening
     case cannotSave(String)
     case unusableFont(String)
     case internalError(String)
@@ -210,6 +245,7 @@ enum EngineError: Error, Equatable, LocalizedError {
              .cannotSave(let message), .unusableFont(let message): return message
         case .outOfDate: return "The page has changed. Tap the line again."
         case .notAllowed: return "The author of this file doesn't allow changes."
+        case .needsReopening: return "The document has to be opened again to show that version."
         case .internalError(let detail): return "Something went wrong, and nothing was changed. (\(detail))"
         }
     }

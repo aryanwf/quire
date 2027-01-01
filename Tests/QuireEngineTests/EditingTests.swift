@@ -160,6 +160,20 @@ final class EditingTests: EngineTestCase {
         XCTAssertTrue(edited.contains("Invoice total 120 and thirty"))
     }
 
+    func testADraftAsksTheSameAndIsCheckedToo() async throws {
+        let document = try await open("obstacle.pdf")
+        let plan = try await document.plan(line("Invoice total 120", in: document), text: "Invoice total 120 and thirty", options: EditOptions(isDraft: true))
+        XCTAssertEqual(plan.requiredConsent, .runOverContent)
+        do {
+            _ = try await document.apply(plan)
+            XCTFail("It needs consent")
+        } catch { guard case EngineError.needsConsent = error else { return XCTFail("\(error)") } }
+        let checked = try await document.check(plan)
+        XCTAssertTrue(checked.canApply)
+        let receipt = try await document.apply(plan, accepting: .runOverContent)
+        XCTAssertGreaterThan(receipt.pagesCompared, 0)
+    }
+
     func testNeverLeavesThePage() async throws {
         let document = try await open("letter.pdf")
         let text = "Invoice total 120 " + String(repeating: "and thirty ", count: 12) + "days"

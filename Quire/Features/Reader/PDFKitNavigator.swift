@@ -64,6 +64,31 @@ actor PDFKitNavigator: DocumentNavigator {
         }
     }
 
+    func word(at point: CGPoint, onPage page: Int) -> PageSelection? {
+        autoreleasepool {
+            guard let source = document.page(at: page) else { return nil }
+            let place = PageGeometry.own(point, cropBox: source.bounds(for: .cropBox), rotation: source.rotation)
+            guard let found = selection(source.selectionForWord(at: place), on: source, page: page) else { return nil }
+            // PDFKit answers with the nearest word, however far that is.
+            let isNear = found.areas.contains { $0.insetBy(dx: -max($0.height, 0.01), dy: -max($0.height * 0.6, 0.006)).contains(point) }
+            return isNear ? found : nil
+        }
+    }
+
+    func selection(from start: CGPoint, to end: CGPoint, onPage page: Int) -> PageSelection? {
+        autoreleasepool {
+            guard let source = document.page(at: page) else { return nil }
+            let places = [start, end].map { PageGeometry.own($0, cropBox: source.bounds(for: .cropBox), rotation: source.rotation) }
+            return selection(source.selection(from: places[0], to: places[1]), on: source, page: page)
+        }
+    }
+
+    private func selection(_ found: PDFSelection?, on source: PDFPage, page: Int) -> PageSelection? {
+        guard let found, let text = found.string, text.contains(where: { !$0.isWhitespace }) else { return nil }
+        let areas = found.selectionsByLine().compactMap { area($0.bounds(for: source), on: source) }
+        return areas.isEmpty ? nil : PageSelection(page: page, text: text, areas: areas, canCopy: document.allowsCopying)
+    }
+
     private func number(of page: PDFPage) -> Int? {
         let index = document.index(for: page)
         return (0..<document.pageCount).contains(index) ? index : nil

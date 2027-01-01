@@ -37,6 +37,7 @@ struct Slot {
 struct PlanLetter {
   std::u32string text;
   qc_step step = QC_STEP_KEPT;
+  bool unsupported = false;  // no font would help
   std::string font, detail;
 };
 
@@ -49,11 +50,16 @@ struct Candidate {
 
 using SuppliedFonts = std::vector<std::shared_ptr<Face>>;
 
+constexpr double kLeastSize = 1, kGreatestSize = 1000;  // points, as seen
+
 struct EditRequest {
   int page = 0, line = 0;
   std::u32string text;
   qc_anchor anchor = QC_ANCHOR_AUTO;
   int matchFont = -1;
+  double size = 0;       // of the first letter as seen on the page, 0 to keep it
+  bool recolor = false;  // the whole line gets `color`, 0xRRGGBB00
+  uint32_t color = 0;
 };
 
 struct Plan {
@@ -67,7 +73,11 @@ struct Plan {
   std::vector<bool> deleted;  // per item of the line
   Rect newBounds;
   double widthChange = 0;
-  double tailShift(const Line &line) const { return slots.back().end - line.end(); }
+  double scale = 1;      // of the whole line, about its baseline
+  bool recolor = false;  // some letter has another colour than the one asked for
+  bool restyled() const { return scale != 1 || recolor; }  // every letter of the line is written anew
+  bool placed = false;  // the slots have positions, even if the edit isn't possible
+  double tailShift(const Line &line) const { return slots.empty() ? 0 : slots.back().end - line.end(); }
 };
 
 // Puts text into the form used for comparison: composed letters, plain spaces.
@@ -76,11 +86,33 @@ bool normalizeInput(const std::string &utf8, std::u32string &out, std::string &w
 
 Plan planEdit(const PageText &page, const EditRequest &request, const SuppliedFonts &fonts, View &view);
 
+// Operators for a colour given as 0xRRGGBB00. Readers that cut off instead of rounding find the same values.
+std::string fillOperators(uint32_t rgb);
+
 // Changes the page inside `pdf`. With `omitNew`, new and moved letters leave
 // their space but aren't drawn; the check uses that to isolate their ink.
 void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &request, const Plan &plan, bool omitNew);
 
+// Takes all letters of a line off the page. Only for showing the page: hidden
+// replacement text stays.
+void eraseLine(QPDF &pdf, const PageText &page, int pageIndex, int line);
+
 std::string writePdf(QPDF &pdf);
+
+// Where a letter of the new line stands, in displayed points.
+struct Place {
+  Point from, to, up;
+};
+Place placeOf(const PageText &page, const EditRequest &request, const Plan &plan, const Slot &slot);
+
+// Part of a page that is pageW by pageH pixels large, in BGRX rows.
+struct Canvas {
+  int pageW, pageH, left, top;
+  uint8_t *px;
+  int w, h, stride;
+};
+// Draws the new line from the outlines of its letters over what is there. `view` shows the unedited page.
+void drawLetters(View &view, const PageText &page, const EditRequest &request, const Plan &plan, const Canvas &canvas);
 
 struct CheckReport {
   bool ok = false;

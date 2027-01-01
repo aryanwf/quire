@@ -6,6 +6,7 @@
     python3 core/tests/corpus_run.py                    # everything
     python3 core/tests/corpus_run.py --docs ID ...      # some documents
     python3 core/tests/corpus_run.py --resume           # keep finished documents
+    python3 core/tests/corpus_run.py --styles           # other sizes and colours instead of other texts
 
 Linux only. Needs qpdf, poppler-utils, mutool, node, Chromium and the Python packages
 numpy, scipy, Pillow and fontTools. Open-licence fonts are downloaded on first use.
@@ -37,8 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from PIL import Image, ImageDraw
 
-from corpus_cases import Pools, choose_lines, make_cases, mark_forms, sample_pages
-from corpus_checks import Checker
+from corpus_cases import Pools, choose_lines, make_cases, mark_forms, sample_pages, style_cases
+from corpus_checks import Checker, StyleChecker
 from corpus_fonts import FontSet, Programs, configure, fetch
 from corpus_glyphs import Context
 from corpus_pdf import ROOT, Document, View, norm
@@ -126,13 +127,13 @@ class DocumentRun:
 
         for p in pages:
             for line in choose_lines(lines[p], rng, self.cfg["lines"]):
-                for case in make_cases(line, self.pools, rng, fonts):
+                for case in style_cases(line, rng) if self.cfg["styles"] else make_cases(line, self.pools, rng, fonts):
                     case.update(id=f"p{p}-l{line['line']}-{case['kind']}", page=p)
                     self.records.append(self.safely(case, line))
 
         # Lines that must be refused, and pages with nothing to edit.
         seen = Counter()
-        for p in rng.sample(range(count), count):
+        for p in [] if self.cfg["styles"] else rng.sample(range(count), count):
             for line in lines[p]:
                 reason = line["reason"]
                 if line["editable"] or seen[reason] >= 3:
@@ -148,7 +149,7 @@ class DocumentRun:
                     rec["verdict"] = "fail"
                     rec["checks"]["must_refuse"] = ["fail", f"line marked {reason} was edited"]
                 self.records.append(rec)
-        for p in [p for p in range(count) if not lines[p]][:2]:
+        for p in [p for p in range(count) if not lines[p] and not self.cfg["styles"]][:2]:
             out = self.work / f"p{p}-empty.pdf"
             data = quire(self.cfg, ["edit", self.path, str(p), "0", "abc", str(out)])
             bad = out.exists() or data.get("status") in (0, None) or "crash" in data
@@ -182,6 +183,10 @@ class DocumentRun:
             args += ["--match", str(case["match"])]
         if case["anchor"]:
             args += ["--anchor", case["anchor"]]
+        if case.get("scale", 1) != 1:
+            args += ["--size", repr(line["size"] * case["scale"])]
+        if case.get("color"):
+            args += ["--color", case["color"]]
         rec = self.record(case["id"], page, kind, "", line=line["line"], old=line["text"], new=new, font=line["font"],
                           size=line["size"], angle=line["angle"], in_form=line["in_form"],
                           fonts=[f[0] for f in fonts], match=case["match"], args=args)
@@ -228,7 +233,8 @@ class DocumentRun:
         first = {name for name, hit in (("replace", kind == "replace"), ("font", bool(case["fonts"]))) if hit}
         everywhere = self.ctx.page_count > 1 and (line["in_form"] or bool(first - self.sampled))
         self.sampled |= first
-        checker = Checker(page, self.orig, saved, line, case["new"], rec, self.ctx)
+        checker = StyleChecker(page, self.orig, saved, line, case, rec, self.ctx) if self.cfg["styles"] else \
+            Checker(page, self.orig, saved, line, case["new"], rec, self.ctx)
         rec["checks"].update(checker.run(everywhere))
         rec.update(checker.notes)
         self.letter_in_font(rec)
@@ -463,18 +469,18 @@ def main():
             ("--docs", {"nargs": "*"}), ("--jobs", {"type": int, "default": 3}),
             ("--lines", {"type": int, "default": 6, "help": "editable lines tried on each sampled page"}),
             ("--seed", {"type": int, "default": 1}), ("--resume", {"action": "store_true"}),
-            ("--no-chrome", {"action": "store_true"}), ("--chromium", {"default": find_chromium()}),
+            ("--no-chrome", {"action": "store_true"}), ("--styles", {"action": "store_true"}), ("--chromium", {"default": find_chromium()}),
             ("--work", {"default": str(scratch / "work")}), ("--out", {"default": str(scratch / "out")}),
             ("--results", {"default": str(scratch / "results")}), ("--fonts", {"default": str(scratch / "fonts")}),
             ("--system-fonts", {"default": "/usr/share/fonts"})):
         ap.add_argument(flag, **options)
     args = ap.parse_args()
     cfg = {"quire": args.quire, "seed": args.seed, "lines": args.lines, "work": Path(args.work), "qa": Path(args.out),
-           "results": args.results, "fonts": args.fonts, "system_fonts": args.system_fonts, "chromium": args.chromium}
+           "results": args.results, "fonts": args.fonts, "system_fonts": args.system_fonts, "chromium": args.chromium, "styles": args.styles}
     for folder in (cfg["work"] / "results", cfg["work"] / "chrome", cfg["qa"] / "samples", cfg["qa"] / "odd"):
         folder.mkdir(parents=True, exist_ok=True)
     configure(args.fonts, args.system_fonts)
-    failed = fetch()
+    failed = [] if args.styles else fetch()
     manifest = json.loads((ROOT / "corpus" / "manifest.json").read_text())
     missing = [e["id"] for e in manifest if not (FILES / (e["id"] + ".pdf")).exists()]
     if missing:

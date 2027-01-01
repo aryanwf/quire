@@ -88,7 +88,7 @@ enum {
   QC_FLAG_SIGNED = 1 << 3,        /* the edit invalidates a digital signature */
   QC_FLAG_NOT_EMBEDDED = 1 << 4,  /* the viewer, not the file, supplies this font */
   QC_FLAG_FONT_RESTRICTED = 1 << 5, /* the embedded font's licence bits restrict editing */
-  QC_FLAG_DECORATION = 1 << 6,    /* an underline or strike-through won't resize */
+  QC_FLAG_DECORATION = 1 << 6,    /* an underline or strike-through won't follow the text */
   QC_FLAG_FONT_CHANGED = 1 << 7,  /* at least one letter is COMPLETED or MATCHED */
   QC_FLAG_TAGGED = 1 << 8,        /* accessibility tags may describe the old text */
   QC_FLAG_UNCONFIRMED = 1 << 9    /* only the file's own table says which letter a new shape
@@ -143,6 +143,7 @@ typedef struct qc_letter {
   qc_step step;
   const char *font_name;
   const char *detail;    /* why it was refused, or where the font came from */
+  int unsupported;       /* refused, and no other font would change that: a script that needs shaping, an emoji */
 } qc_letter;
 
 typedef struct qc_candidate {
@@ -158,6 +159,12 @@ typedef struct qc_candidate {
 typedef struct qc_edit_options {
   qc_anchor anchor;
   int match_font_id;     /* font the user picked for missing letters, or -1 */
+  double size;           /* new font_size of the line, 1 to 1000, or 0 to keep it. All letters change in proportion. */
+  int has_color;         /* nonzero to fill all letters of the line with color; their opacity stays */
+  uint32_t color;        /* 0xRRGGBB00; the last byte is ignored */
+  int is_draft;          /* nonzero while typing: text that runs over other content isn't tried out yet, which can take a
+                            second. It may still turn out to be impossible, so call qc_plan_check before asking for
+                            consent. qc_plan_apply checks in any case. */
 } qc_edit_options;
 
 typedef struct qc_plan_info {
@@ -243,6 +250,34 @@ QC_API qc_status qc_plan_get_letter(const qc_plan *plan, int index, qc_letter *o
 QC_API qc_status qc_plan_get_candidate(const qc_plan *plan, int index, qc_candidate *out);
 
 /*
+ * Showing an edit while it is being typed. Positions are on the page as displayed, in points from the top left.
+ * A letter that nothing can draw has a place too, with a guessed width, as long as every other step of planning works.
+ */
+typedef struct qc_place {
+  double x0, y0, x1, y1; /* where its baseline starts and ends */
+  double up_x, up_y;     /* from the baseline to 1 em above it */
+} qc_place;
+/* QC_ERR_REFUSED when the plan has no positions, for example because the text is empty. */
+QC_API qc_status qc_plan_get_place(const qc_plan *plan, int letter, qc_place *out);
+/*
+ * A quick picture: first the page without the letters of one line, then on top of it the letters of a plan for that
+ * line, drawn from their outlines. Letters that nothing can draw are left out. Nothing is checked, so replace it with
+ * qc_plan_draw as soon as typing pauses. The arguments are those of qc_page_draw.
+ */
+QC_API qc_status qc_page_draw_without_line(const qc_page *page, int line, int page_width, int page_height, int left,
+                                           int top, uint8_t *bgrx, int width, int height, int stride);
+QC_API qc_status qc_plan_draw_letters(const qc_plan *plan, int page_width, int page_height, int left, int top,
+                                      uint8_t *bgrx, int width, int height, int stride);
+/*
+ * Makes the edit on a copy and checks it, as qc_plan_apply would, but leaves the document as it is. If the check
+ * fails, can_apply becomes 0 and message says why. qc_plan_apply doesn't repeat it.
+ */
+QC_API qc_status qc_plan_check(qc_plan *plan);
+/* Draws the page from the checked copy. QC_ERR_REFUSED without a successful qc_plan_check. */
+QC_API qc_status qc_plan_draw(qc_plan *plan, int page_width, int page_height, int left, int top, uint8_t *bgrx,
+                              int width, int height, int stride);
+
+/*
  * Makes the edit, saves to memory, reads the saved file back and checks it.
  * On any failure the document is left exactly as it was. The page and other
  * plans made before a successful edit become stale. The strings in out belong
@@ -252,6 +287,10 @@ QC_API qc_status qc_plan_apply(qc_plan *plan, uint32_t consent, qc_edit_result *
 
 QC_API qc_status qc_doc_undo(qc_doc *doc);
 QC_API qc_status qc_doc_redo(qc_doc *doc);
+
+/* Takes another state of the same document from a file, as one change that qc_doc_undo takes back. Refused if the file
+ * can't be edited or its pages have other sizes. On failure the document stays as it was. */
+QC_API qc_status qc_doc_replace(qc_doc *doc, const char *path);
 
 /* The current, already checked file. data stays valid until the next edit, undo, redo or free. */
 QC_API qc_status qc_doc_get_bytes(qc_doc *doc, const uint8_t **data, size_t *size);

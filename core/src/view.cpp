@@ -215,6 +215,20 @@ std::vector<ViewChar> View::chars(int page) {
   return out;
 }
 
+double View::charSize(int page, int charIndex) {
+  FPDF_TEXTPAGE tp = loadText(page);
+  FS_MATRIX m;
+  if (!tp || !FPDFText_GetMatrix(tp, charIndex, &m)) return 0;
+  return std::fabs(FPDFText_GetFontSize(tp, charIndex)) * std::hypot(m.c, m.d);
+}
+
+uint32_t View::strokeColor(int page, int charIndex) {
+  FPDF_TEXTPAGE tp = loadText(page);
+  unsigned r = 0, g = 0, b = 0, a = 255;
+  if (tp) FPDFText_GetStrokeColor(tp, charIndex, &r, &g, &b, &a);
+  return r << 24 | g << 16 | b << 8 | a;
+}
+
 Outline View::outline(int page, int charIndex, char32_t letter) {
   Outline out;
   FPDF_TEXTPAGE tp = loadText(page);
@@ -236,6 +250,25 @@ Outline View::outline(int page, int charIndex, char32_t letter) {
     out.contours.back().push_back({{x, y}, !control});
   }
   return out;
+}
+
+// Box of a path's points and the width of its stroke; empty when it is too long to be a simple line.
+static Rect pathInk(FPDF_PAGEOBJECT o, const Matrix &outer) {
+  Rect r;
+  FS_MATRIX f;
+  const int n = FPDFPath_CountSegments(o);
+  if (n <= 0 || n > 400 || !FPDFPageObj_GetMatrix(o, &f)) return r;
+  const Matrix m = Matrix{f.a, f.b, f.c, f.d, f.e, f.f} * outer;
+  for (int i = 0; i < n; i++) {
+    float x = 0, y = 0;
+    if (FPDFPathSegment_GetPoint(FPDFPath_GetPathSegment(o, i), &x, &y)) r.add(m.apply(x, y));
+  }
+  int fill = 0;
+  FPDF_BOOL stroke = 0;
+  float width = 0;
+  if (FPDFPath_GetDrawMode(o, &fill, &stroke) && stroke && FPDFPageObj_GetStrokeWidth(o, &width))
+    r = r.grown(width / 2 * std::sqrt(std::fabs(m.det())));
+  return r;
 }
 
 static void collect(FPDF_PAGEOBJECT o, const Matrix &m, int depth, std::vector<ViewObject> &out) {
@@ -262,6 +295,10 @@ static void collect(FPDF_PAGEOBJECT o, const Matrix &m, int depth, std::vector<V
   v.box.add(m.apply(r, b));
   v.box.add(m.apply(l, t));
   v.box.add(m.apply(r, t));
+  v.ink = v.image ? v.box : pathInk(o, m);
+  if (v.ink.x1 < v.ink.x0) v.ink = v.box;
+  unsigned red = 0, green = 0, blue = 0, alpha = 0;
+  if (FPDFPageObj_GetFillColor(o, &red, &green, &blue, &alpha)) v.fill = red << 24 | green << 16 | blue << 8 | alpha;
   out.push_back(v);
 }
 

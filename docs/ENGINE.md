@@ -17,6 +17,23 @@ PDFium draws, reads and checks. qpdf changes the file. The engine never asks PDF
 
    If any check fails, the edit is dropped and the document stays as it was.
 
+### Size and colour
+
+A whole line can get another size or fill colour (`qc_edit_options.size`, `has_color`, `color`), with or without new text.
+
+- All letters, gaps and raised letters change by the same factor, about the baseline and the anchor. The size is the one seen on the page, of the first letter, as in `qc_line_info.font_size`.
+- Only the operators that show the line are rewritten. Each letter is shown with a new font size, spacing and rise, and the colour as `rg`. Then the old state is written back as it was, colour space included, because what follows in the file relies on it.
+- The check after saving also compares the size and colour of every letter on the page, and the colours of everything drawn, in this engine's reader and in PDFium's.
+- Refused: outlined letters, and a new colour where the old one is a pattern or comes from outside a form whose resources give its name another meaning.
+- The colour is device RGB. Where a file gives device RGB a profile of its own, readers may apply it.
+
+## Showing an edit while it is typed
+
+- `qc_plan_get_place` says where each letter of a plan stands, for the cursor and the selection. A letter that nothing can draw gets the usual width of its font, so it has a place too.
+- `qc_page_draw_without_line` and `qc_plan_draw_letters` make a quick picture: the page without the line, and on top of it the new letters, drawn from their outlines with FreeType. Small letters are placed, hinted and shaded as PDFium does it, so nothing jumps when the checked picture follows. A few letters can sit a third of a pixel off. Nothing is checked. Blend modes, soft masks, patterns and dashed outlines are ignored, the letters lie over later content that covers the line, a frame that isn't a rectangle counts as its box, and a ligature of a font that isn't embedded is left out.
+- `qc_plan_check` makes the whole edit on a copy and checks it as `qc_plan_apply` would; `qc_plan_draw` then draws that copy.
+- The page without the line is a complete copy of the file, kept until the page is freed or another line is asked for. So is a checked plan.
+
 ## Unlocked copies
 
 `core/include/quire_unlock.h` reports how a file is protected and writes an unlocked copy when it is given the right password. Nothing guesses a password or works around one. A file that opens freely but has restrictions needs its owner password.
@@ -55,7 +72,7 @@ All calls reported success. Lost along the way: non-RGB colours (whole pages tur
 
 - One line at a time. A longer line isn't re-wrapped. Running over other content needs the caller's consent. Leaving the page or a clip frame is refused, and so is any edit that would hide a letter.
 - Refused: Type 3 fonts, hidden text over scans, invisible and mirrored text, outlined text, right-to-left, Indic and vertical text, predefined CJK character maps, overprinted copies (fake bold), letters with several shapes in one font (small capitals), and fonts whose OS/2 bits don't allow editing.
-- Underlines and other drawn decoration don't follow the text. The plan flags them (`QC_FLAG_DECORATION`).
+- Underlines and other drawn decoration don't follow the text, its size or its colour. The plan flags them (`QC_FLAG_DECORATION`). It is judged by the drawn line itself, filled or stroked, so a fraction bar or a letter drawn as a shape can count as one.
 - Accents drawn apart from their letter, as in TeX files, move with it but can't be edited.
 - Horizontal words inside vertical text are lines of their own: the characters around them don't move.
 - The alignment is guessed from the lines around (`QC_ANCHOR_AUTO`). A line on its own counts as left-aligned, so the app should offer the choice.
@@ -76,7 +93,7 @@ cmake --build core/build
 ctest --test-dir core/build --output-on-failure
 ```
 
-The tests need `python3` with fontTools, `qpdf`, and the DejaVu, Lato and URW fonts. `core/tests/corpus_run.py` tries thousands of edits on the PDFs in `corpus/` and checks each saved file with poppler, MuPDF, qpdf and Chromium. Its glyph checks are strict and also flag correct results, so look at the pictures it saves.
+The tests need `python3` with fontTools, `qpdf`, and the DejaVu, Lato and URW fonts. `core/tests/corpus_run.py` tries thousands of edits on the PDFs in `corpus/` and checks each saved file with poppler, MuPDF, qpdf and Chromium. Its glyph checks are strict and also flag correct results, so look at the pictures it saves. With `--styles` it tries other sizes and colours instead.
 
 `core/deps/CMakeLists.txt` pins every version and SHA-256. PDFium is a shared library; the others are static.
 
@@ -113,7 +130,9 @@ The licences of all libraries are collected in `ThirdPartyLicences.txt` in the a
 - Pages and plans keep their document alive, and all handles are freed on the engine's thread.
 - Files over 150 MB open for reading only, straight from the disk, and can't be unlocked: an edit takes about six times the size of the file in memory, unlocking eight times. Files that are too damaged to edit but can still be drawn open for reading only, too.
 - `EditSaver` applies an edit and stores it as the new working copy, with the state before it as a version. `WriteGate` keeps readers of the file waiting until that is done.
-- The undo history is in memory and ends when the document is closed. `save(to:)` writes a new file, flushes it and renames it over the old one.
+- Undo and redo lead through the stored versions, so they work after the document was closed. `Versions/History.json` holds the order. Before the working copy is replaced, it gets an entry with the digest of the coming file; if the app ends in between, the file itself shows whether the change was made.
+- Undo, redo and restoring replace the state of the open document with `replace(with:)`. When the pages differ, `EngineError.needsReopening` asks the caller to use `VersionStore` and open the file again.
+- The engine's own undo history is in memory and only takes back what couldn't be stored. `save(to:)` writes a new file, flushes it and renames it over the old one.
 
 ```swift
 let document = try await QuireEngine().open(file)
@@ -131,6 +150,8 @@ To complete or match a font, the engine gets the fonts the user imported, then t
 - A font installed with a configuration profile isn't listed, but reports say it can be had by its exact PostScript name, so the engine asks for the name in the PDF. Not tried on an iPhone.
 - Fonts from font apps need the `com.apple.developer.user-fonts` entitlement, and inside LiveContainer the host's entitlements count, so these have to be imported as files.
 - Variable fonts are skipped: their tables describe only the default style.
+- A font is refused at import if its OS/2 bits don't allow editing, by the same rule as `mayEmbed` in `core/src/fonts.cpp`. Of a collection, the allowed fonts are kept. A test compares both sides.
+- The picker's types (`public.font` and the types of .ttf, .otf, .ttc and .otc) are declared by iOS, so `Info.plist` has none.
 
 ### Tests
 

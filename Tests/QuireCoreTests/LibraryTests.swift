@@ -229,7 +229,7 @@ final class VersionStoreTests: TemporaryFolderTestCase {
         try commit("%PDF- last", at: 10)
         XCTAssertEqual(store.list().map(\.label), ["Before %PDF- last"], "the newest version always stays")
         let files = try FileManager.default.contentsOfDirectory(atPath: store.copy.folder.appendingPathComponent("Versions").path)
-        XCTAssertEqual(files.count, 2)
+        XCTAssertEqual(files.count, 3, "the version, its description and the journal")
     }
 
     func testOrderHoldsWhenTheClockGoesBack() throws {

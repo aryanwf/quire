@@ -71,7 +71,7 @@ for mode in light dark; do
   shot 6 "$mode-search-hit" -document "$novel" -screenshot search-hit -words "garden"
   shot 4 "$mode-export" -document "Lease, 14 Alder Street" -screenshot export
   shot 3 "$mode-settings" -screenshot settings
-  shot 5 "$mode-edit" -document "Invoice 2041" -screenshot edit -line "2041" -text "1042"
+  shot 7 "$mode-edit" -document "Invoice 2041" -screenshot edit -line "2041" -text "1042"
   shot 3 "$mode-locked" -document "Bank Statement" -screenshot locked
 done
 
@@ -149,7 +149,7 @@ done
 echo "The Inbox was taken in"
 
 # These change the library, so they come last.
-shot 6 light-edited -document "Invoice 2041" -screenshot edited -line "2041" -text "1042"
+shot 9 light-edited -document "Invoice 2041" -screenshot edited -line "2041" -text "1042"
 shot 5 light-edited-reopened -document "Invoice 2041"
 folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Invoice 2041.pdf")")/.."
 cmp -s "$folder/Original/Invoice 2041.pdf" "$folder/Working/Invoice 2041.pdf" && { echo "The edit wasn't stored"; exit 1; }
@@ -166,6 +166,81 @@ echo "The locked document was unlocked"
 
 shot 3 light-library-deleted -screenshot deleted
 shot 3 light-recently-deleted -screenshot recently-deleted
+
+# The line editor. Nothing is applied before the last ones, so the documents stay as they are.
+python3 "$here/sample_library.py" "$work/editing" editing
+fill "$work/editing" 8
+letter="Letter to the Society"
+editor() { # seconds, name, arguments...
+  local seconds="$1" name="$2"; shift 2
+  shot "$seconds" "$name" -document "$letter" -page 1 -screenshot edit "$@"
+}
+dear="Dear members of the society,"
+for mode in light dark large; do
+  [[ "$mode" != dark ]] || xcrun simctl ui "$device" appearance dark
+  [[ "$mode" != large ]] || xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+  editor 5 "$mode-editor-mode"
+  shot 6 "$mode-select" -document "$letter" -page 1 -screenshot select -line "autumn"
+  editor 7 "$mode-editor-open" -line "$dear"
+  editor 8 "$mode-editor-typing" -line "$dear" -text "Dear friends of the society,"
+  editor 8 "$mode-editor-missing" -line "$dear" -text "Dear Quiet members,"
+  editor 9 "$mode-editor-matched" -line "$dear" -text "Dear Quiet members," -match YES
+  editor 8 "$mode-editor-style" -line "$dear" -text "Dear friends of the society," -styling YES
+  editor 9 "$mode-editor-asking" -line "Seats 24" -text "Seats 24 and more" -done YES
+  shot 5 "$mode-editor-picture" -document "$letter" -page 2 -screenshot edit -tap YES
+  xcrun simctl ui "$device" appearance light
+  xcrun simctl ui "$device" content_size large
+done
+editor 8 light-editor-night -line "$dear" -text "Dear friends of the society," -night YES
+editor 8 light-editor-night-missing -line "$dear" -text "Dear Quiet members," -night YES
+editor 8 light-editor-turned -line "Save the date" -text "Save that date"
+editor 8 light-editor-sideways -line "Sideways in the margin" -text "Sideways at the edge"
+editor 8 light-editor-tiny -line "Printed by the society. Not for sale. All rights with the authors." -text "Printed by the society. Not for sale."
+editor 8 light-editor-underlined -line "Underlined words keep their line." -text "Underlined words keep."
+editor 8 light-editor-restyled -line "$dear" -size 19 -color 6E1F2A -styling YES
+editor 8 light-editor-covered -line "Seats 24" -text "Seats 24 and standing room"
+editor 8 light-editor-too-long -line "$dear" -text "Dear members of the society, and dear friends of the members of the society, and all others in the mill"
+editor 8 light-landscape-editor -line "$dear" -text "Dear friends of the society," -landscape YES
+shot 5 light-editor-shapes -document "$letter" -page 3 -screenshot edit -tap YES
+shot 8 light-editor-turned-page -document "$mixed" -page 3 -screenshot edit -line "Turned by 90 degrees" -text "Turned by 90"
+shot 9 light-editor-signed -document "Agreement" -screenshot edit -line "The fee is 400 a year." -text "The fee is 500 a year." -done YES
+shot 10 light-editor-applied -document "$letter" -page 1 -screenshot edited -line "$dear" -text "Dear friends of the society,"
+shot 6 light-editor-compare -document "$letter" -page 1 -screenshot compare
+shot 6 light-history -document "$letter" -page 1 -screenshot history
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+shot 6 large-history -document "$letter" -page 1 -screenshot history
+xcrun simctl ui "$device" content_size large
+
+# Protected files and the user's own fonts.
+python3 "$here/sample_library.py" "$work/protected" protected
+mkdir "$work/fonts"
+cp "$here"/../../Quire/Resources/Fonts/Instrument{Sans-Regular,Sans-Bold,Serif-Italic}.ttf "$work/fonts/"
+fill "$work/protected" 8
+shot 5 light-editor-restricted -document "Board Minutes" -screenshot edit -tap YES
+look() { # prefix of the names, a document to unlock
+  shot 4 "$1-locked-typing" -document "$2" -screenshot locked -typing YES
+  shot 5 "$1-wrong-password" -document "$2" -screenshot locked -password "simple"
+  shot 5 "$1-owner-password" -document "Board Minutes" -screenshot owner-password
+  shot 6 "$1-owner-password-wrong" -document "Board Minutes" -screenshot owner-password -password "simple"
+  shot 3 "$1-fonts-empty" -screenshot fonts
+  [[ "$1" != light ]] || shot 5 light-landscape-wrong-password -document "$2" -screenshot locked -password "simple" -landscape YES
+  shot 6 "$1-unlocked-with-warning" -document "$2" -screenshot locked -password "sample"
+}
+look light "Deed of Gift"
+shot 4 light-certificate -document "Staff Record" -screenshot locked
+xcrun simctl ui "$device" appearance dark
+look dark "Deed of Sale"
+xcrun simctl ui "$device" appearance light
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+look large "Partnership Deed"
+xcrun simctl launch --terminate-running-process "$device" "$bundle" -screenshot fonts -fonts "$work/fonts" >/dev/null
+sleep 5
+shot 3 large-fonts -screenshot fonts
+xcrun simctl ui "$device" content_size large
+shot 3 light-fonts -screenshot fonts
+xcrun simctl ui "$device" appearance dark
+shot 3 dark-fonts -screenshot fonts
+xcrun simctl ui "$device" appearance light
 
 test "$before" = "$(cat "$work"/samples/*/* | shasum -a 256)" || { echo "An opened file was changed"; exit 1; }
 xcrun simctl shutdown "$device"

@@ -1,6 +1,20 @@
 import XCTest
 @testable import QuireCore
 
+final class PageGeometryTests: XCTestCase {
+    func testAPointFindsItsWayBack() {
+        let crop = CGRect(x: 36, y: 50, width: 500, height: 700), place = CGPoint(x: 136, y: 250)
+        for rotation in [0, 90, 180, 270, -90, 450] {
+            let shown = PageGeometry.displayed(CGRect(origin: place, size: .zero), cropBox: crop, rotation: rotation)
+            let isSideways = rotation % 180 != 0
+            let point = CGPoint(x: shown.minX / (isSideways ? 700 : 500), y: shown.minY / (isSideways ? 500 : 700))
+            let own = PageGeometry.own(point, cropBox: crop, rotation: rotation)
+            XCTAssertEqual(own.x, place.x, accuracy: 0.001, "\(rotation)")
+            XCTAssertEqual(own.y, place.y, accuracy: 0.001, "\(rotation)")
+        }
+    }
+}
+
 final class PageLayoutTests: XCTestCase {
     private let sizes = [CGSize(width: 100, height: 200), CGSize(width: 400, height: 100), CGSize(width: 0, height: 9), CGSize(width: 1, height: 100_000)]
 

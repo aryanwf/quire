@@ -31,35 +31,61 @@ struct FontFile {
     init(tables: [String: Data]) throws {
         self.tables = tables
         guard !tables.keys.contains("fvar") else {
-            throw EngineError.unusableFont("Variable fonts aren't supported yet.")
+            throw EngineError.unusableFont("This is a variable font, with many styles in one file. \(AppInfo.name) can't use those yet. Choose a file for a single style.")
         }
         guard tables["glyf"] != nil || tables["CFF "] != nil, tables["head"] != nil, tables["cmap"] != nil else {
-            throw EngineError.unusableFont("This file has no outlines that can be put into a PDF.")
+            throw EngineError.unusableFont("This font has no letter shapes that can be put into a PDF.")
         }
     }
 
     /// A collection holds several fonts, any other file one. Members that can't be used are left out, unless
     /// that leaves nothing.
-    static func all(in data: Data) throws -> [FontFile] {
+    static func all(in data: Data) throws -> [FontFile] { try read(data).fonts }
+
+    /// Also says why members were left out.
+    static func read(_ data: Data) throws -> (fonts: [FontFile], leftOut: [Error]) {
         let data = Data(data)
-        let bad = EngineError.unusableFont("This isn't a TrueType or OpenType font.")
+        guard !data.isEmpty else { throw EngineError.unusableFont("This file is empty.") }
+        let kind = data.tag(at: 0) ?? ""
+        if ["wOFF", "wOF2"].contains(kind) {
+            throw EngineError.unusableFont("This is a font for websites. Choose the .ttf or .otf file of the same font.")
+        }
         var offsets = [0]
-        if data.tag(at: 0) == "ttcf" {
-            guard let count = data.u32(at: 8), count > 0, count <= 256 else { throw bad }
+        if kind == "ttcf" {
+            guard let count = data.u32(at: 8), count > 0, count <= 256 else { throw damaged }
             offsets = (0..<count).compactMap { data.u32(at: 12 + $0 * 4) }
+        } else if !outlineKinds.contains(kind) {
+            throw EngineError.unusableFont("This isn't a font \(AppInfo.name) can use. Choose a .ttf, .otf, .ttc or .otc file.")
         }
-        var found: [FontFile] = []
-        var failure: Error = bad
+        var found: [FontFile] = [], leftOut: [Error] = []
         for offset in offsets {
-            do { found.append(try FontFile(data: data, at: offset)) } catch { failure = error }
+            do { found.append(try FontFile(data: data, at: offset)) } catch { leftOut.append(error) }
         }
-        guard !found.isEmpty else { throw failure }
-        return found
+        guard !found.isEmpty else { throw leftOut.first ?? damaged }
+        return (found, leftOut)
+    }
+
+    private static let outlineKinds = ["\u{0}\u{1}\u{0}\u{0}", "OTTO", "true"]
+    private static var damaged: EngineError { .unusableFont("This font file is damaged or incomplete.") }
+
+    /// Whether the font's maker lets it be put into documents that are still edited. The same rule as `mayEmbed` in
+    /// core/src/fonts.cpp: without a statement it's allowed, and the most generous one counts.
+    var isEmbeddable: Bool {
+        guard let os2 = tables["OS/2"], !os2.isEmpty, os2.u16(at: 0) != 0xFFFF else { return true }
+        guard let type = os2.u16(at: 8), type & 0x0200 == 0 else { return false }
+        return type & 0x000F == 0 || type & 0x0008 != 0
+    }
+
+    func requireEmbeddable() throws {
+        guard !isEmbeddable else { return }
+        guard let os2 = tables["OS/2"], os2.count >= 10 else { throw Self.damaged }
+        let name = name(4) ?? name(6) ?? "this font"
+        throw EngineError.unusableFont("The maker of \(name) doesn't allow it to be put into documents that can be edited, so \(AppInfo.name) can't use it.")
     }
 
     private init(data: Data, at start: Int) throws {
-        let bad = EngineError.unusableFont("This isn't a TrueType or OpenType font.")
-        guard let kind = data.tag(at: start), ["\u{0}\u{1}\u{0}\u{0}", "OTTO", "true"].contains(kind),
+        let bad = Self.damaged
+        guard let kind = data.tag(at: start), Self.outlineKinds.contains(kind),
               let count = data.u16(at: start + 4), count <= 200 else { throw bad }
         var tables: [String: Data] = [:], total = 0
         for index in 0..<count {
@@ -97,7 +123,7 @@ struct FontFile {
 
     func face(origin: FontFace.Origin) throws -> FontFace {
         guard let postScriptName = name(6) ?? name(4), !postScriptName.isEmpty else {
-            throw EngineError.unusableFont("This font has no name.")
+            throw EngineError.unusableFont("This font has no name, so documents can't refer to it.")
         }
         let os2 = tables["OS/2"] ?? Data()
         let family = name(16) ?? name(1) ?? postScriptName

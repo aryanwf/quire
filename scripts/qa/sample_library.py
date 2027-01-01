@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Write a small library of made-up PDFs for screenshots: varied covers, sizes, lengths and problems.
 
-Usage: sample_library.py <folder>
+Usage: sample_library.py <folder> [protected | editing]
+
+With "protected" it writes only files that are signed, restricted or locked, apart from the library. With "editing" only
+documents that are hard to edit: a font that lacks letters, turned and tiny text, something in the way, a picture.
 
 Everything is generated here: the texts are invented and the drawings are plain shapes. Fonts come from the app.
 """
@@ -19,16 +22,57 @@ LETTER, A4 = (612, 792), (595, 842)
 
 
 class Font:
-    """A TrueType font, embedded whole, with the widths of the letters in WinAnsi."""
+    """A TrueType font, embedded whole, with the widths of the letters in WinAnsi.
 
-    def __init__(self, name):
-        self.name = name
+    With `letters` only those keep their outlines, and the font gets another name and smaller letters, so that it is a
+    font nobody has."""
+
+    def __init__(self, name, letters=None, alias=None):
+        self.name = alias or name
         self.data = (FONTS / f"{name}.ttf").read_bytes()
+        self.read()
+        if letters:
+            self.cut({self.glyph_of[ord(letter)] for letter in letters})
+            self.read()
+
+    def cut(self, kept):
+        table = {tag: self.data[at:at + size] for tag, (at, size) in self.table.items()}
+        long = struct.unpack(">h", table["head"][50:52])[0]
+        count = struct.unpack(">H", table["maxp"][4:6])[0]
+        places = struct.unpack(f">{count + 1}{'L' if long else 'H'}", table["loca"][:(count + 1) * (4 if long else 2)])
+        outline = lambda glyph: table["glyf"][places[glyph] * (1 if long else 2):places[glyph + 1] * (1 if long else 2)]
+        waiting = [0, *kept]
+        while waiting:
+            data = outline(waiting.pop())
+            at, more = 10, len(data) > 10 and struct.unpack(">h", data[:2])[0] < 0
+            while more:
+                flags, part = struct.unpack(">HH", data[at:at + 4])
+                if part not in kept:
+                    kept.add(part)
+                    waiting.append(part)
+                at += 4 + (4 if flags & 1 else 2) + (2 if flags & 8 else 4 if flags & 0x40 else 8 if flags & 0x80 else 0)
+                more = flags & 0x20
+        shapes, starts = b"", [0]
+        for glyph in range(count):
+            shape = outline(glyph) if glyph == 0 or glyph in kept else b""
+            shapes += shape + bytes(-len(shape) % 4)
+            starts.append(len(shapes))
+        table["glyf"], table["loca"] = shapes, struct.pack(f">{count + 1}L", *starts)
+        size = struct.unpack(">H", table["head"][18:20])[0]
+        table["head"] = table["head"][:18] + struct.pack(">H", size * 11 // 10) + table["head"][20:50] + b"\0\1" + table["head"][52:]
+        head, body = self.data[:12], b""
+        for tag in sorted(table):
+            head += struct.pack(">4sLLL", tag.encode(), 0, 12 + 16 * len(table) + len(body), len(table[tag]))
+            body += table[tag] + bytes(-len(table[tag]) % 4)
+        self.data = head + body
+
+    def read(self):
         count = struct.unpack(">H", self.data[4:6])[0]
-        tables = {}
+        tables, self.table = {}, {}
         for index in range(count):
-            tag, _, offset, _ = struct.unpack(">4sLLL", self.data[12 + 16 * index:28 + 16 * index])
+            tag, _, offset, size = struct.unpack(">4sLLL", self.data[12 + 16 * index:28 + 16 * index])
             tables[tag.decode()] = offset
+            self.table[tag.decode()] = (offset, size)
         u16 = lambda at: struct.unpack(">H", self.data[at:at + 2])[0]
         i16 = lambda at: struct.unpack(">h", self.data[at:at + 2])[0]
         self.scale = 1000 / u16(tables["head"] + 18)
@@ -46,6 +90,7 @@ class Font:
                 for code in range(start, min(end, 0xFFFE) + 1):
                     glyph = code if u16(place) == 0 else u16(place + u16(place) + 2 * (code - start))
                     glyph_of[code] = (glyph + delta) & 0xFFFF if glyph else 0
+        self.glyph_of = glyph_of
         self.widths = []
         for byte in range(32, 256):
             glyph = glyph_of.get(ord(bytes([byte]).decode("cp1252", "replace")), 0)
@@ -95,7 +140,8 @@ class Page:
         return y + size * leading
 
 
-def write(path, pages, outline=(), password=None):
+def write(path, pages, outline=(), password=None, owner=None, permissions=-4, scheme="Standard", is_signed=False):
+    """An owner password alone makes a file that opens freely and can't be changed."""
     objects = [None, None]
 
     def add(body):
@@ -129,16 +175,19 @@ def write(path, pages, outline=(), password=None):
             around = (f"/Prev {root + index} 0 R " if index else "") + (f"/Next {root + index + 2} 0 R " if index + 1 < len(outline) else "")
             objects.append(f"<< /Title ({title}) /Parent {root} 0 R {around}/Dest [{kids[page]} 0 R /Fit] >>")
         links = f"/Outlines {root} 0 R"
+    if is_signed:
+        # Only the outside of a signature, which is enough to be told about it.
+        links += " /AcroForm << /SigFlags 3 /Fields [<< /FT /Sig /V << /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00> >> >>] >>"
     objects[0] = f"<< /Type /Catalog /Pages 2 0 R {links} >>"
 
     identity, key, encrypt = hashlib.md5(path.name.encode()).digest(), None, ""
-    if password:
+    if password or owner:
         # The oldest standard protection: 40-bit RC4. It is only there to make a file that needs a password.
         padding = bytes.fromhex("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A")
-        padded = (password.encode() + padding)[:32]
-        owner = rc4(hashlib.md5(padded).digest()[:5], padded)
-        key = hashlib.md5(padded + owner + struct.pack("<i", -4) + identity).digest()[:5]
-        encrypt = f"/Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <{owner.hex()}> /U <{rc4(key, padding).hex()}> >>"
+        padded = ((password or "").encode() + padding)[:32]
+        locked = rc4(hashlib.md5(((owner or password).encode() + padding)[:32]).digest()[:5], padded)
+        key = hashlib.md5(padded + locked + struct.pack("<i", permissions) + identity).digest()[:5]
+        encrypt = f"/Encrypt << /Filter /{scheme} /V 1 /R 2 /P {permissions} /O <{locked.hex()}> /U <{rc4(key, padding).hex()}> >>"
 
     out, offsets = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), []
     for number, body in enumerate(objects, 1):
@@ -388,9 +437,70 @@ def problems(folder):
     (folder / "Old Scan.pdf").write_bytes(b"%PDF-1.4\n" + random.Random(1).randbytes(20_000))
 
 
+def protected(folder):
+    def page(title, words):
+        page = Page(A4)
+        page.text(72, 120, title, "S", 38)
+        page.paragraph(72, 170, 451, words, "N", 12, 1.6)
+        return page
+
+    minutes = page("Board Minutes", "The board met on 9 June 2026. The chair opened the meeting at ten and closed it before noon.")
+    write(folder / "Board Minutes.pdf", [minutes], owner="sample", permissions=-60)
+    # Unlocking can be shown only once for each.
+    for title in ("Deed of Gift", "Deed of Sale", "Partnership Deed"):
+        write(folder / f"{title}.pdf", [page(title, "This deed is made between the parties named below, who have signed it.")], password="sample", is_signed=True)
+    write(folder / "Staff Record.pdf", [page("Staff Record", "For the personnel office.")], password="sample", scheme="Adobe.PubSec")
+
+
+def editing(folder):
+    words = ["Dear members of the society,", "the autumn meeting is held on Friday, 9 October, at the old mill.",
+             "Please bring your letters and the minutes of the last meeting.", "With kind regards,", "Ada Merrin"]
+    ALL_FONTS["L"] = Font("InstrumentSerif-Regular", "".join(words) + "Society", "MerrinText")
+    page = Page(A4)
+    # Drawn first, so that words can run over it.
+    page.rect(150, 424, 140, 24, (0.86, 0.80, 0.70))
+    page.text(72, 130, "To the Garden Society", "S", 34)
+    for index, line in enumerate(words):
+        page.text(72, 200 + 30 * index + (20 if index > 2 else 0), line, "L", 15)
+    page.text(72, 440, "Seats", "N", 13)
+    page.text(112, 440, "24", "N", 13)
+    page.text(198, 440, "near the stage", "N", 13)
+    page.text(72, 490, "Underlined words keep their line.", "N", 13)
+    page.line([(72, 494), (72 + SANS.width("Underlined words keep their line.", 13), 494)], width=0.8)
+    page.text(72, 540, "Printed by the society. Not for sale. All rights with the authors.", "N", 4.5)
+    page.parts.append(b"q 0.866 0.5 -0.5 0.866 330 150 cm BT /B 22 Tf 0.43 0.12 0.16 rg 0 0 Td (Save the date) Tj ET Q")
+    page.parts.append(b"q 0 1 -1 0 560 300 cm BT /N 12 Tf 0.3 0.3 0.3 rg 0 0 Td (Sideways in the margin) Tj ET Q")
+    picture = Page(A4)
+    # A scan: grey paper with something like typed lines on it.
+    rng, rows = random.Random(5), []
+    for y in range(168):
+        row = [0xE6 + rng.randrange(8) for _ in range(119)]
+        if 24 <= y < 130 and y % 7 < 2:
+            edge = 100 if y // 7 % 4 else 60
+            for x in range(16, edge):
+                if (x * 7 + y // 7 * 5) % 23 > 3:
+                    row[x] = 0x50 + rng.randrange(60)
+        rows.append(bytes(row))
+    picture.parts.append(b"q 595 0 0 842 0 0 cm BI /W 119 /H 168 /BPC 8 /CS /G /F /AHx ID " + b"".join(rows).hex().encode() + b"> EI Q")
+    shapes = Page(A4)
+    shapes.circle(300, 400, 120, (0.43, 0.12, 0.16))
+    write(folder / "Letter to the Society.pdf", [page, picture, shapes])
+    agreement = Page(A4)
+    agreement.text(72, 120, "Agreement", "S", 38)
+    agreement.text(72, 180, "The fee is 400 a year.", "N", 14)
+    write(folder / "Agreement.pdf", [agreement], is_signed=True)
+    del ALL_FONTS["L"]
+
+
 if __name__ == "__main__":
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
+    if sys.argv[2:] == ["protected"]:
+        protected(target)
+        sys.exit()
+    if sys.argv[2:] == ["editing"]:
+        editing(target)
+        sys.exit()
     # Opened in this order of age, oldest first.
     for order, make in enumerate((mixed, problems, plan, atlas, paper, invoice, lease, novel)):
         folder = target / str(order)

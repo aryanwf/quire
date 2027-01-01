@@ -145,22 +145,41 @@ class Checker {
     return best;
   }
 
+  int modelOf(const Slot &s) const { return s.kept >= 0 ? line_.items[s.kept].glyph : s.fresh.style; }
+
   Point slotPoint(const Slot &s) const {
     // The style letter may sit above or below the line's baseline.
-    int ref = s.kept >= 0 ? line_.items[s.kept].glyph : s.fresh.style;
-    return line_.at(s.pos, line_.above(page_.content.glyphs[ref].origin));
+    return line_.at(s.pos, line_.above(page_.content.glyphs[modelOf(s)].origin) * plan_.scale);
   }
+
+  // 1 em of a letter that is drawn like a glyph of the old line.
+  Matrix shapeOf(int glyph) const {
+    const double k = plan_.scale;
+    Matrix m = Matrix{k, 0, 0, k, 0, 0} * page_.content.glyphs[glyph].trm;
+    m.e = m.f = 0;
+    return m;
+  }
+
+  static bool sameShape(const Matrix &a, const Matrix &b, double tolerance) {
+    return !(std::fabs(a.a - b.a) + std::fabs(a.b - b.b) + std::fabs(a.c - b.c) + std::fabs(a.d - b.d) > tolerance);
+  }
+
+  std::string newFill() const { return fillOperators(in_.request->color); }
 
   // Everything on the page that isn't part of the edit, seen or unseen.
   bool othersUntouched() {
     std::map<int, double> moved;
+    std::map<int, const Slot *> restyled;
     std::set<int> gone;
     std::multiset<std::u32string> fresh;
     for (size_t i = 0; i < line_.items.size(); i++)
       if (plan_.deleted[i] && !line_.items[i].isGap()) gone.insert(line_.items[i].glyph);
     for (auto &s : plan_.slots) {
       if (s.kept < 0 && s.fresh.source != NewLetter::Gap) fresh.insert(s.fresh.text);
-      if (s.kept >= 0 && !line_.items[s.kept].isGap()) moved[line_.items[s.kept].glyph] = s.pos - line_.items[s.kept].pos;
+      if (s.kept >= 0 && !line_.items[s.kept].isGap()) {
+        moved[line_.items[s.kept].glyph] = s.pos - line_.items[s.kept].pos;
+        if (plan_.restyled()) restyled[line_.items[s.kept].glyph] = &s;
+      }
     }
     for (int g : line_.tail) moved[g] = plan_.tailShift(line_);
     const auto &a = page_.content, &b = after_.content;
@@ -170,23 +189,31 @@ class Checker {
       const Glyph &g = a.glyphs[i];
       Point p = g.origin;
       if (auto it = moved.find(int(i)); it != moved.end()) p.x += line_.ux * it->second, p.y += line_.uy * it->second;
-      const double tolerance = 0.01 + 0.004 * std::hypot(g.trm.c, g.trm.d);
+      Matrix shape = g.trm;
+      std::string fill = a.ops[g.op].fill;
+      if (auto it = restyled.find(int(i)); it != restyled.end()) {
+        p = slotPoint(*it->second);
+        shape = shapeOf(int(i));
+        if (plan_.recolor) fill = newFill();
+      }
+      const double tolerance = 0.01 + 0.004 * std::hypot(shape.c, shape.d);
       for (;; j++) {
         if (j >= b.glyphs.size()) return fail("A letter that wasn't edited is missing from the saved page.");
         const Glyph &h = b.glyphs[j];
         const ShowOp &x = a.ops[g.op], &y = b.ops[h.op];
-        const bool scaled = std::fabs(g.trm.a - h.trm.a) + std::fabs(g.trm.b - h.trm.b) + std::fabs(g.trm.c - h.trm.c) +
-                                std::fabs(g.trm.d - h.trm.d) > tolerance;
-        if (h.code.value == g.code.value && h.text == g.text && h.font->name == g.font->name && !scaled &&
-            x.renderMode == y.renderMode && x.hidden == y.hidden &&
+        if (h.code.value == g.code.value && h.text == g.text && h.font->name == g.font->name && sameShape(shape, h.trm, tolerance) &&
+            x.renderMode == y.renderMode && x.hidden == y.hidden && y.fill == fill &&
             !(std::hypot(h.origin.x - p.x, h.origin.y - p.y) > tolerance))
           break;
         auto it = fresh.find(h.text);
-        if (it == fresh.end()) return fail("A letter that wasn't edited changed in the saved page.");
+        if (it == fresh.end())
+          return fail(restyled.count(int(i)) ? "A letter of the line doesn't have the expected size, colour or place in the saved page."
+                                             : "A letter that wasn't edited changed in the saved page.");
         fresh.erase(it);
       }
       j++;
     }
+    if (a.looks != b.looks) return fail("The colour of something else on the page changed.");
     std::set<int> followed;
     for (size_t i = 0; i < line_.items.size(); i++)
       if (plan_.deleted[i] && !line_.items[i].isGap()) followed.insert(a.ops[a.glyphs[line_.items[i].glyph].op].alt);
@@ -198,6 +225,65 @@ class Checker {
     return true;
   }
 
+  // PDFium's view of everything that isn't part of the line. Colours and sizes set for the line may not leak.
+  bool seenUntouched() {
+    std::set<std::pair<double, double>> mine;  // a ligature is several characters at one place
+    for (auto &i : line_.items)
+      if (i.seenIndex >= 0) mine.insert({page_.chars[i.seenIndex].origin.x, page_.chars[i.seenIndex].origin.y});
+    std::multimap<std::pair<int64_t, int64_t>, const ViewChar *> now;
+    auto cell = [](double v) { return int64_t(std::floor(std::clamp(v, -1e9, 1e9))); };
+    for (auto &c : after_.chars)
+      if (!c.generated) now.emplace(std::make_pair(cell(c.origin.x), cell(c.origin.y)), &c);
+    const double reach = std::min(1.0, 0.02 + 0.03 * line_.size);
+    for (auto &c : page_.chars) {
+      if (c.generated || mine.count({c.origin.x, c.origin.y}) || isSpace(c.text[0])) continue;
+      const ViewChar *same = nullptr;
+      for (int dx = -1; dx <= 1 && !same; dx++)
+        for (int dy = -1; dy <= 1 && !same; dy++) {
+          auto [first, last] = now.equal_range({cell(c.origin.x) + dx, cell(c.origin.y) + dy});
+          for (; first != last && !same; ++first) {
+            const ViewChar &d = *first->second;
+            if (d.text == c.text && d.color == c.color && std::hypot(d.origin.x - c.origin.x, d.origin.y - c.origin.y) <= reach) same = &d;
+          }
+        }
+      if (!same) return fail("PDFium no longer shows " + quoted(c.text) + ", which wasn't edited, as before.");
+      const double was = in_.beforeView->charSize(in_.request->page, c.index), is = view_.charSize(in_.request->page, same->index);
+      if (std::fabs(was - is) > 1e-3 * was) return fail("The size of " + quoted(c.text) + ", which wasn't edited, changed.");
+    }
+    const auto a = in_.beforeView->objects(in_.request->page), b = view_.objects(in_.request->page);
+    bool same = a.size() == b.size();
+    for (size_t i = 0; same && i < a.size(); i++)
+      same = a[i].fill == b[i].fill && a[i].image == b[i].image && std::fabs(a[i].box.x0 - b[i].box.x0) + std::fabs(a[i].box.y0 - b[i].box.y0) +
+                                                                           std::fabs(a[i].box.x1 - b[i].box.x1) + std::fabs(a[i].box.y1 - b[i].box.y1) < 0.01;
+    return same || fail("A drawing that wasn't edited changed in the saved page.");
+  }
+
+  // Whether `reads`, a space or not, is what PDFium read between two items of the old line too.
+  bool readsAsBefore(int from, int to, bool reads) const {
+    bool found = false;
+    for (int k = from + 1; k < to; k++)
+      if (!line_.items[k].isSpace() || plan_.deleted[k]) return true;  // something was taken out there
+    if (line_.items[from].seenIndex < 0 || line_.items[to].seenIndex < 0) return true;
+    for (int k = line_.items[from].seenIndex + 1; k < line_.items[to].seenIndex; k++) found |= isSpace(page_.chars[k].text[0]);
+    return found == reads;
+  }
+
+  // One letter of a line with a new size or colour, as PDFium shows it.
+  bool restyledRight(const Slot &s, const std::u32string &text, int index) {
+    const int model = modelOf(s);
+    const ViewChar *old = nullptr, *now = nullptr;
+    for (auto &i : line_.items)
+      if (i.glyph == model && i.seenIndex >= 0) old = &page_.chars[i.seenIndex];
+    for (auto &c : after_.chars)
+      if (c.index == index) now = &c;
+    if (!old || !now) return fail("PDFium doesn't show " + quoted(text) + ", so its size and colour can't be checked.");
+    const double was = in_.beforeView->charSize(in_.request->page, old->index), is = view_.charSize(in_.request->page, index);
+    if (!(was > 0) || std::fabs(is - was * plan_.scale) > 1e-3 * was * plan_.scale) return fail(quoted(text) + " doesn't have the expected size in the saved file.");
+    const uint32_t want = plan_.recolor ? (in_.request->color & ~255u) | (old->color & 255) : old->color;
+    if (now->color != want) return fail(quoted(text) + " doesn't have the expected colour in the saved file.");
+    return true;
+  }
+
   bool readBack() {
     size_t removed = 0, added = 0;
     for (size_t i = 0; i < plan_.deleted.size(); i++) removed += plan_.deleted[i] && !line_.items[i].isGap();
@@ -206,6 +292,7 @@ class Checker {
       return fail("The page doesn't have the expected number of letters after saving.");
 
     if (!othersUntouched()) return false;
+    if (plan_.restyled() && !seenUntouched()) return false;
     auto stale = [](const PageContent &c) {
       int n = 0;
       for (size_t i = 0; i < c.alts.size(); i++) n += c.alts[i].fixable && !altMatches(c, int(i));
@@ -216,7 +303,7 @@ class Checker {
 
     auto seenAt = [&](Point p, int &index) {
       std::u32string t;
-      double tol = 0.02 + 0.03 * line_.size;
+      double tol = 0.02 + 0.03 * line_.size * std::min(1.0, plan_.scale);
       for (auto &c : after_.chars)
         if (!c.generated && std::hypot(c.origin.x - p.x, c.origin.y - p.y) <= tol) t += c.text, index = c.index;
       return t;
@@ -227,6 +314,7 @@ class Checker {
     int last = -1;            // PDFium's index of the previous letter
     bool spaceSince = false;  // a space belongs between it and the next one
     bool spaceIsNew = false, lastNew = false;
+    int lastKept = -1;
     Point lag;  // see Builder::crossCheck
     for (auto &s : plan_.slots) {
       const bool fresh = s.kept < 0;
@@ -237,6 +325,11 @@ class Checker {
       if (!gap) {
         const Glyph *g = glyphAt(p, text);
         if (!g) return fail("Reading the file back, " + quoted(text) + " isn't where it should be.");
+        const Matrix shape = shapeOf(modelOf(s));
+        if (!sameShape(shape, g->trm, 0.01 + 0.004 * std::hypot(shape.c, shape.d)))
+          return fail("Reading the file back, " + quoted(text) + " has another size than expected.");
+        if (plan_.recolor && after_.content.ops[g->op].fill != newFill())
+          return fail("Reading the file back, " + quoted(text) + " has another colour than expected.");
         if (fresh && !white) {
           const CodeInfo &i = g->font->info(g->code.value);
           if (g->font->embedded() && (!g->font->face || g->font->face->glyphState(i.gid) != Face::Good))
@@ -259,12 +352,15 @@ class Checker {
           spots_[&s] = {c.origin, index};
         }
       if (fresh) {
+        if (seen.size() > text.size() && seen.find(text) != std::u32string::npos)
+          return fail(quoted(text) + " would be mixed up with the letters that are already there.");
         if (!sameLetter(seen, text))
           return fail("PDFium reads " + (seen.empty() ? std::string("nothing") : quoted(seen)) + " where " +
                       quoted(text) + " was typed.");
       } else if (fold(seen) != fold(line_.items[s.kept].seen)) {
         return fail("PDFium no longer reads " + quoted(text) + ", which wasn't edited, as before.");
       }
+      if (plan_.restyled() && !seen.empty() && !restyledRight(s, text, index)) return false;
       if (last >= 0 && index > last && index - last < 8) {
         bool readsSpace = false;
         for (int k = last + 1; k < index; k++) readsSpace |= isWhite.count(k) && isWhite[k];
@@ -272,7 +368,10 @@ class Checker {
           return fail("The new word gap before " + quoted(text) + " isn't read as a space.");
         if (!spaceSince && (fresh || lastNew) && readsSpace)
           return fail("An unwanted space is read before " + quoted(text) + ".");
+        if (plan_.restyled() && !fresh && lastKept >= 0 && !spaceIsNew && !readsAsBefore(lastKept, s.kept, readsSpace))
+          return fail("The word gap before " + quoted(text) + " is read differently in the new size.");
       }
+      lastKept = s.kept;
       last = index;
       lastNew = fresh;
       spaceSince = spaceIsNew = false;
@@ -306,7 +405,7 @@ class Checker {
         l.fresh = true;
       } else {
         const Item &i = line_.items[s.kept];
-        if (i.isSpace() || s.pos == i.pos) continue;
+        if (i.isSpace() || (s.pos == i.pos && !plan_.restyled())) continue;
         ref = i.glyph;
         const Glyph &g = page_.content.glyphs[ref];
         l.text = i.text;
@@ -325,7 +424,7 @@ class Checker {
       int index = -1;
       if (auto it = spots_.find(&s); it != spots_.end()) at = it->second.first, index = it->second.second;
       if (!l.face && index >= 0 && l.text.size() == 1) l.outline = view_.outline(in_.request->page, index, l.text[0]);
-      l.shape = g.trm;
+      l.shape = shapeOf(ref);
       l.shape.e = at.x;
       l.shape.f = at.y;
       out.push_back(std::move(l));
@@ -337,19 +436,20 @@ class Checker {
   // must have exactly the shape of their outlines, so a letter that is missing,
   // covered, cut off by a clip or simply another one is noticed.
   bool ink() {
+    const double tall = line_.size * std::max(1.0, plan_.scale), size = line_.size * plan_.scale;
     const std::vector<Placed> letters = placedLetters();
     if (letters.empty()) return true;
     Rect area;
     Matrix toView = viewMatrix(page_.content.crop, page_.content.rotate);
     for (auto &l : letters)
       for (double a : {l.pos, l.end})
-        for (double v : {-0.5 * line_.size, 1.2 * line_.size}) {
+        for (double v : {-0.5 * tall, 1.2 * tall}) {
           Point p = line_.at(a, v);
           area.add(toView.apply(p.x, p.y));
         }
-    area = area.grown(0.5 * line_.size);
+    area = area.grown(0.5 * tall);
     const double ax = area.x1 - area.x0, ay = area.y1 - area.y0;
-    const double scale = std::min({64 / line_.size, 6000 / ax, 6000 / ay, std::sqrt(12e6 / (ax * ay))});
+    const double scale = std::min({64 / size, 6000 / ax, 6000 / ay, std::sqrt(12e6 / (ax * ay))});
     const int w = int(std::ceil(ax * scale)), h = int(std::ceil(ay * scale));
     View without(in_.withoutNew, in_.password);
     if (!without.ok()) return fail("The comparison file couldn't be opened.");
@@ -364,9 +464,10 @@ class Checker {
     bool exact = true;  // every outline is known and simply filled
     for (auto &l : letters) {
       auto hidden = [&](bool all) {
-        if (l.fresh)
-          return fail(quoted(l.text) + (all ? " isn't visible on the saved page. It may be covered or cut off."
-                                            : " isn't drawn completely on the saved page."));
+        if (l.fresh || plan_.restyled())
+          return fail(quoted(l.text) + (all ? plan_.recolor ? " couldn't be seen there. It would be covered, cut off, or have the colour of its background."
+                                                            : " couldn't be seen there. It would be covered or cut off."
+                                            : " would be partly covered or cut off there."));
         return fail("The edit moves " + quoted(l.text) + " to a place where it is covered or cut off.");
       };
       const Matrix m = l.shape * pixels;
@@ -420,7 +521,7 @@ class Checker {
     // Nothing may appear beyond two pixels of the expected outlines. Letters
     // that kept their place are left out: rounding can shift them by a pixel.
     for (auto &s : plan_.slots) {
-      if (s.kept < 0 || line_.items[s.kept].isSpace() || s.pos != line_.items[s.kept].pos) continue;
+      if (s.kept < 0 || line_.items[s.kept].isSpace() || s.pos != line_.items[s.kept].pos || plan_.restyled()) continue;
       const Glyph &g = page_.content.glyphs[line_.items[s.kept].glyph];
       if (!g.font->face) return true;  // may sit a pixel apart in the two drawings
       const Point at = pixels.apply(g.origin.x, g.origin.y);
@@ -447,15 +548,16 @@ class Checker {
 
   // Only the part of the line that moved or changed may look different.
   bool surroundings() {
-    double from = 1e30, to = -1e30, low = -kDescent * line_.size, high = kAscent * line_.size;
+    const double tall = std::max(1.0, plan_.scale);
+    double from = 1e30, to = -1e30, low = -kDescent * line_.size * tall, high = kAscent * line_.size * tall;
     auto cover = [&](double pos, double end, double base, const Face *face, int gid, const Matrix &m) {
       from = std::min({from, pos, end});
       to = std::max({to, pos, end});
       if (!face) {
-        from -= 0.3 * line_.size;  // outlines unknown: leave room for overhang
-        to += 0.3 * line_.size;
-        low = std::min(low, base - 0.4 * line_.size);
-        high = std::max(high, base + 1.1 * line_.size);
+        from -= 0.3 * line_.size * tall;  // outlines unknown: leave room for overhang
+        to += 0.3 * line_.size * tall;
+        low = std::min(low, base - 0.4 * line_.size * tall);
+        high = std::max(high, base + 1.1 * line_.size * tall);
         return;
       }
       Rect b = glyphBox(*face, gid);
@@ -474,21 +576,22 @@ class Checker {
           high = std::max(high, line_.above(p));
         }
     };
-    auto coverOld = [&](int item, double pos, double end) {
-      const Glyph &g = page_.content.glyphs[line_.items[item].glyph];
-      cover(pos, end, line_.above(g.origin), g.font->face.get(), g.font->info(g.code.value).gid, g.trm);
+    auto coverOld = [&](int item, double pos, double end, bool old = true) {
+      const int ref = line_.items[item].glyph;
+      const Glyph &g = page_.content.glyphs[ref];
+      cover(pos, end, line_.above(g.origin) * (old ? 1 : plan_.scale), g.font->face.get(), g.font->info(g.code.value).gid, old ? g.trm : shapeOf(ref));
     };
     for (size_t i = 0; i < line_.items.size(); i++)
       if (plan_.deleted[i] && !line_.items[i].isGap()) coverOld(int(i), line_.items[i].pos, line_.items[i].end);
     for (auto &s : plan_.slots) {
       if (s.kept >= 0) {
         const Item &i = line_.items[s.kept];
-        if (i.isGap() || s.pos == i.pos) continue;
+        if (i.isGap() || (s.pos == i.pos && !plan_.restyled())) continue;
         coverOld(s.kept, i.pos, i.end);
-        coverOld(s.kept, s.pos, s.end);
+        coverOld(s.kept, s.pos, s.end, false);
       } else {
         const Glyph &g = page_.content.glyphs[s.fresh.style];
-        cover(s.pos, s.end, line_.above(g.origin), s.fresh.face, s.fresh.gid, g.trm);
+        cover(s.pos, s.end, line_.above(g.origin) * plan_.scale, s.fresh.face, s.fresh.gid, shapeOf(s.fresh.style));
       }
     }
     double vw, vh, bw, bh;

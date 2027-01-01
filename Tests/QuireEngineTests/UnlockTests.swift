@@ -57,6 +57,103 @@ final class UnlockTests: EngineTestCase {
         _ = try await unlock(restricted, "owner").get()
     }
 
+    func testAnEmptyOwnerPassword() async throws {
+        let file = try fixture("restricted-empty.pdf")
+        let protection = try await PDFUnlocker.protection(of: file)
+        XCTAssertEqual(protection.state, .restricted)
+        XCTAssertTrue(protection.isOwnerPasswordEmpty)
+        XCTAssertEqual(protection.knownWarnings, [])
+        _ = try await unlock(file, "").get()
+        let unlocked = try await PDFUnlocker.protection(of: folder.appendingPathComponent("copy.pdf"))
+        XCTAssertEqual(unlocked.state, .none)
+        let other = try await PDFUnlocker.protection(of: fixture("restricted.pdf"))
+        XCTAssertFalse(other.isOwnerPasswordEmpty)
+    }
+
+    func testWarnsBeforeAndAfter() async throws {
+        let file = try fixture("restricted-signed.pdf")
+        let protection = try await PDFUnlocker.protection(of: file)
+        XCTAssertEqual(protection.state, .restricted)
+        XCTAssertEqual(protection.isSigned, true)
+        XCTAssertTrue(protection.neededRepair)
+        XCTAssertEqual(protection.knownWarnings.count, 2)
+        let receipt = try await unlock(file, "owner").get()
+        XCTAssertTrue(receipt.warnings.isSuperset(of: [.signed, .damaged]))
+        XCTAssertEqual(receipt.warnings.sentences.count, receipt.warnings.contains(.attachments) ? 3 : 2)
+    }
+
+    func testSaysWhenNoPasswordHelps() async throws {
+        let certificate = try await PDFUnlocker.protection(of: fixture("certificate.pdf"))
+        XCTAssertEqual(certificate.state, .unsupported)
+        XCTAssertEqual(PDFUnlocker.obstacle(certificate), certificate.message)
+        XCTAssertTrue(certificate.message.contains("certificates"))
+        let locked = try await PDFUnlocker.protection(of: fixture("locked.pdf"))
+        XCTAssertNil(PDFUnlocker.obstacle(locked))
+        XCTAssertTrue(PDFUnlocker.tooLarge.contains("150 MB"))
+    }
+
+    func testNamesTheRestrictions() {
+        func text(_ restrictions: PDFProtection.Restrictions) -> String? {
+            PDFProtection(state: .restricted, restrictions: restrictions, isOwnerPasswordEmpty: false, attachmentsOnly: false,
+                          neededRepair: false, isSigned: nil, pageCount: 1, message: "").otherRestrictions
+        }
+        XCTAssertNil(text([.changes, .pageChanges]))
+        XCTAssertEqual(text([.changes, .copying]), "Copying text is forbidden too.")
+        XCTAssertEqual(text([.printing, .printingWell, .copying, .forms]), "Printing, copying text and filling in forms are forbidden too.")
+        XCTAssertEqual(text([.printingWell]), "Printing in full quality is forbidden too.")
+    }
+
+    // MARK: The screen's state
+
+    @MainActor
+    func testAnAttemptShowsItsProgressAndEnds() async throws {
+        let file = try fixture("locked-long.pdf"), output = folder.appendingPathComponent("copy.pdf")
+        let unlocking = Unlocking(), wrong = PasswordBuffer("sesame"), right = PasswordBuffer("open sesame")
+        func attempt(_ password: PasswordBuffer) {
+            unlocking.start(password) { try await PDFUnlocker.unlock(file, to: output, password: $0, progress: $1) }
+        }
+        attempt(wrong)
+        XCTAssertTrue(unlocking.isChecking)
+        XCTAssertEqual(unlocking.progressText, "Unlocking…")
+        let ignored = PasswordBuffer("open sesame")
+        attempt(ignored)
+        XCTAssertTrue(ignored.isWiped, "one attempt at a time")
+        var isUnlocked = await unlocking.isUnlockedInTheEnd()
+        XCTAssertFalse(isUnlocked)
+        XCTAssertEqual(unlocking.phase, .asking)
+        XCTAssertEqual(unlocking.problem?.contains("isn't the password"), true)
+        XCTAssertEqual(unlocking.problem?.contains("sesame"), false)
+        XCTAssertTrue(wrong.isWiped)
+
+        attempt(right)
+        XCTAssertNil(unlocking.problem)
+        var seen: [String] = []
+        while unlocking.isChecking {
+            if seen.last != unlocking.progressText { seen.append(unlocking.progressText) }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        isUnlocked = await unlocking.isUnlockedInTheEnd()
+        XCTAssertTrue(isUnlocked)
+        XCTAssertEqual(unlocking.warnings, [])
+        XCTAssertTrue(right.isWiped)
+        XCTAssertTrue(seen.contains { $0.hasPrefix("Checking page ") && $0.hasSuffix(" of 40") }, "\(seen)")
+    }
+
+    @MainActor
+    func testCancellingAnAttemptIsNoProblem() async throws {
+        let file = try fixture("locked-long.pdf"), output = folder.appendingPathComponent("copy.pdf")
+        let unlocking = Unlocking(), password = PasswordBuffer("open sesame")
+        unlocking.start(password) { try await PDFUnlocker.unlock(file, to: output, password: $0, progress: $1) }
+        while unlocking.fraction == 0, unlocking.isChecking { try await Task.sleep(nanoseconds: 1_000_000) }
+        unlocking.cancel()
+        let isUnlocked = await unlocking.isUnlockedInTheEnd()
+        XCTAssertFalse(isUnlocked)
+        XCTAssertEqual(unlocking.phase, .asking)
+        XCTAssertNil(unlocking.problem)
+        XCTAssertTrue(password.isWiped)
+        XCTAssertEqual(files, ["locked-long.pdf"])
+    }
+
     func testCancelling() async throws {
         let file = try fixture("locked.pdf"), output = folder.appendingPathComponent("copy.pdf")
         let task = Task { try await PDFUnlocker.unlock(file, to: output, password: PasswordBuffer("open sesame")) }

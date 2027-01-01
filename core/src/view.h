@@ -28,7 +28,9 @@ struct ViewChar {
 
 struct ViewObject {
   Rect box;
+  Rect ink;  // without the margin PDFium adds around strokes
   bool image = false;
+  uint32_t fill = 0;  // RGBA
 };
 
 // Of a picture, in pixels. A page can be a point wide and endlessly long.
@@ -55,6 +57,10 @@ class View {
   // Empty if it would be too large to draw.
   Image render(int page, double scale, double left, double top, int w, int h, bool annotations);
   std::vector<ViewChar> chars(int page);
+  // Height of 1 em of a character in user space, as PDFium reads it.
+  double charSize(int page, int charIndex);
+  // Colour of the outline of a stroked character, RGBA.
+  uint32_t strokeColor(int page, int charIndex);
   std::vector<ViewObject> objects(int page);
   // Form fields, stamps and the like, which are drawn over the page. Not marks that belong to text, such as highlights.
   std::vector<Rect> overlays(int page);
