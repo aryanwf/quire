@@ -126,6 +126,8 @@ struct EditOptions: Equatable, Sendable {
     /// For the whole line: the size its first letter gets, in points as seen, and the colour, 0xRRGGBB. nil keeps them.
     var size: Double?
     var color: UInt32?
+    /// While typing. Quicker, but text that runs over other content may still turn out to be impossible in `check`.
+    var isDraft = false
 }
 
 struct EditConsequences: OptionSet, Sendable {

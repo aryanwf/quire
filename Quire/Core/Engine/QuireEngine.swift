@@ -385,7 +385,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         let match = options.match.flatMap { suppliedFonts.firstIndex(of: $0) } ?? -1
         var choices = qc_edit_options(
             anchor: options.anchor.core, match_font_id: Int32(match), size: options.size ?? 0, has_color: options.color == nil ? 0 : 1,
-            color: (options.color ?? 0) << 8
+            color: (options.color ?? 0) << 8, is_draft: options.isDraft ? 1 : 0
         )
         var pointer: OpaquePointer?
         try check(qc_plan_edit(page.pointer, Int32(line.id), text, &choices, &pointer))

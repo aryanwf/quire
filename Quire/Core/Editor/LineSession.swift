@@ -273,7 +273,9 @@ final class LineSession {
 
     private func follow(_ now: Draft) async {
         do {
-            let plan = try await editor.plan(line, text: now.text, options: now.options)
+            var options = now.options
+            options.isDraft = true
+            let plan = try await editor.plan(line, text: now.text, options: options)
             let isChange = Self.isChange(now, of: line)
             let backdrop = await backdrop(for: plan, now)
             if plan.canApply || !plan.refusedLetters.isEmpty || !isChange {
