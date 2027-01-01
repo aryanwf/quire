@@ -24,8 +24,8 @@ class TouchTestCase: XCTestCase {
     // MARK: Starting
 
     /// Starts the app with an empty library, or with these documents already on the shelf, the last one first.
-    func start(with samples: [String] = [], opening document: String? = nil) throws {
-        app.launchArguments = ["-fresh", "YES"]
+    func start(with samples: [String] = [], opening document: String? = nil, arguments: [String] = []) throws {
+        app.launchArguments = ["-fresh", "YES"] + arguments
         if !samples.isEmpty {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             for (order, name) in samples.enumerated() {
