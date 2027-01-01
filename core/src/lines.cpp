@@ -418,7 +418,7 @@ struct Builder {
     if (l.reason != QC_REASON_NONE || img.px.empty()) return;
     int low[3] = {255, 255, 255}, high[3] = {0, 0, 0};
     // Half a pixel, but never more than a few million places for enormous letters.
-    const double step = std::max(0.5 / scale, std::sqrt((l.end() - l.start()) * l.size / 4e6));
+    const double length = l.end() - l.start(), step = std::max({0.5 / scale, std::sqrt(length * l.size / 4e6), length / 4e6});
     if (!(step > 0)) return;
     for (double a = l.start(); a <= l.end(); a += step)
       for (double u = -0.2 * l.size; u <= 0.8 * l.size; u += step) {

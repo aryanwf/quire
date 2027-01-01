@@ -784,6 +784,10 @@ def files():
     write("loose_field.pdf", document(pdf, [at(72, 600, lit(OLD))], {"F1": f}, page_extra="/Annots [%d 0 R]" % field))
     pdf = Pdf()
     write("huge_text.pdf", document(pdf, [at(0, 0, lit(OLD), size=20000)], {"F1": body(pdf)}))
+    pdf = Pdf()
+    f = body(pdf)
+    pdf.objs[f - 1] = pdf.objs[f - 1].replace(b" %g " % width(FULL, "y"), b" 5%s " % (b"0" * 14))
+    write("endless_line.pdf", document(pdf, [at(72, 600, lit("Invoice daily"))], {"F1": f}))
     # Not a quarter turn. Readers round down, to 90.
     pdf = Pdf()
     write("rotate_odd.pdf", document(pdf, [at(72, 600, lit(OLD))], {"F1": body(pdf)}, page_extra="/Rotate 100"))

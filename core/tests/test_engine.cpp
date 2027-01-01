@@ -1244,12 +1244,14 @@ TEST(api_field_in_the_way) {
 }
 
 TEST(api_huge_text) {
-  Doc d(read(dir + "/huge_text.pdf"));
-  const auto start = std::chrono::steady_clock::now();
-  qc_page *p = nullptr;
-  CHECK(qc_page_open(d.d, 0, &p) == QC_OK);
-  qc_page_free(p);
-  CHECK_MSG(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), "enormous letters don't stop the engine");
+  for (const char *n : {"huge_text", "endless_line"}) {
+    Doc d(read(dir + "/" + n + ".pdf"));
+    const auto start = std::chrono::steady_clock::now();
+    qc_page *p = nullptr;
+    CHECK(qc_page_open(d.d, 0, &p) == QC_OK);
+    qc_page_free(p);
+    CHECK_MSG(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), std::string(n) + ": enormous letters don't stop the engine");
+  }
 }
 
 TEST(api_open_to_view) {
