@@ -9,12 +9,13 @@ struct ReaderView: View {
     let session: ReaderSession
     let library: LibraryModel
     @State private var isContentsPresented = false
-    @State private var isExportPresented = false
     @State private var isHistoryPresented = false
     @State private var isUnlockPresented = false
     @State private var isFontPickerPresented = false
     /// Where the bar above the keyboard begins, from the top of the screen.
     @State private var lineBarTop: CGFloat?
+    @State private var dockHeight: CGFloat = 0
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var title: String { library.record(session.id)?.title ?? "" }
@@ -30,7 +31,7 @@ struct ReaderView: View {
                     .ignoresSafeArea()
                     .accessibilityHidden(session.mode == .pages || session.search.phase == .list)
                 if session.mode == .pages {
-                    PagesView(session: session)
+                    PagesView(session: session, library: library, leave: leave, dockHeight: dockHeight)
                         .transition(.opacity)
                 }
                 if session.mode == .read {
@@ -54,10 +55,10 @@ struct ReaderView: View {
         .paperBackground()
         .statusBarHidden(!areControlsVisible || editing.holdsKeyboard || editing.isComparing)
         .persistentSystemOverlays(areControlsVisible ? .automatic : .hidden)
-        .accessibilityAction(.escape) { if editing.holdsKeyboard { editing.finish() } else { session.close() } }
+        .accessibilityAction(.escape) { if editing.holdsKeyboard { editing.finish() } else { leave { session.close() } } }
         .task { await session.prepare() }
         .sheet(isPresented: $isContentsPresented) { ContentsView(session: session) }
-        .sheet(isPresented: $isExportPresented) { ExportView(library: library, id: session.id) }
+        .sheet(isPresented: Binding(get: { session.isExportPresented }, set: { session.isExportPresented = $0 })) { ExportView(library: library, id: session.id) }
         .sheet(isPresented: $isHistoryPresented) {
             VersionHistoryView(copy: session.copy, currentPage: session.currentPage, isBusy: editing.isStoring) { version in
                 isHistoryPresented = false
@@ -76,6 +77,10 @@ struct ReaderView: View {
             }
             .ignoresSafeArea()
         }
+        .onChange(of: scenePhase) { _, phase in
+            // The app may not come back.
+            if phase == .background { session.pages.store(in: library) }
+        }
         .alert("Open this link?", isPresented: Binding(get: { session.pendingLink != nil }, set: { if !$0 { session.pendingLink = nil } }), presenting: session.pendingLink) { url in
             Button("Open") { UIApplication.shared.open(url) }
             Button("Cancel", role: .cancel) {}
@@ -85,10 +90,17 @@ struct ReaderView: View {
         #if targetEnvironment(simulator)
         .onAppear {
             isContentsPresented = ScreenshotScenario.current == "contents"
-            isExportPresented = ScreenshotScenario.current == "export"
+            session.isExportPresented = ScreenshotScenario.current == "export"
             isHistoryPresented = ScreenshotScenario.current == "history"
         }
         #endif
+    }
+
+    /// Changes of the pages are stored before anything else happens.
+    private func leave(_ go: @escaping () -> Void) {
+        // An undo from Edit can be about to change the pages.
+        guard !editing.isStoring else { return }
+        session.afterUnfinishedLine { session.pages.store(in: library, then: go) }
     }
 
     private var areControlsVisible: Bool { session.areControlsVisible || session.mode != .read }
@@ -138,7 +150,9 @@ struct ReaderView: View {
                 SearchHitBar(session: session)
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))
             } else if areControlsVisible {
-                dock.appTransition(.move(edge: .bottom).combined(with: .opacity))
+                dock
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
+                    .appTransition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
@@ -146,17 +160,19 @@ struct ReaderView: View {
 
     private var topBar: some View {
         HStack(spacing: Spacing.sm) {
-            Button("Library") { session.close() }
+            Button("Library") { leave { session.close() } }
                 .buttonStyle(.word)
                 .accessibilityHint("Closes this document")
+                .disabled(session.pages.isBusy || editing.isStoring)
             Text(title)
                 .font(AppFont.display(20, relativeTo: .headline))
                 .foregroundStyle(AppColor.ink)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
-            Button("Export") { isExportPresented = true }
+            Button("Export") { leave { [library] in library.reader?.isExportPresented = true } }
                 .buttonStyle(.word)
+                .disabled(session.pages.isBusy || editing.isStoring)
         }
         .padding(.horizontal, Spacing.screen)
         .frame(minHeight: ReaderMetrics.topBar)
@@ -175,11 +191,23 @@ struct ReaderView: View {
             } else if session.mode == .edit {
                 EditDock(editing: editing, showHistory: { isHistoryPresented = true }, unlock: showUnlock)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
+            } else if session.mode == .pages {
+                PagesDock(session: session, library: library, leave: leave)
+                if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             }
             HStack(spacing: 0) {
                 ForEach(session.modes) { mode in
                     ModeButton(mode: mode, isSelected: session.mode == mode) {
-                        withAppAnimation { session.mode = mode }
+                        guard mode != session.mode else { return }
+                        // A selected page is the one to go on with.
+                        let page = session.mode == .pages ? session.pages.selectedPlace : nil
+                        leave { [library] in
+                            guard let reader = library.reader else { return }
+                            withAppAnimation {
+                                if let page { reader.go(to: page) }
+                                reader.mode = mode
+                            }
+                        }
                     }
                 }
             }

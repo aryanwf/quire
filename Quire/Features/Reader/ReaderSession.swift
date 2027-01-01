@@ -19,6 +19,7 @@ final class ReaderSession: Identifiable {
     let copy: WorkingCopy
     let search: ReaderSearch
     let editing: LineEditing
+    let pages: PagesModel
     let modes: [ReaderMode]
 
     var mode = ReaderMode.read {
@@ -27,6 +28,7 @@ final class ReaderSession: Identifiable {
             selection?.clear()
         }
     }
+    var isExportPresented = false
     private(set) var currentPage: Int {
         didSet { editing.page = currentPage }
     }
@@ -52,6 +54,7 @@ final class ReaderSession: Identifiable {
     @ObservationIgnored var onClose: (() -> Void)?
     /// The first page is drawn and the document was read for search.
     @ObservationIgnored var onReady: ((ReaderSession) -> Void)?
+    @ObservationIgnored private var waiting: (() -> Void)?
     @ObservationIgnored private var isDrawn = false
     @ObservationIgnored private var isPrepared = false
     @ObservationIgnored private var hidePageTab: Task<Void, Never>?
@@ -74,6 +77,7 @@ final class ReaderSession: Identifiable {
         isNight = UserDefaults.standard.bool(forKey: Self.nightKey)
         search = ReaderSearch(pageCount: document.pageSizes.count)
         editing = LineEditing(document: document, copy: copy, gate: gate, onStored: onEdit)
+        pages = PagesModel(document: record.id, copy: copy, open: document)
         modes = [.read, .edit, .pages]
         editing.page = currentPage
         editing.isNight = isNight
@@ -83,10 +87,23 @@ final class ReaderSession: Identifiable {
     /// Search, outline and links come after the first page, so they never delay it.
     func prepare() async {
         guard navigator == nil else { return }
-        if await editing.resume() { mode = .edit }
+        if await editing.resume() {
+            mode = .edit
+        } else if let waiting {
+            waiting()
+        } else if pages.hasDraft {
+            mode = .pages
+        }
+        waiting = nil
         await loadNavigator()
         isPrepared = true
         reportReady()
+        await pages.prepareEarly()
+    }
+
+    /// Right after opening, an unfinished line may still be looked up. It goes before everything else.
+    func afterUnfinishedLine(_ go: @escaping () -> Void) {
+        if editing.hasLooked { go() } else { waiting = go }
     }
 
     private func loadNavigator() async {
@@ -105,6 +122,7 @@ final class ReaderSession: Identifiable {
     private func documentChanged() {
         canvas?.reload()
         selection?.clear()
+        pages.documentChanged()
         // Hits from before the edit could point to the wrong place.
         search.close()
         Task { await loadNavigator() }
@@ -123,7 +141,15 @@ final class ReaderSession: Identifiable {
 
     func go(to page: Int) {
         mode = .read
-        canvas?.show(ReadingPosition(page: min(max(page, 0), pageCount - 1)))
+        let target = ReadingPosition(page: min(max(page, 0), pageCount - 1))
+        guard let canvas else {
+            // Just opened: the canvas begins where the session says.
+            position = target
+            currentPage = target.page
+            onChange?(self)
+            return
+        }
+        canvas.show(target)
     }
 
     func scrub(to page: Int) {

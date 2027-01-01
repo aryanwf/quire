@@ -10,6 +10,7 @@ struct LibraryView: View {
     @State private var newTitle = ""
     @State private var deleting: DocumentRecord?
     @State private var shared: SharedFile?
+    @State private var joining: DocumentRecord?
     @FocusState private var isSearchFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -62,11 +63,17 @@ struct LibraryView: View {
             Text("It stays in Recently deleted for 30 days.")
         }
         .sheet(item: $shared) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
+        .sheet(item: $joining) { JoinView(library: library, first: $0.id) }
         .sheet(isPresented: $isDeletedPresented) { RecentlyDeletedView(library: library) }
         #if targetEnvironment(simulator)
         .onAppear {
             query = UserDefaults.standard.string(forKey: "query") ?? ""
             isDeletedPresented = ScreenshotScenario.current == "recently-deleted"
+        }
+        .task {
+            guard ScreenshotScenario.current == "join" else { return }
+            await library.load()
+            joining = library.shelf.first { $0.status == .ready }
         }
         #endif
     }
@@ -117,12 +124,14 @@ struct LibraryView: View {
     }
 
     private func actions(_ record: DocumentRecord) -> [BookAction] {
-        [
+        let canJoin = record.status == .ready || record.status == .new
+        return [
             BookAction(title: "Rename") {
                 newTitle = record.title
                 renaming = record
             },
             BookAction(title: "Duplicate") { Task { await library.duplicate(record.id) } },
+        ] + (canJoin ? [BookAction(title: "Join with others") { joining = record }] : []) + [
             BookAction(title: "Share") {
                 Task { shared = await library.exportCopy(of: record.id, named: record.title).map(SharedFile.init) }
             },

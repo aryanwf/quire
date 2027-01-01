@@ -57,6 +57,9 @@ struct RootView: View {
         } message: {
             Text(library.message ?? "")
         }
+        .alert(library.notice ?? "", isPresented: Binding(get: { library.notice != nil }, set: { if !$0 { library.notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        }
         .modifier(UpdateHost())
         .onOpenURL { url in
             guard url.isFileURL else { return }

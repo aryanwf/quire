@@ -35,6 +35,10 @@ enum ScreenshotScenario {
     static func run(library: LibraryModel, isSettingsPresented: Binding<Bool>) async -> Bool {
         let defaults = UserDefaults.standard
         await library.load()
+        if current != nil {
+            // Changes that an earlier picture left on the light table would be stored now.
+            for record in library.records { (try? library.store.copy(of: record)).map { PageDraftStore(copy: $0).forget() } }
+        }
         if defaults.bool(forKey: "landscape"), let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
             try? await Task.sleep(for: .seconds(1))
@@ -63,7 +67,7 @@ enum ScreenshotScenario {
             await library.open(record.id)
             try? await Task.sleep(for: .seconds(1))
         }
-        if let reader = library.reader { await show(reader) }
+        if let reader = library.reader { await show(reader, library: library) }
 
         switch current {
         case "deleted":
@@ -90,7 +94,7 @@ enum ScreenshotScenario {
     }
 
     @MainActor
-    private static func show(_ reader: ReaderSession) async {
+    private static func show(_ reader: ReaderSession, library: LibraryModel) async {
         let defaults = UserDefaults.standard
         reader.isNight = current == "night" || defaults.bool(forKey: "night")
         let page = defaults.integer(forKey: "page")
@@ -114,6 +118,15 @@ enum ScreenshotScenario {
             reader.canvas?.zoomForScreenshot(page: reader.currentPage)
         case "pages":
             reader.mode = .pages
+        case "pages-tour":
+            reader.mode = .pages
+            try? await Task.sleep(for: .seconds(1))
+            for page in stride(from: 0, to: reader.pageCount, by: 9) {
+                reader.pages.grid?.scrollForScreenshot(to: page)
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        case "pages-library", "pages-split", "pages-select", "pages-crop", "pages-changed", "pages-saved", "pages-extracted", "pages-refused":
+            await arrange(reader, library: library)
         case "select":
             guard let words = defaults.string(forKey: "line"), let hit = PageTextSearch(words),
                   let area = await reader.navigator?.hits(for: hit, onPage: reader.currentPage).first?.areas.first else { return }
@@ -160,6 +173,31 @@ enum ScreenshotScenario {
         default:
             break
         }
+    }
+
+    /// The light table with work on it, as if by hand.
+    @MainActor
+    private static func arrange(_ reader: ReaderSession, library: LibraryModel) async {
+        let pages = reader.pages, first = reader.currentPage
+        await pages.prepare()
+        switch current {
+        case "pages-select", "pages-crop":
+            pages.toggle(pages.items[first].id)
+            if current == "pages-select", first + 2 < pages.items.count { pages.toggle(pages.items[first + 2].id) }
+        case "pages-changed", "pages-saved":
+            pages.turn([pages.items[first].id])
+            pages.move([pages.items[min(first + 3, pages.items.count - 1)].id], before: first)
+            pages.crop([pages.items[first + 2].id], to: CGRect(x: 0.1, y: 0.05, width: 0.8, height: 0.5))
+            if current == "pages-saved" { pages.store(in: library) }
+        case "pages-extracted":
+            pages.extract(Array(pages.items[first..<min(first + 3, pages.items.count)]), in: library, titled: "Three pages")
+        case "pages-refused":
+            pages.selectAll()
+            pages.delete(pages.selection)
+        default:
+            break
+        }
+        reader.mode = .pages
     }
 }
 #endif
