@@ -269,6 +269,18 @@ final class LineSessionTests: EngineTestCase {
         XCTAssertNil(session.refusal)
     }
 
+    /// Turning the phone takes the zoom away and brings it back.
+    func testDoneWorksAfterThePageChangedItsSizeAndBack() async throws {
+        let (session, _) = try await begin()
+        type("Invoice total 345", session)
+        await session.settle()
+        session.shown(pageWidth: 600, isNight: false)
+        session.shown(pageWidth: 1224, isNight: false)
+        await session.finish()
+        XCTAssertEqual(session.phase, .closed)
+        XCTAssertEqual(VersionStore(copy: copy).list().count, 1)
+    }
+
     func testFastTypingEndsWithTheLastWord() async throws {
         let (session, _) = try await begin()
         for count in 1...17 {

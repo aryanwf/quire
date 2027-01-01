@@ -151,7 +151,6 @@ final class LineSession {
         if problem != nil {
             // Another try, for example after making room on the disk.
             problem = nil
-            done = nil
             update()
         }
         await settle()
@@ -242,8 +241,6 @@ final class LineSession {
         body(&next)
         guard next != draft else { return }
         draft = next
-        // Also when a letter was typed and taken back: what is shown may be from in between.
-        done = nil
         asked = []
         phase = .typing
         problem = nil
@@ -261,7 +258,9 @@ final class LineSession {
     }
 
     private func update() {
-        guard phase != .closed, done != draft else { return }
+        guard phase != .closed else { return }
+        // Also when a letter was typed and taken back, or the phone was turned twice: what is shown may be from in between.
+        done = nil
         isSettled = false
         resting?.cancel()
         guard worker == nil else { return }
