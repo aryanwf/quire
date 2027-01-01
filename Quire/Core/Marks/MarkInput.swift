@@ -42,12 +42,12 @@ enum MarkerStripe {
 /// The colours to choose from, all 0xRRGGBB.
 enum MarkColors {
     /// For the pen, shapes, lines on text and stamps.
-    static let inks: [UInt32] = [Palette.ink, Palette.oxblood, 0xB3261E, 0x1F4E79, 0x2E6B3E, 0xA8611B]
+    static let inks: [UInt32] = [Palette.ink, Palette.oxblood, 0xB3261E, 0x1F4E79, 0x2E6B3E]
     /// For highlights and notes. Light, so that words below stay readable.
     static let markers: [UInt32] = [0xFFE48A, 0xC5E8B0, 0xF8C3D0, 0xB9DBF5, 0xFFD0A0]
 
     private static let names: [UInt32: String] = [
-        Palette.ink: "black", Palette.oxblood: "dark red", 0xB3261E: "red", 0x1F4E79: "blue", 0x2E6B3E: "green", 0xA8611B: "orange",
+        Palette.ink: "black", Palette.oxblood: "dark red", 0xB3261E: "red", 0x1F4E79: "blue", 0x2E6B3E: "green",
         0xFFE48A: "yellow", 0xC5E8B0: "green", 0xF8C3D0: "pink", 0xB9DBF5: "blue", 0xFFD0A0: "orange"
     ]
 
@@ -104,6 +104,12 @@ extension PageMark {
     }
 
     private var answers: String { replyCount == 0 ? "" : replyCount == 1 ? ", 1 answer" : ", \(replyCount) answers" }
+
+    /// Whether it has a comment, or can get one. The text of a stamp only says what it shows, and that of a text box is on the page.
+    var takesNote: Bool {
+        guard mark.kind != .stamp, subtype != "FreeText" else { return false }
+        return mark.text != nil || abilities.contains(.write)
+    }
 
     /// What of a mark that isn't in the file yet can be changed: the same as afterwards.
     init(new mark: Mark) {

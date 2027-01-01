@@ -102,6 +102,9 @@ struct MarkDraft: Equatable, Sendable {
         keep { !given.contains($0.number) }
     }
 
+    /// The changes to a mark that couldn't be stored.
+    func refusals(of id: String, onPage page: Int) -> [Int] { refused.filter { $0.change.page == page && $0.change.ids.contains(id) }.map(\.number) }
+
     // MARK: Showing
 
     /// The marks of a page with the changes made. `stored` are those in the file, from the lowest to the topmost.
@@ -397,6 +400,18 @@ struct MarkDraftStore: Sendable {
         return Found(note: note)
     }
 
+    /// Whether some marks aren't in the document, perhaps because they were put aside. Changes nothing. Reads files, so not on
+    /// the main thread.
+    var hasLeftover: Bool {
+        guard exists else { return false }
+        let versions = VersionStore(copy: copy)
+        return names().filter { $0.hasSuffix(".jsonl") }.contains { name in
+            guard var draft = read(folder.appendingPathComponent(name), keepsDamaged: false) else { return false }
+            draft.forget(versions.storedEntries(of: draft.id))
+            return !draft.made.isEmpty
+        }
+    }
+
     /// Gives up all changes, except those that were put aside.
     func forget() {
         try? fileManager.removeItem(at: file)
@@ -407,7 +422,7 @@ struct MarkDraftStore: Sendable {
 
     private func names() -> [String] { (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? [] }
 
-    private func read(_ file: URL) -> MarkDraft? {
+    private func read(_ file: URL, keepsDamaged: Bool = true) -> MarkDraft? {
         guard let data = try? Data(contentsOf: file) else { return nil }
         let decoder = MarkPictures(folder: folder).decoder
         var lines: [MarkDraft.Line] = [], length = 0
@@ -417,7 +432,7 @@ struct MarkDraftStore: Sendable {
             length += line.count + 1
         }
         // More than a torn end: nothing that was drawn is thrown away.
-        if data[(data.startIndex + length)...].contains(UInt8(ascii: "\n")) {
+        if keepsDamaged, data[(data.startIndex + length)...].contains(UInt8(ascii: "\n")) {
             try? fileManager.copyItem(at: file, to: folder.appendingPathComponent("\(Self.aside)\(UUID().uuidString).jsonl"))
         }
         return MarkDraft(lines, length: UInt64(length))
