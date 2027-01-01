@@ -108,6 +108,8 @@ class Page:
     def __init__(self, size=LETTER, extra=""):
         self.width, self.height = size
         self.extra, self.parts = extra, []
+        # Annotations as dictionaries. "{0}" stands for a reference to the first one of the page.
+        self.annotations = []
 
     def text(self, x, y, text, font="S", size=12, color=(0.09, 0.08, 0.06), align="left"):
         """y is measured from the top."""
@@ -164,7 +166,11 @@ def write(path, pages, outline=(), password=None, owner=None, permissions=-4, sc
     kids = []
     for page in pages:
         content = add(stream(b"\n".join(page.parts)))
-        kids.append(add(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page.width} {page.height}] {page.extra} "
+        notes = []
+        for annotation in page.annotations:
+            notes.append(f"{add(annotation.format(*notes) if '{0}' in annotation else annotation)} 0 R")
+        annots = f"/Annots [{' '.join(notes)}]" if notes else ""
+        kids.append(add(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page.width} {page.height}] {page.extra} {annots} "
                         f"/Contents {content} 0 R /Resources {resources} 0 R >>"))
     objects[1] = f"<< /Type /Pages /Count {len(kids)} /Kids [{' '.join(f'{kid} 0 R' for kid in kids)}] >>"
     links = ""
@@ -176,8 +182,11 @@ def write(path, pages, outline=(), password=None, owner=None, permissions=-4, sc
             objects.append(f"<< /Title ({title}) /Parent {root} 0 R {around}/Dest [{kids[page]} 0 R /Fit] >>")
         links = f"/Outlines {root} 0 R"
     if is_signed:
-        # Only the outside of a signature, which is enough to be told about it.
-        links += " /AcroForm << /SigFlags 3 /Fields [<< /FT /Sig /V << /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00> >> >>] >>"
+        # Only the outside of a signature, which is enough to be told about it. Without a password its range fits the file.
+        number = add(f"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 {'1' * 10} {'2' * 10} {'3' * 10}] /Contents <{'00' * 64}> "
+                     "/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P 2 /V /1.2 >> >>] >>")
+        field = add(f"<< /FT /Sig /T (Signature) /V {number} 0 R >>")
+        links += f" /AcroForm << /SigFlags 3 /Fields [{field} 0 R] >> /Perms << /DocMDP {number} 0 R >>"
     objects[0] = f"<< /Type /Catalog /Pages 2 0 R {links} >>"
 
     identity, key, encrypt = hashlib.md5(path.name.encode()).digest(), None, ""
@@ -203,6 +212,11 @@ def write(path, pages, outline=(), password=None, owner=None, permissions=-4, sc
     start = len(out)
     out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1) + b"".join(b"%010d 00000 n \n" % at for at in offsets)
     out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R /ID [<{identity.hex()}> <{identity.hex()}>] {encrypt} >>\nstartxref\n{start}\n%%EOF\n".encode()
+    if is_signed and not key:
+        begin = out.index(b"/Contents <00") + len("/Contents ")
+        end = out.index(b">", begin) + 1
+        for mark, value in ((b"1" * 10, begin), (b"2" * 10, end), (b"3" * 10, len(out) - end)):
+            out[:] = out.replace(mark, b"%010d" % value, 1)
     path.write_bytes(out)
 
 
@@ -485,6 +499,21 @@ def editing(folder):
     shapes = Page(A4)
     shapes.circle(300, 400, 120, (0.43, 0.12, 0.16))
     write(folder / "Letter to the Society.pdf", [page, picture, shapes])
+    reviewed = Page(A4)
+    reviewed.text(72, 130, "Notes on the Lease", "S", 34)
+    for index, line in enumerate(["The rent is due on the first day of the month.", "More about it is on the website.", "The deposit is returned within ten days."]):
+        reviewed.text(72, 200 + 40 * index, line, "N", 14)
+    box = lambda x, y, width, height: f"[{x} {842 - y - height} {x + width} {842 - y}]"
+    quad = lambda x, y, width, height: f"[{x} {842 - y} {x + width} {842 - y} {x} {842 - y - height} {x + width} {842 - y - height}]"
+    reviewed.annotations = [
+        f"<< /Type /Annot /Subtype /Text /Rect {box(480, 184, 20, 20)} /NM (review-1) /T (Maren) /Contents (Ask about the lease) /C [1 0.85 0.4] /F 28 >>",
+        f"<< /Type /Annot /Subtype /Text /Rect {box(480, 184, 20, 20)} /NM (review-2) /T (Jonas) /Contents (I did) /IRT {{0}} /F 28 >>",
+        f"<< /Type /Annot /Subtype /Link /Rect {box(72, 226, 220, 20)} /Border [0 0 0] /A << /S /URI /URI (https://example.org/lease) >> >>",
+        f"<< /Type /Annot /Subtype /Highlight /Rect {box(72, 226, 220, 20)} /QuadPoints {quad(72, 226, 220, 20)} /NM (review-3) /T (Maren) /C [1 1 0] /F 4 >>",
+    ]
+    second = Page(A4)
+    second.text(72, 130, "The next page", "S", 34)
+    write(folder / "Reviewed Lease.pdf", [reviewed, second])
     agreement = Page(A4)
     agreement.text(72, 120, "Agreement", "S", 38)
     agreement.text(72, 180, "The fee is 400 a year.", "N", 14)

@@ -14,6 +14,7 @@ import SwiftUI
 /// -line <words>        with "edit": the line to change. Then -text <words> types, -size <points> and -color <RRGGBB>
 ///                      restyle, -match YES picks the closest font, -done YES touches Done. "edited" also agrees.
 /// -styling YES         opens what is behind the label. "select" holds a finger on the -line words while reading.
+/// "mark" and everything that begins with it is described in MarkScenario.
 /// -night YES           turns on night reading
 /// -password <word>     unlocks the document
 /// -fresh YES           first forgets every document, font and setting, like a new installation
@@ -37,7 +38,15 @@ enum ScreenshotScenario {
         await library.load()
         if current != nil {
             // Changes that an earlier picture left on the light table would be stored now.
-            for record in library.records { (try? library.store.copy(of: record)).map { PageDraftStore(copy: $0).forget() } }
+            for record in library.records {
+                guard let copy = try? library.store.copy(of: record) else { continue }
+                PageDraftStore(copy: copy).forget()
+                MarkDraftStore(copy: copy).forget()
+                // And every picture of marks begins with a clean page.
+                if current?.hasPrefix("mark") == true, record.title == defaults.string(forKey: "document"), VersionStore(copy: copy).pageOrder() == nil {
+                    try? VersionStore(copy: copy).restoreOriginal()
+                }
+            }
         }
         if defaults.bool(forKey: "landscape"), let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
@@ -101,6 +110,7 @@ enum ScreenshotScenario {
         if page > 0 { reader.go(to: page - 1) }
         await reader.prepare()
         try? await Task.sleep(for: .milliseconds(300))
+        if let current, current.hasPrefix("mark") { return await MarkScenario.show(current, in: reader) }
         switch current {
         case "bare", "night":
             reader.setControls(visible: false)
