@@ -16,6 +16,7 @@ settings:
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: minimal
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_INCLUDE_PATHS: $(SRCROOT)/core/include
 
 targets:
   Quire:
@@ -25,7 +26,14 @@ targets:
       - path: Quire
         excludes:
           - "Resources/Info.plist"
+      # Made by scripts/build-ios-deps.sh, like everything in third_party.
+      - path: third_party/ThirdPartyLicences.txt
+        group: Quire
+        buildPhase: resources
     dependencies:
+      - target: EngineCore
+      - framework: third_party/pdfium.xcframework
+        embed: true
       - sdk: libz.tbd
     settings:
       base:
@@ -39,6 +47,47 @@ targets:
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
+        # LiveContainer loads the app as a library, so the second path is a fallback that doesn't depend on
+        # which file counts as the executable.
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"]
+        LIBRARY_SEARCH_PATHS: ["$(inherited)", "$(SRCROOT)/third_party/$(PLATFORM_NAME)/lib"]
+        OTHER_LDFLAGS: ["-lqpdf", "-lharfbuzz-subset", "-lharfbuzz", "-lfreetype", "-ljpeg", "-lc++"]
+
+  # The C++ engine. core/CMakeLists.txt builds the same files for Linux.
+  EngineCore:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: core/src
+        includes: ["*.cpp"]
+    settings:
+      base:
+        PRODUCT_NAME: quire_core
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        CLANG_CXX_LIBRARY: libc++
+        GCC_OPTIMIZATION_LEVEL: 2
+        GCC_PREPROCESSOR_DEFINITIONS: NDEBUG=1
+        GCC_SYMBOLS_PRIVATE_EXTERN: YES
+        GCC_WARN_64_TO_32_BIT_CONVERSION: NO
+        HEADER_SEARCH_PATHS: $(SRCROOT)/core/include
+        SYSTEM_HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/third_party/$(PLATFORM_NAME)/include
+          - $(SRCROOT)/third_party/$(PLATFORM_NAME)/include/freetype2
+          - $(SRCROOT)/third_party/$(PLATFORM_NAME)/pdfium/include
+        SKIP_INSTALL: YES
+
+  EngineTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/QuireEngineTests
+        excludes: ["*.py"]
+    dependencies:
+      - target: Quire
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).tests
 
 schemes:
   Quire:
@@ -47,5 +96,8 @@ schemes:
         Quire: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets: [EngineTests]
     archive:
       config: Release
