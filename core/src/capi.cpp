@@ -545,6 +545,9 @@ qc_status qc_plan_edit(const qc_page *page, int line, const char *text, const qc
     if (options) {
       p->request.anchor = options->anchor;
       p->request.matchFont = options->match_font_id;
+      p->request.size = options->size;
+      p->request.recolor = options->has_color != 0;
+      p->request.color = options->color & ~255u;
     }
     std::string why;
     if (!normalizeInput(text, p->request.text, why)) {
@@ -612,7 +615,7 @@ qc_status qc_plan_get_candidate(const qc_plan *p, int i, qc_candidate *out) {
 qc_status qc_plan_get_place(const qc_plan *p, int i, qc_place *out) {
   if (!p || !out || i < 0 || i >= int(p->plan.letters.size())) return QC_ERR_ARGUMENT;
   if (!p->plan.placed) return QC_ERR_REFUSED;
-  const Place at = placeOf(*p->page, p->request, p->plan.slots[i]);
+  const Place at = placeOf(*p->page, p->request, p->plan, p->plan.slots[i]);
   *out = {at.from.x, at.from.y, at.to.x, at.to.y, at.up.x, at.up.y};
   return QC_OK;
 }

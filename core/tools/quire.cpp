@@ -39,6 +39,7 @@ static int usage() {
           "       quire unlock FILE OUT.pdf   (reads the password from standard input)\n"
           "options: --password P  --font FILE[:INDEX] (repeatable)  --match FONT_ID\n"
           "         --anchor auto|left|center|right  --allow collision|signature (repeatable)\n"
+          "         --size POINTS  --color RRGGBB\n"
           "PAGE and LINE start at 0.\n");
   return 2;
 }
@@ -55,13 +56,16 @@ static const char *const kFlags[] = {"collision", "off_page", "past_column", "si
 int main(int argc, char **argv) {
   std::vector<std::string> a, fonts;
   std::string password;
-  qc_edit_options opt{QC_ANCHOR_AUTO, -1};
+  qc_edit_options opt{};
+  opt.match_font_id = -1;
   uint32_t consent = 0;
   for (int i = 1; i < argc; i++) {
     std::string s = argv[i];
     auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (s == "--password") password = value();
     else if (s == "--font") fonts.push_back(value());
+    else if (s == "--size") opt.size = atof(value().c_str());
+    else if (s == "--color") opt.has_color = 1, opt.color = uint32_t(strtoul(value().c_str(), nullptr, 16)) << 8;
     else if (s == "--match") opt.match_font_id = atoi(value().c_str());
     else if (s == "--anchor") {
       std::string v = value();

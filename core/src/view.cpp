@@ -215,6 +215,13 @@ std::vector<ViewChar> View::chars(int page) {
   return out;
 }
 
+double View::charSize(int page, int charIndex) {
+  FPDF_TEXTPAGE tp = loadText(page);
+  FS_MATRIX m;
+  if (!tp || !FPDFText_GetMatrix(tp, charIndex, &m)) return 0;
+  return std::fabs(FPDFText_GetFontSize(tp, charIndex)) * std::hypot(m.c, m.d);
+}
+
 uint32_t View::strokeColor(int page, int charIndex) {
   FPDF_TEXTPAGE tp = loadText(page);
   unsigned r = 0, g = 0, b = 0, a = 255;
@@ -290,6 +297,8 @@ static void collect(FPDF_PAGEOBJECT o, const Matrix &m, int depth, std::vector<V
   v.box.add(m.apply(r, t));
   v.ink = v.image ? v.box : pathInk(o, m);
   if (v.ink.x1 < v.ink.x0) v.ink = v.box;
+  unsigned red = 0, green = 0, blue = 0, alpha = 0;
+  if (FPDFPageObj_GetFillColor(o, &red, &green, &blue, &alpha)) v.fill = red << 24 | green << 16 | blue << 8 | alpha;
   out.push_back(v);
 }
 

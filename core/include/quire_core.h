@@ -88,7 +88,7 @@ enum {
   QC_FLAG_SIGNED = 1 << 3,        /* the edit invalidates a digital signature */
   QC_FLAG_NOT_EMBEDDED = 1 << 4,  /* the viewer, not the file, supplies this font */
   QC_FLAG_FONT_RESTRICTED = 1 << 5, /* the embedded font's licence bits restrict editing */
-  QC_FLAG_DECORATION = 1 << 6,    /* an underline or strike-through won't resize */
+  QC_FLAG_DECORATION = 1 << 6,    /* an underline or strike-through won't follow the text */
   QC_FLAG_FONT_CHANGED = 1 << 7,  /* at least one letter is COMPLETED or MATCHED */
   QC_FLAG_TAGGED = 1 << 8,        /* accessibility tags may describe the old text */
   QC_FLAG_UNCONFIRMED = 1 << 9    /* only the file's own table says which letter a new shape
@@ -158,6 +158,9 @@ typedef struct qc_candidate {
 typedef struct qc_edit_options {
   qc_anchor anchor;
   int match_font_id;     /* font the user picked for missing letters, or -1 */
+  double size;           /* new font_size of the line, 1 to 1000, or 0 to keep it. All letters change in proportion. */
+  int has_color;         /* nonzero to fill all letters of the line with color; their opacity stays */
+  uint32_t color;        /* 0xRRGGBB00; the last byte is ignored */
 } qc_edit_options;
 
 typedef struct qc_plan_info {

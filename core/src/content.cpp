@@ -14,7 +14,12 @@ struct Graphics {
   std::string fontResource;
   double size = 0, tc = 0, tw = 0, th = 1, tl = 0, rise = 0, lineWidth = 1;
   int mode = 0;
-  std::string fillSpace, fill, stroke, look;  // the last operators of each kind, as written
+  std::string stroke, look;  // the last operators of each kind, as written
+  // The same for the fill colour: one that chooses the colour space, and one that sets a colour in it, if any.
+  std::string fillSpace = "0 g", fillValue, fillName;
+  bool pattern = false;
+  int fillContext = 0;
+  std::string fill() const { return fillValue.empty() ? fillSpace : fillSpace + ' ' + fillValue; }
   Rect clip{-1e30, -1e30, 1e30, 1e30};
 };
 
@@ -152,6 +157,13 @@ QPDFObjectHandle resource(QPDFObjectHandle res, const char *kind, const std::str
   return d.isDictionary() ? d.getKey(name) : QPDFObjectHandle::newNull();
 }
 
+// Whether a colour set in one content stream means the same in another.
+bool sameColours(QPDFObjectHandle a, QPDFObjectHandle b, const std::string &space) {
+  for (const std::string &name : {space, std::string("/DefaultGray"), std::string("/DefaultRGB"), std::string("/DefaultCMYK")})
+    if (!name.empty() && resource(a, "/ColorSpace", name).unparse() != resource(b, "/ColorSpace", name).unparse()) return false;
+  return true;
+}
+
 double numberAt(QPDFObjectHandle a, int i) {
   auto v = a.getArrayItem(i);
   return v.isNumber() ? v.getNumericValue() : 0;
@@ -199,6 +211,15 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     tlm = Matrix{1, 0, 0, 1, x, y} * tlm;
     tm = tlm;
   };
+  auto setFill = [&](size_t begin, size_t end, const std::string &name) {
+    gs.fillSpace = data.substr(begin, end - begin);
+    gs.fillValue.clear();
+    gs.fillName = name;
+    gs.fillContext = ci;
+    const auto space = resource(res, "/ColorSpace", name);
+    gs.pattern = name == "/Pattern" || (space.isArray() && space.getArrayNItems() > 0 && space.getArrayItem(0).isNameAndEquals("/Pattern"));
+  };
+  auto note = [&](const std::string &op) { out_.looks.push_back(std::hash<std::string>()(op + ' ' + gs.fill() + '|' + gs.stroke + '|' + gs.look)); };
   auto show = [&](const std::string &op, size_t begin, size_t end) {
     if (!gs.font || !gs.font->decodable) return;
     ShowOp so;
@@ -217,7 +238,11 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     so.renderMode = gs.mode;
     so.lineWidth = gs.lineWidth * std::sqrt(std::fabs(gs.ctm.det()));
     so.clip = gs.clip;
-    so.paint = gs.fill + '|' + gs.stroke + '|' + gs.look;
+    so.fill = gs.fill();
+    so.fillKind = gs.pattern ? ShowOp::Pattern
+                  : gs.fillContext == ci || sameColours(out_.contexts[gs.fillContext].resources, res, gs.fillName) ? ShowOp::Plain
+                                                                                                                   : ShowOp::Elsewhere;
+    so.paint = so.fill + '|' + gs.stroke + '|' + gs.look;
     if (op == "\"") so.setWordSpace = gs.tw, so.setCharSpace = gs.tc;
     Mark all;
     for (auto &m : marks) all.add(m);
@@ -373,12 +398,14 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     } else if (o == "EMC") {
       if (marks.size() > 1) marks.pop_back();
     } else if (o == "ID") {
+      note(o);
       out_.imageCount++;
       if (!lx.skipInlineImage()) {
         out_.truncated = true;
         return;
       }
     } else if (o == "Do" && !args.empty()) {
+      note(o);
       auto x = resource(res, "/XObject", args.back().text);
       if (x.isStream()) {
         auto d = x.getDict();
@@ -431,13 +458,15 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     } else if (o == "f" || o == "F" || o == "f*" || o == "S" || o == "s" || o == "B" || o == "B*" ||
                o == "b" || o == "b*" || o == "sh") {
       out_.pathCount++;
+      note(o);
       if (o != "sh") endPath();
     } else if (o == "g" || o == "rg" || o == "k") {
-      gs.fill = data.substr(begin, t.end - begin);
+      setFill(begin, t.end, "");
     } else if (o == "cs") {
-      gs.fill = gs.fillSpace = data.substr(begin, t.end - begin);
+      setFill(begin, t.end, args.empty() ? "" : args.back().text);
     } else if (o == "sc" || o == "scn") {
-      gs.fill = gs.fillSpace + data.substr(begin, t.end - begin);
+      gs.fillValue = data.substr(begin, t.end - begin);
+      gs.pattern |= !args.empty() && args.back().type == Token::Name;
     } else if (o == "G" || o == "RG" || o == "K" || o == "CS" || o == "SC" || o == "SCN" || o == "w") {
       gs.stroke = data.substr(begin, t.end - begin);
       if (o == "w" && numbers(1)) gs.lineWidth = num(0);

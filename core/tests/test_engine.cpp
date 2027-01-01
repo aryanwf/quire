@@ -237,7 +237,10 @@ struct Options {
   std::string want;   // file showing the right result
   std::string reads;  // text expected afterwards, if not the typed one
   int nth = 0;
+  double size = 0;
+  int color = -1;              // RRGGBB
   bool moves = false;          // the line doesn't keep its left edge
+  bool quickUnchecked = false;  // the quick picture can't show patterns
   bool lookUnchecked = false;  // the file's lie can't be detected, only disclosed
 };
 
@@ -282,8 +285,8 @@ void checkResult(Doc &d, const std::string &before, const std::vector<std::vecto
       for (auto &n : now) all += " [" + n.text + "]";
       CHECK_MSG(at != now.end(), "page " + std::to_string(p) + " should still have [" + expect + "], has" + all);
       if (at == now.end()) continue;
-      CHECK_MSG(std::fabs(at->size - r.size) < 0.01, "size of " + expect);
-      CHECK_MSG(at->color == r.color, "colour of " + expect);
+      CHECK_MSG(std::fabs(at->size - (edited && o.size ? o.size : r.size)) < 0.01, "size of " + expect);
+      CHECK_MSG(at->color == (edited && o.color >= 0 ? uint32_t(o.color) << 8 | (r.color & 255) : r.color), "colour of " + expect);
       now.erase(at);
     }
     CHECK_MSG(now.empty(), "a line appeared on page " + std::to_string(p));
@@ -317,7 +320,8 @@ Outcome edit(Doc &d, const std::string &from, const std::string &to, Options o =
   qc_page *page = nullptr;
   qc_plan *plan = nullptr;
   CHECK(qc_page_open(d.d, o.page, &page) == QC_OK);
-  qc_edit_options eo{o.anchor, o.match};
+  qc_edit_options eo{};
+  eo.anchor = o.anchor, eo.match_font_id = o.match, eo.size = o.size, eo.has_color = o.color >= 0, eo.color = o.color < 0 ? 0 : uint32_t(o.color) << 8;
   CHECK(qc_plan_edit(page, line, to.c_str(), &eo, &plan) == QC_OK);
   if (!plan) {
     qc_page_free(page);
@@ -344,7 +348,7 @@ Outcome edit(Doc &d, const std::string &from, const std::string &to, Options o =
   CHECK_MSG(r.reason == QC_REASON_NONE || !pi.can_apply, "a line that isn't editable got a plan");
   CHECK_MSG(!pi.can_apply || !r.has(QC_STEP_REFUSED), "a plan with a missing letter can't be possible");
 
-  checkPreview(d, page, o.page, line, to.c_str(), &eo);
+  if (!o.quickUnchecked) checkPreview(d, page, o.page, line, to.c_str(), &eo);
   qc_edit_result er;
   r.status = qc_plan_apply(plan, o.consent, &er);
   CHECK(r.status == er.status);
@@ -953,6 +957,185 @@ TEST(type_5000_letters) {
   Doc d(read(dir + "/plain.pdf"));
   Options o;
   CHECK(edit(d, OLD, t, o).status == QC_ERR_REFUSED);
+}
+
+// ---- Size and colour -----------------------------------------------------------------------
+
+constexpr int BLUE = 0x1A80E6;
+
+Outcome styled(const std::string &file, const std::string &text, const std::string &to, double size, int color, Expect e,
+               Options o = {}, std::vector<std::string> fonts = {}) {
+  o.size = size, o.color = color;
+  return fixture(file, text, to, e, QC_REASON_NONE, o, fonts);
+}
+void both(const std::string &file, const std::string &text = OLD) { styled(file, text, text, 30, BLUE, Done); }
+
+TEST(size_with_text) { styled("size", OLD, NEW, 30, BLUE, Done); }
+TEST(size_only) {
+  styled("size_only", OLD, OLD, 30, -1, Done);
+  styled("size_small", OLD, OLD, 9, -1, Done);
+}
+TEST(color_only) { styled("color_only", OLD, OLD, 0, BLUE, Done); }
+TEST(size_columns) { styled("size_columns", OLD, OLD, 28, BLUE, Done); }
+TEST(size_state) { both("size_state"); }
+TEST(size_scripts) { both("size_scripts", "Use a1 and b2 now"); }
+TEST(size_rise) { both("size_rise", "Use a12 now"); }
+TEST(size_slanted) { styled("size_slanted", "Use a 12 now", "Use a 12 now", 30 * std::hypot(1, 0.3), BLUE, Done); }
+TEST(size_mixed) { both("size_mixed", "Auto for all"); }
+TEST(size_rotated) { both("size_rotated"); }
+TEST(size_negative) { both("size_negative"); }
+TEST(size_quote) { both("size_quote"); }
+TEST(color_restored) {
+  for (const char *n : {"gray", "rgb", "cmyk", "cal", "spot", "indexed", "initial", "implied", "half", "form", "form_same"})
+    styled(std::string("color_") + n, OLD, OLD, 0, BLUE, Done);
+}
+// What couldn't be put back is refused before anything is written. The size doesn't touch the colour.
+TEST(color_refused) {
+  for (const char *n : {"color_form_lost", "color_form_other", "color_form_default", "color_pattern", "color_tile"}) {
+    Outcome r = styled(n, OLD, OLD, 0, BLUE, NotDone);
+    CHECK_MSG(skipped || (r.status == QC_ERR_REFUSED && !r.canApply && contains(r.message, "colour")), r.message);
+    Options o;
+    o.consent = QC_ALLOW_COLLISION;
+    o.quickUnchecked = contains(n, "pattern") || contains(n, "tile") || contains(n, "lost");
+    styled(n, OLD, OLD, 20, -1, o.quickUnchecked ? Honest : Done, o);
+  }
+  for (const char *n : {"stroke", "fill_stroke"}) {
+    CHECK(styled(n, OLD, OLD, 0, BLUE, NotDone).status == QC_ERR_REFUSED);
+    CHECK(styled(n, OLD, OLD, 20, -1, NotDone).status == QC_ERR_REFUSED);
+  }
+}
+// Every kind of file that letters can be changed in, without the picture of a correct result.
+TEST(size_everywhere) {
+  alarm(500);
+  for (const char *n : {"plain", "widths_wrong", "cidtogid", "cff_custom", "cff_cid", "type1", "split_ops", "letter_td", "kerned", "quote", "dquote", "state",
+                        "continues", "q_unbalanced", "color", "rotated", "negative_size", "rotate90", "rotate180", "rotate270", "shared_contents",
+                        "split_streams", "inline_image", "form", "form_nested", "form_twice", "form_two_pages", "inherited", "object_streams", "bad_xref",
+                        "not_embedded", "alt_struct"}) {
+    for (double size : {7.3, 0.0, 26.5})
+      for (int color : {-1, 0xC00000})
+        for (const std::string &to : {OLD, NEW}) {
+          if (!size && color < 0) continue;
+          Options o;
+          o.lookUnchecked = true;  // NAME.want.pdf shows the old size
+          o.consent = QC_ALLOW_COLLISION;
+          if (styled(n, OLD, to, size, color, Done, o).status != QC_OK) printf("  in %s, %g %X\n", n, size, unsigned(color));
+        }
+  }
+}
+TEST(size_anchors) {
+  for (qc_anchor a : {QC_ANCHOR_LEFT, QC_ANCHOR_CENTER, QC_ANCHOR_RIGHT}) {
+    Doc d(read(dir + "/rotate90.pdf"));
+    auto line = [&] {
+      std::pair<double, double> r{NAN, 0};
+      qc_page *p = nullptr;
+      qc_page_open(d.d, 0, &p);
+      for (int i = 0; i < qc_page_line_count(p); i++) {
+        qc_line_info l;
+        qc_page_get_line(p, i, &l);
+        if (OLD == l.text) r = {l.quad[0], l.quad[2]};
+      }
+      qc_page_free(p);
+      return r;
+    };
+    const auto was = line();
+    Options o;
+    o.anchor = a, o.size = 18;
+    CHECK(edit(d, OLD, OLD, o).status == QC_OK);
+    const auto is = line();
+    const double share = a == QC_ANCHOR_LEFT ? 0 : a == QC_ANCHOR_RIGHT ? 1 : 0.5;
+    CHECK_MSG(std::fabs((was.first + (was.second - was.first) * share) - (is.first + (is.second - is.first) * share)) < 0.02, std::to_string(share));
+    CHECK(std::fabs((is.second - is.first) - 0.75 * (was.second - was.first)) < 0.02);
+  }
+}
+TEST(size_with_other_fonts) {
+  Options o;
+  o.lookUnchecked = true;
+  for (int match : {-1, 0}) {
+    o.match = match;
+    Outcome r = styled("missing_q", HAM, QAM, 31, BLUE, Done, o, {match < 0 ? "regular" : "bold"});
+    CHECK(r.has(match < 0 ? QC_STEP_COMPLETED : QC_STEP_MATCHED));
+  }
+  o.match = -1;
+  CHECK(styled("licence_editable", HAM, QAM, 31, BLUE, Done, o).has(QC_STEP_ORIGINAL));
+  CHECK(styled("missing_q", HAM, QAM, 31, BLUE, NotDone).status == QC_ERR_REFUSED);
+  // Letters in the style of another operator.
+  for (const char *n : {"logo", "subscripts", "dagger", "two_sizes", "loose_accent"}) {
+    const std::string file = n, from = file == "logo" ? "Use LATEX now" : file == "subscripts" ? "Use a1 and b2 now" : file == "dagger" ? "Invoice1"
+                                       : file == "two_sizes" ? "Auto for each one" : "Universit`a now",
+                      to = file == "logo" ? "I use LATEX now" : file == "subscripts" ? "Use a1 b2 now" : file == "dagger" ? "Invoice1 sum"
+                           : file == "two_sizes" ? "Auto for all one" : "I Universit`a now";
+    for (const std::string &t : {from, to}) styled(n, from, t, 20, BLUE, Done, o);
+  }
+}
+TEST(size_limits) {
+  Doc d(read(dir + "/plain.pdf"));
+  const std::string before = d.bytes();
+  for (double size : {-1.0, -24.0, 0.5, 0.999, 1001.0, 1e9, 1e300, double(INFINITY), -double(INFINITY), double(NAN), 5e-324}) {
+    Options o;
+    o.size = size;
+    for (const std::string &t : {OLD, NEW}) {
+      Outcome r = edit(d, OLD, t, o);
+      CHECK_MSG(r.status == QC_ERR_REFUSED && contains(r.message, "between 1 and 1000"), std::to_string(size));
+    }
+  }
+  // As it is already, whatever the last byte says.
+  for (double size : {0.0, 24.0})
+    for (int color : {-1, 0}) {
+      Options o;
+      o.size = size, o.color = color;
+      Outcome r = edit(d, OLD, OLD, o);
+      CHECK(r.status == QC_OK && r.message == "Nothing changed." && !d.info().can_undo);
+    }
+  qc_page *page = nullptr;
+  qc_plan *plan = nullptr;
+  qc_plan_info pi{};
+  qc_edit_options eo{};
+  eo.match_font_id = -1, eo.has_color = 1, eo.color = 0x000000AB;
+  CHECK(qc_page_open(d.d, 0, &page) == QC_OK && qc_plan_edit(page, 1, OLD.c_str(), &eo, &plan) == QC_OK);
+  CHECK(qc_plan_get_info(plan, &pi) == QC_OK && std::string(pi.message) == "Nothing changed.");
+  qc_plan_free(plan);
+  eo.has_color = 0, eo.color = 0xFF000000;
+  CHECK(qc_plan_edit(page, 1, OLD.c_str(), &eo, &plan) == QC_OK && qc_plan_get_info(plan, &pi) == QC_OK && std::string(pi.message) == "Nothing changed.");
+  qc_plan_free(plan);
+  qc_page_free(page);
+  CHECK(d.bytes() == before);
+  // Extreme, but allowed.
+  Options o;
+  for (double size : {1.0, 2.0, 60.0}) {
+    o.size = size;
+    o.consent = QC_ALLOW_COLLISION;
+    Outcome r = edit(d, OLD, OLD, o);
+    CHECK_MSG(r.status == (size < 60 ? QC_OK : r.status), std::to_string(size));
+    if (r.status == QC_OK) qc_doc_undo(d.d);
+  }
+}
+TEST(size_consequences) {
+  Options o;
+  auto plan = [&](const char *file, double size, int color = -1) { return styled(file, OLD, OLD, size, color, Honest); };
+  Outcome r = plan("size_crowded", 40);
+  CHECK_MSG(r.flags & QC_FLAG_COLLISION && r.status != QC_OK, "taller text runs into its neighbours");
+  CHECK_MSG(plan("size_crowded", 21).status == QC_OK, "a little more is fine");
+  CHECK_MSG(plan("size_crowded", 12).status == QC_OK, "and so is less");
+  r = plan("neighbour", 34);
+  CHECK_MSG(r.flags & QC_FLAG_COLLISION && r.status != QC_OK, "wider text runs into the next column");
+  CHECK(plan("neighbour", 20).status == QC_OK);
+  r = plan("size_low_frame", 40);
+  CHECK_MSG(r.status == QC_ERR_REFUSED && !r.canApply && r.flags & QC_FLAG_OFF_PAGE, "cut off at the top");
+  r = plan("size_near_top", 40);
+  CHECK_MSG(r.status == QC_ERR_REFUSED && !r.canApply && r.flags & QC_FLAG_OFF_PAGE, "over the edge of the page");
+  CHECK_MSG(plan("plain", 90).status == QC_ERR_REFUSED, "wider than the page");
+  r = plan("size_in_box", 40);
+  CHECK_MSG(r.flags & QC_FLAG_COLLISION, "taller than its background");
+  CHECK_MSG(!(plan("size_in_box", 26).flags & QC_FLAG_COLLISION), "still on its background");
+  r = plan("color_on_blue", 0, BLUE);
+  CHECK_MSG(r.status == QC_ERR_VERIFY || r.status == QC_ERR_REFUSED, "the colour of the background");
+  CHECK(contains(r.message, "background has the same colour"));
+  Doc d(read(dir + "/decoration.pdf"));
+  for (bool size : {true, false}) {
+    o.size = size ? 11 : 0, o.color = size ? -1 : BLUE;
+    CHECK_MSG(edit(d, "Mark number 11", "Mark number 11", o).flags & QC_FLAG_DECORATION, "the underline stays as it is");
+    qc_doc_undo(d.d);
+  }
 }
 
 // ---- API contract -----------------------------------------------------------------------------
@@ -1816,6 +1999,48 @@ TEST(sabotage_elsewhere) {
   sabotage("page size", out("0 0 612 792", "0 0 612 791"));
   sabotage("font widths", out("/FirstChar 32", "/FirstChar 33"));
 }
+// A line with a new size and colour in the middle of an operator that others share.
+TEST(sabotage_restyled) {
+  auto run = [](const char *what, const char *a, const char *b, bool bad = true) {
+    Doc d(read(dir + "/size_sabotage.pdf"));
+    const std::string before = d.bytes();
+    qc_page *page = nullptr;
+    qc_plan *plan = nullptr;
+    qc_edit_options eo{};
+    eo.match_font_id = -1, eo.size = 30, eo.has_color = 1, eo.color = uint32_t(BLUE) << 8;
+    CHECK(qc_page_open(d.d, 0, &page) == QC_OK);
+    for (int i = 0; i < qc_page_line_count(page) && !plan; i++) {
+      qc_line_info l;
+      qc_page_get_line(page, i, &l);
+      if (OLD == l.text) CHECK(qc_plan_edit(page, i, OLD.c_str(), &eo, &plan) == QC_OK);
+    }
+    bool done = false;
+    writes = 0;
+    saboteur = [&](std::string &s, int call) {
+      const bool hit = inside(s, a, b);
+      if (call == 0) done = hit;
+    };
+    qc_edit_result r{};
+    const qc_status s = qc_plan_apply(plan, QC_ALLOW_COLLISION, &r);
+    saboteur = nullptr;
+    printf("  %s: %d %s\n", what, s, r.message ? r.message : "");
+    CHECK_MSG(done, std::string(what) + ": the damage wasn't done, so nothing was tested");
+    CHECK_MSG(s == (bad ? QC_ERR_VERIFY : QC_OK), std::string(what) + ": not noticed");
+    CHECK(!bad || d.bytes() == before);
+    qc_plan_free(plan);
+    qc_page_free(page);
+  };
+  run("nothing", "/F1 30 Tf", "/F1 30 Tf", false);
+  run("size a little off", "/F1 30 Tf", "/F1 31 Tf");
+  run("size not put back", " /F1 24 Tf", " /F1 30 Tf");
+  run("colour a little off", "0.50197", "0.51197");
+  run("old colour", "0.10197 0.50197 0.90197 rg", "0.8     0.1     0.2     rg");
+  run("colour not put back", "0.8 0.1 0.2 rg\n", "0.1 0.5 0.9 rg\n");
+  run("colour put back a little off", "0.8 0.1 0.2 rg\n", "0.8 0.1 0.3 rg\n");
+  run("letter spacing not put back", " 0.5 Tc", " 0.6 Tc");
+  run("word spacing not put back", " 2 Tw", " 3 Tw");
+  run("height not put back", " 3 Ts", " 4 Ts");
+}
 TEST(sabotage_file) {
   sabotage("cut in half", [](std::string &s) { return s.resize(s.size() / 2), true; });
   sabotage("empty", [](std::string &s) { return s.clear(), true; });
@@ -1875,10 +2100,20 @@ int fuzzOne(const std::string &bytes, const char *password, Random &r) {
       qc_line_info l;
       qc_page_get_line(page, i, &l);
       std::string text = l.text;
-      text += "e";
+      // Half of the edits change the size or colour, with or without the text.
+      static const double sizes[] = {0, 0, 1, 4.7, 11, 13.3, 30, 999, 1e6, -3, NAN};
+      const uint32_t kind = r(4);
+      qc_edit_options eo{};
+      eo.match_font_id = -1;
+      if (kind >= 2) eo.size = sizes[r(sizeof sizes / sizeof *sizes)], eo.has_color = int(r(2)), eo.color = r(1 << 24) << 8;
+      if (kind != 3) text += "e";
       qc_plan *plan = nullptr;
-      if (qc_plan_edit(page, i, text.c_str(), nullptr, &plan) != QC_OK) continue;
+      if (qc_plan_edit(page, i, text.c_str(), &eo, &plan) != QC_OK) continue;
       const std::string before = d.bytes();
+      uint8_t px[64 * 64 * 4];
+      qc_plan_draw_letters(plan, 612, 792, int(r(548)), int(r(728)), px, 64, 64, 256);
+      qc_page_draw_without_line(page, i, 612, 792, int(r(548)), int(r(728)), px, 64, 64, 256);
+      if (d.bytes() != before) return -1;
       qc_edit_result er;
       qc_status st = qc_plan_apply(plan, 7, &er);
       if (st != QC_OK && d.bytes() != before) return -1;

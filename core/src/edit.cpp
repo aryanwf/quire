@@ -100,6 +100,7 @@ class Planner {
     return std::hypot(m.a, m.b);
   }
 
+  bool style();
   bool diff();
   void chooseStyles();
   bool resolve(NewLetter &n, PlanLetter &report);
@@ -132,6 +133,34 @@ class Planner {
   std::map<const PdfFont *, double> tracking_;  // usual gap between letters, in em
   double spaceWidth_ = -1;  // usual word gap, in em; -1 when unknown
 };
+
+// What a new size or colour means for this line, and whether everything around it can be left as it is.
+bool Planner::style() {
+  auto refuse = [&](const char *why) {
+    plan_.message = why;
+    return false;
+  };
+  const double k = rq_.size / line_.size;
+  if (rq_.size != 0 && !(std::fabs(k - 1) < 1e-4)) {
+    if (!(rq_.size >= kLeastSize && rq_.size <= kGreatestSize)) return refuse("The size has to be between 1 and 1000 points.");
+    plan_.scale = k;
+  }
+  if (rq_.recolor)
+    for (auto &i : line_.items)
+      if (!i.isSpace()) plan_.recolor |= i.seenIndex < 0 || (page_.chars[i.seenIndex].color ^ rq_.color) >> 8;
+  if (!plan_.restyled()) return true;
+  plan_.changes = true;
+  for (size_t k = 0; k < line_.items.size(); k++) {
+    if (line_.items[k].isGap()) continue;
+    const ShowOp &op = opOf(line_.items[k].glyph);
+    if (op.renderMode != 0) return refuse("These letters are drawn with an outline, so their size and colour can't be changed.");
+    if (op.fontResource.empty()) return refuse("The font here is set in an unusual way, so the size and colour can't be changed safely.");
+    if (!plan_.recolor) continue;
+    if (op.fillKind == ShowOp::Pattern) return refuse("These letters are filled with a pattern, so their colour can't be changed.");
+    if (op.fillKind == ShowOp::Elsewhere) return refuse("The colour here is set in an unusual way, so it can't be changed safely.");
+  }
+  return true;
+}
 
 // Decides which letters stay. Letters keep their original bytes and font
 // whenever they are common to both texts.
@@ -665,6 +694,8 @@ void Planner::place() {
       s.end = pen = line_.items[s.kept].end;
     }
   }
+  if (plan_.scale != 1)
+    for (auto &s : slots) s.pos *= plan_.scale, s.end *= plan_.scale;
   plan_.widthChange = slots.back().end - line_.end();
   plan_.anchor = rq_.anchor == QC_ANCHOR_AUTO ? pickAnchor() : rq_.anchor;
   double move = plan_.anchor == QC_ANCHOR_RIGHT    ? -plan_.widthChange
@@ -721,19 +752,17 @@ qc_anchor Planner::pickAnchor() const {
 
 void Planner::findConsequences() {
   const double from = plan_.slots.front().pos, to = plan_.slots.back().end;
-  const double up = kAscent * line_.size, down = kDescent * line_.size;
+  const double scale = plan_.scale, size = line_.size * scale;
+  const double up = kAscent * size, down = kDescent * size;
   for (double a : {from, to})
     for (double v : {-down, up}) plan_.newBounds.add(line_.at(a, v));
 
   Rect tight;
   for (double a : {from, to})
-    for (double v : {-0.2 * line_.size, 0.7 * line_.size}) tight.add(line_.at(a, v));
+    for (double v : {-0.2 * size, 0.7 * size}) tight.add(line_.at(a, v));
   const Rect &crop = page_.content.crop;
-  if (tight.x0 < crop.x0 - 0.01 || tight.y0 < crop.y0 - 0.01 || tight.x1 > crop.x1 + 0.01 || tight.y1 > crop.y1 + 0.01) {
-    Rect old;
-    for (double a : {line_.start(), line_.end()}) old.add(line_.at(a, 0));
-    if (from < line_.start() - 0.01 || to > line_.end() + 0.01) plan_.flags |= QC_FLAG_OFF_PAGE;
-  }
+  if (tight.x0 < crop.x0 - 0.01 || tight.y0 < crop.y0 - 0.01 || tight.x1 > crop.x1 + 0.01 || tight.y1 > crop.y1 + 0.01)
+    if (from < line_.start() - 0.01 || to > line_.end() + 0.01 || scale > 1) plan_.flags |= QC_FLAG_OFF_PAGE;
 
   // Ground covered now that wasn't before.
   std::vector<std::pair<double, double>> grown;
@@ -752,16 +781,17 @@ void Planner::findConsequences() {
   const double low = -0.18 * line_.size, high = 0.68 * line_.size;
   auto hits = [&](double a0, double a1, double u0, double u1) {
     for (auto &g : grown)
-      if (a0 < g.second && a1 > g.first && u0 < high && u1 > low) return true;
-    return false;
+      if (a0 < g.second && a1 > g.first && u0 < high * scale && u1 > low * scale) return true;
+    // Taller letters reach into what is above and below them.
+    return scale > 1 && a0 < to && a1 > from && ((u0 < high * scale && u1 > high + slack && u0 >= high - slack) || (u1 > low * scale && u0 < low - slack && u1 <= low + slack));
   };
   // Compares each letter's old and new place, so text that slides over
   // something in the middle of the line is noticed too.
   auto newlyCovers = [&](double a0, double a1, double u0, double u1) {
     const double inset = 0.06 * line_.size;
-    auto shared = [&](double from, double to, int ref) {
+    auto shared = [&](double from, double to, int ref, double scale) {
       const Glyph &g = page_.content.glyphs[ref];
-      const double base = line_.above(g.origin), size = std::hypot(g.trm.c, g.trm.d);
+      const double base = line_.above(g.origin) * scale, size = std::hypot(g.trm.c, g.trm.d) * scale;
       if (u0 >= base + 0.68 * size || u1 <= base - 0.18 * size) return 0.0;
       return std::max(0.0, std::min(a1, to) - std::max(a0, from));
     };
@@ -769,11 +799,11 @@ void Planner::findConsequences() {
     int last = line_.items.front().glyph;
     for (auto &i : line_.items) {
       if (!i.isGap()) last = i.glyph;
-      before += shared(i.pos, i.end, last);  // word gaps too: the line ran across there already
+      before += shared(i.pos, i.end, last, 1);  // word gaps too: the line ran across there already
     }
     for (auto &s : plan_.slots)
       if (!(s.kept >= 0 ? line_.items[s.kept].isSpace() : s.fresh.isSpace()))
-        after += shared(s.pos, s.end, s.kept >= 0 ? line_.items[s.kept].glyph : s.fresh.style);
+        after += shared(s.pos, s.end, s.kept >= 0 ? line_.items[s.kept].glyph : s.fresh.style, scale);
     return after > before + inset;
   };
   for (auto &l : page_.lines) {
@@ -800,13 +830,14 @@ void Planner::findConsequences() {
       }
     }
   }
-  const bool moves = std::fabs(plan_.widthChange) > slack;
+  const bool moves = std::fabs(plan_.widthChange) > slack || plan_.restyled();
   const double len = line_.end();
   auto runInto = [&](const Rect &box, double &a0, double &a1, double &u0, double &u1) {
     spanOf(box, a0, a1, u0, u1);
     const bool around = a0 <= slack && a1 >= len - slack && u0 <= low + slack && u1 >= high - slack;
     if (around) {
       if (!grown.empty() && (from < a0 - slack || to > a1 + slack)) plan_.flags |= QC_FLAG_COLLISION;
+      if (scale > 1 && (low * scale < u0 - slack || high * scale > u1 + slack)) plan_.flags |= QC_FLAG_COLLISION;
     } else if (hits(a0, a1, u0, u1) || newlyCovers(a0, a1, u0, u1)) {
       plan_.flags |= QC_FLAG_COLLISION;
     }
@@ -879,7 +910,7 @@ Plan Planner::run() {
     plan_.message = "The new text is empty. Removing a whole line isn't a line edit.";
     return plan_;
   }
-  if (!diff()) return plan_;
+  if (!style() || !diff()) return plan_;
   chooseStyles();
   learnSpacing();
 
@@ -915,10 +946,11 @@ Plan Planner::run() {
   place();
   findConsequences();
   for (auto &s : plan_.slots) {
-    if (s.kept >= 0 ? line_.items[s.kept].isSpace() || s.pos == line_.items[s.kept].pos : s.fresh.isSpace()) continue;
+    if (s.kept >= 0 ? line_.items[s.kept].isSpace() || (s.pos == line_.items[s.kept].pos && plan_.scale == 1) : s.fresh.isSpace()) continue;
     const Rect &clip = opOf(s.kept >= 0 ? line_.items[s.kept].glyph : s.fresh.style).clip;
-    const double inset = 0.1 * (s.end - s.pos), up = 0.2 * line_.size;
-    if (clip.contains(line_.at(s.pos + inset, up)) && clip.contains(line_.at(s.end - inset, up))) continue;
+    const double inset = 0.1 * (s.end - s.pos), up = 0.2 * line_.size * plan_.scale, top = 0.65 * line_.size;
+    const bool tooTall = plan_.scale > 1 && clip.contains(line_.at(s.pos + inset, top)) && !clip.contains(line_.at(s.pos + inset, top * plan_.scale));
+    if (!tooTall && clip.contains(line_.at(s.pos + inset, up)) && clip.contains(line_.at(s.end - inset, up))) continue;
     plan_.flags |= QC_FLAG_OFF_PAGE;
     plan_.message = "The new text would be cut off by the frame around it.";
     return plan_;
@@ -963,6 +995,26 @@ std::string hexString(const std::string &s) {
   for (unsigned char c : s) o += d[c >> 4], o += d[c & 15];
   return o + ">";
 }
+
+// So many digits that reading them gives the same number again.
+std::string exact(double v) {
+  std::string s;
+  for (int digits = 0; digits <= 17; digits++)
+    if (s = formatNumber(v, digits); strtod(s.c_str(), nullptr) == v) break;
+  return s;
+}
+double rounded(double v) {
+  char b[40];
+  snprintf(b, sizeof b, "%.9g", v);
+  return strtod(b, nullptr);
+}
+
+// The state letters are shown with.
+struct Pen {
+  std::string font;
+  double size = 0, scale = 1, rise = 0, charSpace = 0, wordSpace = 0;
+  bool painted = false;  // in the new colour
+};
 
 struct Splice {
   size_t begin, end;
@@ -1052,6 +1104,12 @@ void updateAltText(const PageText &page, const Line &line, const Plan &plan, std
 
 }  // namespace
 
+std::string fillOperators(uint32_t rgb) {
+  std::string s;
+  for (int shift : {24, 16, 8}) s += formatNumber(std::ceil((rgb >> shift & 255) * 1e5 / 255) / 1e5, 5) + " ";
+  return s + "rg";
+}
+
 void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Plan &plan, bool omitNew) {
   const PageContent &pc = page.content;
   const Line &line = page.lines[rq.line];
@@ -1111,6 +1169,11 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
     }
   }
 
+  std::set<int> restyled;
+  if (plan.restyled())
+    for (auto &i : line.items)
+      if (!i.isGap()) restyled.insert(i.glyph), touched.insert(pc.glyphs[i.glyph].op);
+
   if (const double d = plan.tailShift(line); d != 0)
     for (int g : line.tail) {
       shift[g] = d;
@@ -1138,9 +1201,10 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
 
     std::string out, array, bytes;
     if (op.name == "'") out = "T* ";
-    if (op.name == "\"")
-      out = formatNumber(op.setWordSpace, 6) + " Tw " + formatNumber(op.setCharSpace, 6) + " Tc T* ";
-    double pen = 0;
+    if (op.name == "\"") out = exact(op.setWordSpace) + " Tw " + exact(op.setCharSpace) + " Tc T* ";
+    const Pen own{escapeName(op.fontResource), op.size, op.scale, op.rise, op.charSpace, op.wordSpace};
+    Pen now = own;
+    double x = 0;
     auto flushBytes = [&] {
       if (!bytes.empty()) array += hexString(bytes);
       bytes.clear();
@@ -1150,15 +1214,49 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
       if (!array.empty()) out += "[" + array + "]TJ ";
       array.clear();
     };
-    auto moveTo = [&](double x) {
-      double n = -(x - pen) / quantum;
+    auto use = [&](const Pen &p) {
+      const bool font = p.font != now.font || p.size != now.size;
+      if (!font && p.scale == now.scale && p.rise == now.rise && p.charSpace == now.charSpace && p.wordSpace == now.wordSpace && p.painted == now.painted)
+        return;
+      flushArray();
+      if (font) out += p.font + " " + exact(p.size) + " Tf ";
+      if (p.scale != now.scale) out += exact(rounded(p.scale * 100)) + " Tz ";
+      if (p.rise != now.rise) out += exact(p.rise) + " Ts ";
+      if (p.charSpace != now.charSpace) out += exact(p.charSpace) + " Tc ";
+      if (p.wordSpace != now.wordSpace) out += exact(p.wordSpace) + " Tw ";
+      if (p.painted && !now.painted)
+        out += fillOperators(rq.color) + " ";
+      if (!p.painted && now.painted) out += op.fill + "\n";
+      now = p;
+    };
+    auto moveTo = [&](double to) {
+      const double step = now.size * now.scale / 1000, n = -(to - x) / step;
       if (std::fabs(n) < 0.00005) return;
       std::string t = formatNumber(n, 4);
       if (t == "0") return;
       flushBytes();
       if (!array.empty() && array.back() != '>') array += ' ';
       array += t;
-      pen -= strtod(t.c_str(), nullptr) * quantum;
+      x -= strtod(t.c_str(), nullptr) * step;
+    };
+    auto write = [&](const std::string &code, double width, bool space) {
+      bytes += code;
+      x += (width / 1000 * now.size + now.charSpace + (space ? now.wordSpace : 0)) * now.scale;
+    };
+    // Changes a pen for a letter of a line with a new size or colour, and returns where it goes in text space.
+    const double det = op.base.det();
+    auto restyle = [&](Pen &p, double pos, int model) {
+      Point to = line.at(pos, line.above(pc.glyphs[model].origin) * plan.scale);
+      to = {to.x - op.base.e, to.y - op.base.f};
+      if (plan.scale != 1) {
+        p.size = rounded(p.size * plan.scale);
+        p.charSpace = rounded(p.charSpace * plan.scale);
+        p.wordSpace = rounded(p.wordSpace * plan.scale);
+        p.rise = (to.y * op.base.a - to.x * op.base.b) / det;
+        p.rise = std::fabs(p.rise) < 1e-6 * std::fabs(p.size) ? 0 : rounded(p.rise);
+      }
+      p.painted = plan.recolor;
+      return (to.x * op.base.d - to.y * op.base.c) / det;
     };
     auto fontName = [&](const NewLetter &n) {
       const Bundle &b = bundleOf(n);
@@ -1171,51 +1269,49 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
     auto insert = [&](const Slot &s) {
       const NewLetter &n = s.fresh;
       if (omitNew) return;
-      moveTo((s.pos - start) / unit);
+      Pen p = own;
+      const PdfFont *font = op.font;
       if (n.restyle) {
         Restyle r;
-        if (!restyle(pc, line, n.anchor, n.style, r)) throw std::runtime_error("the style can't be switched here");
+        if (!qc::restyle(pc, line, n.anchor, n.style, r)) throw std::runtime_error("the style can't be switched here");
         const ShowOp &from = pc.ops[pc.glyphs[n.style].op];
-        flushArray();
-        auto state = [&](const std::string &font, const Restyle &t, double wordSpace) {
-          return font + " " + formatNumber(t.size, 6) + " Tf " + formatNumber(t.scale * 100, 5) + " Tz " +
-                 formatNumber(t.rise, 6) + " Ts " + formatNumber(t.charSpace, 6) + " Tc " + formatNumber(wordSpace, 6) + " Tw ";
-        };
-        const bool own = n.source == NewLetter::Encoded && !n.sibling;
-        out += state(own ? escapeName(from.fontResource) : fontName(n), r, 0) + "[" +
-               hexString(own ? from.font->encode(n.code) : bundleOf(n).font.codes[bundleOf(n).index.at(n.text)]) + "]TJ " +
-               state(escapeName(op.fontResource), {op.size, op.scale, op.rise, op.charSpace}, op.wordSpace);
-        pen += (n.width / 1000 * r.size + r.charSpace) * r.scale;
-        return;
+        p = {escapeName(from.fontResource), rounded(r.size), rounded(r.scale), rounded(r.rise), rounded(r.charSpace), 0};
+        font = from.font;
       }
-      if (n.source == NewLetter::Encoded && !n.sibling) {
-        bytes += op.font->encode(n.code);
-        pen += (n.width / 1000 * op.size + op.charSpace +
-                (n.code.bytes == 1 && n.code.value == 32 ? op.wordSpace : 0)) * op.scale;
-        return;
+      const double to = plan.restyled() ? restyle(p, s.pos, n.style) : (s.pos - start) / unit;
+      const bool known = n.source == NewLetter::Encoded && !n.sibling;
+      if (!known) p.font = fontName(n);
+      use(p);
+      moveTo(to);
+      if (known) {
+        write(font->encode(n.code), n.width, n.code.bytes == 1 && n.code.value == 32);
+      } else {
+        const Bundle &b = bundleOf(n);
+        write(b.font.codes[b.index.at(n.text)], n.width, false);
       }
-      const std::string name = fontName(n), size = " " + formatNumber(op.size, 6) + " Tf ";
-      Bundle &b = bundleOf(n);
-      flushArray();
-      out += name + size + "[" + hexString(b.font.codes[b.index.at(n.text)]) + "]TJ " +
-             escapeName(op.fontResource) + size;
-      pen += (n.width / 1000 * op.size + op.charSpace) * op.scale;
     };
+    std::map<int, double> places;
+    for (auto &s : plan.slots)
+      if (s.kept >= 0 && restyled.count(line.items[s.kept].glyph)) places[line.items[s.kept].glyph] = s.pos;
     for (auto &e : op.elements) {
       if (e.glyph < 0) continue;  // adjustments follow from the positions below
       const Glyph &g = pc.glyphs[e.glyph];
       if (auto it = before.find(e.glyph); it != before.end())
         for (auto *s : it->second) insert(*s);
       if (!removed.count(e.glyph)) {
-        auto it = shift.find(e.glyph);
-        if (omitNew && it != shift.end()) continue;
-        moveTo(g.x + (it == shift.end() ? 0 : it->second / unit));
-        bytes += g.font->encode(g.code);
-        pen += g.advance;
+        const auto moved = shift.find(e.glyph), placed = places.find(e.glyph);
+        if (omitNew && (moved != shift.end() || placed != places.end())) continue;
+        Pen p = own;
+        double to = g.x + (moved == shift.end() ? 0 : moved->second / unit);
+        if (placed != places.end()) to = restyle(p, placed->second, e.glyph);
+        use(p);
+        moveTo(to);
+        write(g.font->encode(g.code), g.font->info(g.code.value).width, g.code.bytes == 1 && g.code.value == 32);
       }
       if (auto it = after.find(e.glyph); it != after.end())
         for (auto *s : it->second) insert(*s);
     }
+    use(own);
     moveTo(total);  // whatever follows starts exactly where it did
     flushArray();
     ce.splices.push_back({op.begin, op.end, " " + out});

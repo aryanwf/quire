@@ -761,7 +761,86 @@ def sabotage():
     write("sabotage.pdf", document(pdf, [page, at(72, 600, lit("Other page"))], {"F1": f}, page_extra="/Annots [%d 0 R]" % note))
 
 
+def restyled(both, runs, w):
+    """Lines that get another size or colour. The colour is 1A80E6, and 30 takes the place of 24."""
+    new, back, r = "0.10197 0.50197 0.90197 rg ", "0 g ", lit
+    both("size", at(72, 600, r(OLD)), new + at(72, 600, r(NEW), size=30) + back)
+    both("size_only", at(72, 600, r(OLD)), at(72, 600, r(OLD), size=30))
+    both("size_small", at(72, 600, r(OLD)), at(72, 600, r(OLD), size=9))
+    both("color_only", at(72, 600, r(OLD)), new + at(72, 600, r(OLD)) + back)
+    # Two columns in one operator, and a third right after it. None of them may follow.
+    wide = w(OLD, 24)
+    column = lambda t, size, color, gap: (color + "BT /F1 %d Tf 72 600 Td %s Tj ET " % (size, r(t)) + back +
+                                          "BT /F1 24 Tf %.3f 600 Td (Right) Tj %.3f 0 Td (Up) Tj 0 -30 Td (Below) Tj ET\n"
+                                          % (72 + wide + gap * 0.024, w("Right", 24) + 117.6))
+    both("size_columns", "BT /F1 24 Tf 72 600 Td [%s -6500 (Right) -4900] TJ (Up) Tj %.3f -30 Td (Below) Tj ET\n"
+         % (r(OLD), wide + 273.6 + w("Right", 24)), column(OLD, 28, new, 6500))
+    # Spacing, width and height of the letters are all in the text state.
+    state = lambda t, k, c: c + "BT /F1 %g Tf %g Tc %g Tw 90 Tz %g Ts 72 600 Td %s Tj ET 0 Tc 0 Tw 100 Tz 0 Ts " % (24 * k, 0.5 * k, 2 * k, 3, r(t)) + back
+    both("size_state", "BT /F1 24 Tf 0.5 Tc 2 Tw 90 Tz 3 Ts 40 TL 72 600 Td %s Tj T* (Plain again) Tj ET 0 Tc 0 Tw 100 Tz 0 Ts " % r(OLD),
+         state(OLD, 1.25, new) + "BT /F1 24 Tf 0.5 Tc 2 Tw 90 Tz 3 Ts 72 560 Td (Plain again) Tj ET 0 Tc 0 Tw 100 Tz 0 Ts ")
+    script = lambda k: runs(600, ("Use a", 24 * k, 0), ("1", 15 * k, -5 * k), (" and b", 24 * k, 0), ("2", 15 * k, 9 * k), (" now", 24 * k, 0))
+    both("size_scripts", script(1), new + script(1.25) + back)
+    rise = lambda k: "BT /F1 %g Tf 72 600 Td (Use a) Tj /F1 %g Tf %g Ts (12) Tj /F1 %g Tf 0 Ts ( now) Tj ET " % (24 * k, 15 * k, 9 * k, 24 * k)
+    both("size_rise", rise(1), new + rise(1.25) + back)
+    slant = lambda k: "BT /F1 %g Tf 1 0 0.3 1 72 600 Tm (Use a) Tj /F1 %g Tf %g Ts (12) Tj /F1 %g Tf 0 Ts ( now) Tj ET " % (24 * k, 15 * k, 9 * k, 24 * k)
+    both("size_slanted", slant(1), new + slant(1.25) + back)
+    mixed = lambda k, a, c: a + runs(600, ("Auto ", 24 * k, 0)) + c + "BT /F1 %g Tf %.3f 600 Td (for all) Tj ET " % (17 * k, 72 + w("Auto ", 24 * k)) + back
+    both("size_mixed", mixed(1, "1 0 0 rg ", "0 0.5 0 rg "), mixed(1.25, new, new))
+    both("size_rotated", "BT /F1 24 Tf 0.866025 0.5 -0.5 0.866025 150 200 Tm %s Tj ET\n" % r(OLD),
+         new + "BT /F1 30 Tf 0.866025 0.5 -0.5 0.866025 150 200 Tm %s Tj ET\n" % r(OLD) + back)
+    both("size_negative", "BT /F1 -24 Tf -1 0 0 -1 72 600 Tm %s Tj ET\n" % r(OLD), new + "BT /F1 -30 Tf -1 0 0 -1 72 600 Tm %s Tj ET\n" % r(OLD) + back)
+    both("size_quote", "BT /F1 24 Tf 30 TL 72 630 Td 1 0.5 %s \" (Plain again) ' ET 0 Tw 0 Tc " % r(OLD),
+         new + "BT /F1 30 Tf 1.25 Tw 0.625 Tc 72 600 Td %s Tj ET " % r(OLD) + back + "BT /F1 24 Tf 1 Tw 0.5 Tc 72 570 Td (Plain again) Tj ET 0 Tw 0 Tc ")
+
+    # Every way to set a colour, which then goes on for what follows: a line of text and a square.
+    spaces = ("/ColorSpace << /Cal [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [2.2 2.2 2.2] >>] "
+              "/Spot [/Separation /Orange /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.5 1 0] /N 1 >>] "
+              "/Idx [/Indexed /DeviceRGB 1 <FF0000008000>] /Tile [/Pattern /DeviceRGB] >> /ExtGState << /Half << /ca 0.5 >> >>")
+    follow = "BT /F1 24 Tf 72 570 Td (Goes on) Tj ET 72 500 40 40 re f 0 g "
+    for name, color in (("gray", "0.4 g"), ("rgb", "0.123456789 .7 0.2 rg"), ("cmyk", "0.1 0.9 0.3 0.2 k"), ("cal", "/Cal cs 0.2 0.5 0.7 sc"),
+                        ("spot", "/Spot cs 0.8 scn"), ("indexed", "/Idx cs 1 sc"), ("initial", "/DeviceCMYK cs"), ("implied", "1 0 0 rg 0 0.6 0 sc"),
+                        ("half", "/Half gs 0.8 0.1 0.2 rg")):
+        for t, suffix in ((OLD, ".pdf"), (NEW, ".want.pdf")):
+            pdf = Pdf()
+            page = "q " + color + " " + (at(72, 600, r(OLD)) if t == OLD else "q " + new + at(72, 600, r(OLD)) + "Q ") + follow + "Q "
+            write("color_" + name + suffix, document(pdf, [FIRST + page + LAST], {"F1": body(pdf)}, res_extra=spaces))
+
+    # A form takes over the colour of the page. Its own names may stand for other colours.
+    def form(name, color, inside, want=True):
+        for t, suffix in ((OLD, ".pdf"), (NEW, ".want.pdf")):
+            if t == NEW and not want:
+                continue
+            pdf = Pdf()
+            f = body(pdf)
+            line = at(72, 600, r(OLD)) if t == OLD else "q " + new + at(72, 600, r(OLD)) + "Q "
+            x = pdf.stream(line + follow, "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 %d 0 R >> %s >>" % (f, inside))
+            write(name + suffix, document(pdf, [color + " /A Do 200 500 40 40 re f"], {"F1": f}, res_extra="/XObject << /A %d 0 R >> %s" % (x, spaces)))
+    form("color_form", "0.8 0.1 0.2 rg", "")
+    form("color_form_same", "/Spot cs 0.8 scn", spaces)
+    form("color_form_lost", "/Spot cs 0.8 scn", "", want=False)
+    form("color_form_other", "/Spot cs 0.8 scn", spaces.replace("0 0.5 1 0", "1 0 0 0"), want=False)
+    form("color_form_default", "0.8 0.1 0.2 rg", "/ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] /Gamma [1 1 1] >>] >>", want=False)
+    for name, color in (("color_pattern", "/Pattern cs /P scn"), ("color_tile", "/Tile cs 1 0 0 /U scn")):
+        pdf = Pdf()
+        f = body(pdf)
+        tile = lambda kind, c: pdf.stream(c + "0 0 4 4 re f", "/Type /Pattern /PatternType 1 /PaintType %d /TilingType 1 /BBox [0 0 4 4] "
+                                          "/XStep 4 /YStep 4 /Resources << >>" % kind)
+        write(name + ".pdf", document(pdf, [FIRST + color + " " + at(72, 600, r(OLD)) + "0 g " + LAST], {"F1": f},
+                                      res_extra="/Pattern << /P %d 0 R /U %d 0 R >> %s" % (tile(1, "0.8 0 0 rg "), tile(2, ""), spaces)))
+    pages("size_crowded", lambda t: at(72, 640, lit("Above this line"), size=20) + at(72, 615, lit(t), size=20) + at(72, 590, lit("Below this line"), size=20), want=False)
+    pages("size_low_frame", lambda t: "q 60 590 500 32 re W n " + at(72, 600, lit(t)) + "Q ", want=False)
+    pages("size_in_box", lambda t: "0.9 g 60 592 500 30 re f 0 g " + at(72, 600, lit(t)), want=False)
+    pages("size_near_top", lambda t: at(72, 770, lit(t)), want=False)
+    pages("color_on_blue", lambda t: "0.10197 0.50197 0.90197 rg 60 592 500 30 re f 0 g " + at(72, 600, lit(t)), want=False)
+
+
 def files():
+    pdf = Pdf()
+    dice = random.Random(3)
+    noise = "%" + "".join(dice.choice(ASCII[33:90]) for _ in range(400)) + "\n"
+    page = noise + FIRST + "0.8 0.1 0.2 rg BT /F1 24 Tf 0.5 Tc 2 Tw 3 Ts 72 600 Td [(A b) -3000 %s -4000 (Right now)] TJ 0 -30 Td (Below it) Tj ET 72 500 9 9 re f" % lit(OLD)
+    write("size_sabotage.pdf", document(pdf, [page], {"F1": body(pdf)}))
     plain = (OUT / "plain.pdf").read_bytes()
     at_ = plain.rfind(b"startxref")
     # A filled field shows its appearance, here a black square. The field itself isn't on the page's own content.
@@ -841,7 +920,7 @@ def files():
     def runs(y, *parts):  # (text, size, rise), one after the other
         x, o = 72, ""
         for t, size, up in parts:
-            o += "BT /F1 %d Tf %.3f %.3f Td %s Tj ET\n" % (size, x, y + up, lit(t))
+            o += "BT /F1 %g Tf %.3f %.3f Td %s Tj ET\n" % (size, x, y + up, lit(t))
             x += w(t, size) - (0.2 * size if t.endswith("A") else 0)  # an index reaches under a slanted letter
         return o
     def both(name, old, new):
@@ -861,6 +940,7 @@ def files():
     mid = lambda t, size, y: "BT /F1 %d Tf %.3f %d Td %s Tj ET\n" % (size, 300 - w(t, size) / 2, y, lit(t))
     both("centred", mid("Invoice total", 24, 600) + mid("Invoice number 12345", 15, 575),
          mid("Invoice", 24, 600) + mid("Invoice number 12345", 15, 575))
+    restyled(both, runs, w)
     # Lines with something drawn along them, named after whether it belongs to the text.
     line, rows = lambda x0, y, x1, w: "%g w %g %g m %g %g l S " % (w, x0, y, x1, y), []
     for width_, gap in ((0.4, 1.3), (0.5, 2.5), (0.8, 4), (1, 2), (1.3, 3)):

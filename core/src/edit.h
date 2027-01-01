@@ -49,11 +49,16 @@ struct Candidate {
 
 using SuppliedFonts = std::vector<std::shared_ptr<Face>>;
 
+constexpr double kLeastSize = 1, kGreatestSize = 1000;  // points, as seen
+
 struct EditRequest {
   int page = 0, line = 0;
   std::u32string text;
   qc_anchor anchor = QC_ANCHOR_AUTO;
   int matchFont = -1;
+  double size = 0;       // of the first letter as seen on the page, 0 to keep it
+  bool recolor = false;  // the whole line gets `color`, 0xRRGGBB00
+  uint32_t color = 0;
 };
 
 struct Plan {
@@ -67,6 +72,9 @@ struct Plan {
   std::vector<bool> deleted;  // per item of the line
   Rect newBounds;
   double widthChange = 0;
+  double scale = 1;      // of the whole line, about its baseline
+  bool recolor = false;  // some letter has another colour than the one asked for
+  bool restyled() const { return scale != 1 || recolor; }  // every letter of the line is written anew
   bool placed = false;  // the slots have positions, even if the edit isn't possible
   double tailShift(const Line &line) const { return slots.empty() ? 0 : slots.back().end - line.end(); }
 };
@@ -76,6 +84,9 @@ struct Plan {
 bool normalizeInput(const std::string &utf8, std::u32string &out, std::string &why);
 
 Plan planEdit(const PageText &page, const EditRequest &request, const SuppliedFonts &fonts, View &view);
+
+// Operators for a colour given as 0xRRGGBB00. Readers that cut off instead of rounding find the same values.
+std::string fillOperators(uint32_t rgb);
 
 // Changes the page inside `pdf`. With `omitNew`, new and moved letters leave
 // their space but aren't drawn; the check uses that to isolate their ink.
@@ -91,7 +102,7 @@ std::string writePdf(QPDF &pdf);
 struct Place {
   Point from, to, up;
 };
-Place placeOf(const PageText &page, const EditRequest &request, const Slot &slot);
+Place placeOf(const PageText &page, const EditRequest &request, const Plan &plan, const Slot &slot);
 
 // Part of a page that is pageW by pageH pixels large, in BGRX rows.
 struct Canvas {

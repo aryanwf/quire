@@ -63,6 +63,18 @@ def mark_forms(path, pages, all_lines, programs, work):
             l["in_form"] = any(x0 - 1 <= t.x <= x1 + 1 and y0 - 1 <= t.y <= y1 + 1 for t in gone)
 
 
+def style_cases(line, rng):
+    """Another size, another colour, and both, with and without another text."""
+    size, text = line["size"], line["text"]
+    color = rng.choice([c for c in ("C00000", "1A80E6", "0A7A3C", "7A2BB8") if c != line["color"][:6]])
+    words = text.split(" ")
+    swapped = " ".join([words[-1], *words[1:-1], words[0]]) if len(words) > 1 else text + text[:1]
+    return [dict(kind=kind, new=new, fonts=[], match=-1, anchor=None, scale=scale, color=c)
+            for kind, new, scale, c in (("bigger", text, rng.choice([1.05, 1.12, 1.3]), None), ("smaller", text, rng.choice([0.5, 0.75, 0.93]), None),
+                                        ("color", text, 1, color), ("size_color", text, rng.choice([0.8, 1.07]), color),
+                                        ("size_color_text", swapped, rng.choice([0.85, 1.03]), color)) if scale == 1 or size * scale >= 1]
+
+
 class Pools:
     """The words and letters a document already uses in each font."""
 

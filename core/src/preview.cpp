@@ -28,12 +28,13 @@ void blend(const Gray &ink, uint32_t rgba, int left, int top, const Canvas &c) {
 
 }  // namespace
 
-Place placeOf(const PageText &page, const EditRequest &rq, const Slot &s) {
+Place placeOf(const PageText &page, const EditRequest &rq, const Plan &plan, const Slot &s) {
   const Line &line = page.lines[rq.line];
   const int model = modelOf(line, s);
-  const double base = baselineOf(page, line, model);
+  const double base = baselineOf(page, line, model) * plan.scale;
   double size = line.size;
   if (model >= 0) size = std::hypot(page.content.glyphs[model].trm.c, page.content.glyphs[model].trm.d);
+  size *= plan.scale;
   const Matrix m = viewMatrix(page.content.crop, page.content.rotate);
   auto shown = [&](double along, double up) {
     const Point p = line.at(along, up);
@@ -70,10 +71,10 @@ void drawLetters(View &view, const PageText &page, const EditRequest &rq, const 
     const Rect em = face ? glyphBox(*face, gid) : outline.box();
     if (em.empty() || op.clip.empty()) continue;
 
-    Matrix shape = g.trm;
-    Point at = line.at(s.pos, baselineOf(page, line, model));
+    Matrix shape = Matrix{plan.scale, 0, 0, plan.scale, 0, 0} * g.trm;
+    Point at = line.at(s.pos, baselineOf(page, line, model) * plan.scale);
     // PDFium's letters drift away from where the file puts them, see Builder::crossCheck.
-    if (look) at = {at.x + look->origin.x - g.origin.x, at.y + look->origin.y - g.origin.y};
+    if (look) at = {at.x + (look->origin.x - g.origin.x) * plan.scale, at.y + (look->origin.y - g.origin.y) * plan.scale};
     shape.e = at.x;
     shape.f = at.y;
     Matrix m = shape * pixels;
@@ -93,7 +94,9 @@ void drawLetters(View &view, const PageText &page, const EditRequest &rq, const 
     auto draw = [&](double width, uint32_t color) {
       blend(face ? drawGlyph(*face, gid, local, w, h, width) : drawOutline(outline, local, w, h, width), color, left, top, c);
     };
-    if (fills) draw(0, look ? look->color : line.color);
+    uint32_t color = look ? look->color : line.color;
+    if (plan.recolor) color = (rq.color & ~255u) | (color & 255);
+    if (fills) draw(0, color);
     if (strokes) draw(pen, look ? view.strokeColor(rq.page, look->index) : line.color);
   }
 }
