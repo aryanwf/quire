@@ -5,7 +5,9 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var path: [Page] = []
 
-    enum Page: Hashable { case updates, recentlyDeleted, acknowledgements }
+    private var fonts: FontImporter { .shared }
+
+    enum Page: Hashable { case updates, recentlyDeleted, fonts, acknowledgements }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -25,6 +27,15 @@ struct SettingsView: View {
                     }
                 } header: {
                     SettingsHead("Storage")
+                }
+                .plainRow()
+
+                Section {
+                    NavigationLink(value: Page.fonts) {
+                        ValueRow("Your fonts", fonts.count == 0 ? "None" : "\(fonts.count)")
+                    }
+                } header: {
+                    SettingsHead("Fonts")
                 }
                 .plainRow()
 
@@ -56,16 +67,20 @@ struct SettingsView: View {
                         .paperBackground()
                         .navigationTitle("Recently deleted")
                         .navigationBarTitleDisplayMode(.inline)
+                case .fonts:
+                    ImportedFontsView()
                 case .acknowledgements:
                     AcknowledgementsView()
                 }
             }
         }
         .tint(AppColor.accent)
+        .task { await fonts.load() }
         #if targetEnvironment(simulator)
         .onAppear {
             switch ScreenshotScenario.current {
             case "updates", "update-check": path = [.updates]
+            case "fonts": path = [.fonts]
             case "acknowledgements": path = [.acknowledgements]
             default: break
             }

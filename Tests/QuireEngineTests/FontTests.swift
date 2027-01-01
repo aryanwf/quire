@@ -233,6 +233,29 @@ final class FontTests: EngineTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.imported.folder.path), [])
     }
 
+    @MainActor
+    func testTheImporterFollowsTheFolder() async throws {
+        let library = try appFonts(), importer = FontImporter(folder: library.imported)
+        await importer.load()
+        XCTAssertTrue(importer.isLoaded)
+        XCTAssertEqual(importer.count, 0)
+
+        let picked = folder.appendingPathComponent("Some.ttc"), letter = try fixture("letter.pdf")
+        try collection(of: [font(allowing: 2), font("InstrumentSerif-Regular.ttf", allowing: 8), font("InstrumentSerif-Italic.ttf", allowing: 8)]).write(to: picked)
+        guard case .added(let faces, let note) = await importer.import(copyAt: picked) else { return XCTFail("It has two fonts to use") }
+        XCTAssertEqual(faces, library.imported.faces())
+        XCTAssertEqual(note?.hasPrefix("One font in the file was left out. The maker of"), true, note ?? "")
+        XCTAssertEqual(importer.count, 2)
+        guard case .failed(let reason) = await importer.import(copyAt: letter) else { return XCTFail("That isn't a font") }
+        XCTAssertTrue(reason.contains(".otf"), reason)
+        for copy in [picked, letter] { XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "the picker's copy is done with") }
+
+        let problem = await importer.remove(importer.families[0].files[0])
+        XCTAssertNil(problem)
+        XCTAssertEqual(importer.families, [])
+        XCTAssertEqual(library.faces(), [])
+    }
+
     func testGroupsFontsByFamily() {
         func face(_ family: String, _ full: String, weight: Int = 400, italic: Bool = false) -> FontFace {
             FontFace(origin: .imported, postScriptName: full.replacingOccurrences(of: " ", with: ""), familyName: family, fullName: full,
