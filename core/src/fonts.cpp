@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 #include FT_OUTLINE_H
+#include FT_STROKER_H
 #include FT_CID_H
 #include FT_TRUETYPE_TABLES_H
 
@@ -31,22 +32,19 @@ Rect glyphBox(const Face &face, int gid) {
   return {b.xMin * k, b.yMin * k, b.xMax * k, b.yMax * k};
 }
 
-Gray drawGlyph(const Face &face, int gid, const Matrix &m, int w, int h) {
+namespace {
+
+// FreeType draws at most 2^18 pixels to either side.
+FT_Vector toPixels(const Matrix &m, double x, double y, int h) {
+  const Point p = m.apply(x, y);
+  return {FT_Pos(std::lround(std::clamp(p.x, -2e5, 2e5) * 64)), FT_Pos(std::lround((h - std::clamp(p.y, -2e5, 2e5)) * 64))};
+}
+
+Gray rasterize(FT_Outline &o, int w, int h, double pen) {
   Gray g;
   g.w = w;
   g.h = h;
   g.px.assign(size_t(w) * h, 0);
-  FT_Face f = face.ft();
-  if (gid < 0 || FT_Load_Glyph(f, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING) ||
-      f->glyph->format != FT_GLYPH_FORMAT_OUTLINE)
-    return g;
-  FT_Outline &o = f->glyph->outline;
-  double k = 1.0 / f->units_per_EM;
-  for (int i = 0; i < o.n_points; i++) {
-    Point p = m.apply(o.points[i].x * k, o.points[i].y * k);
-    o.points[i].x = FT_Pos(std::lround(std::clamp(p.x, -4000.0, 12000.0) * 64));
-    o.points[i].y = FT_Pos(std::lround((h - std::clamp(p.y, -4000.0, 12000.0)) * 64));
-  }
   FT_Bitmap bmp{};
   bmp.rows = h;
   bmp.width = w;
@@ -54,44 +52,60 @@ Gray drawGlyph(const Face &face, int gid, const Matrix &m, int w, int h) {
   bmp.buffer = g.px.data();
   bmp.num_grays = 256;
   bmp.pixel_mode = FT_PIXEL_MODE_GRAY;
-  FT_Outline_Get_Bitmap(freetype(), &o, &bmp);
+  if (pen <= 0) {
+    FT_Outline_Get_Bitmap(freetype(), &o, &bmp);
+    return g;
+  }
+  FT_Stroker stroker = nullptr;
+  if (FT_Stroker_New(freetype(), &stroker)) return g;
+  FT_Stroker_Set(stroker, FT_Fixed(std::lround(std::min(pen, 1e5) * 32)), FT_STROKER_LINECAP_BUTT, FT_STROKER_LINEJOIN_MITER_VARIABLE, 10 << 16);
+  FT_UInt points = 0, contours = 0;
+  FT_Outline traced{};
+  if (!FT_Stroker_ParseOutline(stroker, &o, 0) && !FT_Stroker_GetCounts(stroker, &points, &contours) && points < 30000 &&
+      !FT_Outline_New(freetype(), points, FT_Int(contours), &traced)) {
+    traced.n_points = 0;
+    traced.n_contours = 0;
+    FT_Stroker_Export(stroker, &traced);
+    FT_Outline_Get_Bitmap(freetype(), &traced, &bmp);
+    FT_Outline_Done(freetype(), &traced);
+  }
+  FT_Stroker_Done(stroker);
   return g;
 }
 
-Gray drawOutline(const Outline &outline, const Matrix &m, int w, int h) {
-  Gray g;
-  g.w = w;
-  g.h = h;
-  g.px.assign(size_t(w) * h, 0);
+}  // namespace
+
+Gray drawGlyph(const Face &face, int gid, const Matrix &m, int w, int h, double pen) {
+  FT_Face f = face.ft();
+  FT_Outline none{};
+  if (gid < 0 || FT_Load_Glyph(f, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING) || f->glyph->format != FT_GLYPH_FORMAT_OUTLINE)
+    return rasterize(none, w, h, 0);
+  FT_Outline &o = f->glyph->outline;
+  const double k = 1.0 / f->units_per_EM;
+  for (int i = 0; i < o.n_points; i++) o.points[i] = toPixels(m, o.points[i].x * k, o.points[i].y * k, h);
+  return rasterize(o, w, h, pen);
+}
+
+Gray drawOutline(const Outline &outline, const Matrix &m, int w, int h, double pen) {
   std::vector<FT_Vector> points;
   std::vector<unsigned char> tags;
   std::vector<unsigned short> ends;
   for (auto &c : outline.contours) {
     if (c.size() < 2) continue;
     for (auto &n : c) {
-      Point p = m.apply(n.p.x, n.p.y);
-      points.push_back({FT_Pos(std::lround(std::clamp(p.x, -4000.0, 12000.0) * 64)),
-                        FT_Pos(std::lround((h - std::clamp(p.y, -4000.0, 12000.0)) * 64))});
+      points.push_back(toPixels(m, n.p.x, n.p.y, h));
       tags.push_back(n.on ? FT_CURVE_TAG_ON : FT_CURVE_TAG_CUBIC);
     }
     ends.push_back((unsigned short)(points.size() - 1));
   }
-  if (points.empty() || points.size() > 30000) return g;
   FT_Outline o{};
+  if (points.empty() || points.size() > 30000) return rasterize(o, w, h, 0);
   o.n_points = decltype(o.n_points)(points.size());
   o.n_contours = decltype(o.n_contours)(ends.size());
   o.points = points.data();
   o.tags = tags.data();
   o.contours = ends.data();
-  FT_Bitmap bmp{};
-  bmp.rows = h;
-  bmp.width = w;
-  bmp.pitch = w;
-  bmp.buffer = g.px.data();
-  bmp.num_grays = 256;
-  bmp.pixel_mode = FT_PIXEL_MODE_GRAY;
-  FT_Outline_Get_Bitmap(freetype(), &o, &bmp);
-  return g;
+  return rasterize(o, w, h, pen);
 }
 
 namespace {

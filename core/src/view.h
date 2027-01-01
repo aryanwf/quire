@@ -55,6 +55,8 @@ class View {
   // Empty if it would be too large to draw.
   Image render(int page, double scale, double left, double top, int w, int h, bool annotations);
   std::vector<ViewChar> chars(int page);
+  // Colour of the outline of a stroked character, RGBA.
+  uint32_t strokeColor(int page, int charIndex);
   std::vector<ViewObject> objects(int page);
   // Form fields, stamps and the like, which are drawn over the page. Not marks that belong to text, such as highlights.
   std::vector<Rect> overlays(int page);

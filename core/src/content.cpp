@@ -12,7 +12,7 @@ struct Graphics {
   Matrix ctm;
   std::shared_ptr<PdfFont> font;
   std::string fontResource;
-  double size = 0, tc = 0, tw = 0, th = 1, tl = 0, rise = 0;
+  double size = 0, tc = 0, tw = 0, th = 1, tl = 0, rise = 0, lineWidth = 1;
   int mode = 0;
   std::string fillSpace, fill, stroke, look;  // the last operators of each kind, as written
   Rect clip{-1e30, -1e30, 1e30, 1e30};
@@ -215,6 +215,7 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
     so.scale = gs.th;
     so.rise = gs.rise;
     so.renderMode = gs.mode;
+    so.lineWidth = gs.lineWidth * std::sqrt(std::fabs(gs.ctm.det()));
     so.clip = gs.clip;
     so.paint = gs.fill + '|' + gs.stroke + '|' + gs.look;
     if (op == "\"") so.setWordSpace = gs.tw, so.setCharSpace = gs.tc;
@@ -287,6 +288,7 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
       if (!args.empty()) {
         auto e = resource(res, "/ExtGState", args.back().text);
         gs.look += args.back().text;
+        if (e.isDictionary() && e.getKey("/LW").isNumber()) gs.lineWidth = e.getKey("/LW").getNumericValue();
         if (e.isDictionary() && e.getKey("/Font").isArray() && e.getKey("/Font").getArrayNItems() == 2) {
           gs.size = numberAt(e.getKey("/Font"), 1);
           setFont(e.getKey("/Font").getArrayItem(0), "");
@@ -438,6 +440,7 @@ void Reader::run(int ci, Graphics gs, int depth, Mark outer, QPDFObjectHandle ow
       gs.fill = gs.fillSpace + data.substr(begin, t.end - begin);
     } else if (o == "G" || o == "RG" || o == "K" || o == "CS" || o == "SC" || o == "SCN" || o == "w") {
       gs.stroke = data.substr(begin, t.end - begin);
+      if (o == "w" && numbers(1)) gs.lineWidth = num(0);
     } else if (o == "n") {
       endPath();
     } else if (o == "W" || o == "W*") {

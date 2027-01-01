@@ -14,8 +14,9 @@ struct Gray {
 };
 
 // Draws one glyph. `m` maps 1-em glyph space to pixels with y pointing down.
-Gray drawGlyph(const Face &face, int gid, const Matrix &m, int w, int h);
-Gray drawOutline(const Outline &outline, const Matrix &m, int w, int h);
+// With a pen, so many pixels wide, its outline is traced instead of filled.
+Gray drawGlyph(const Face &face, int gid, const Matrix &m, int w, int h, double pen = 0);
+Gray drawOutline(const Outline &outline, const Matrix &m, int w, int h, double pen = 0);
 // Outline box in 1-em glyph space; empty for blank glyphs.
 Rect glyphBox(const Face &face, int gid);
 

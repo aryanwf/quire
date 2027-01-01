@@ -215,6 +215,13 @@ std::vector<ViewChar> View::chars(int page) {
   return out;
 }
 
+uint32_t View::strokeColor(int page, int charIndex) {
+  FPDF_TEXTPAGE tp = loadText(page);
+  unsigned r = 0, g = 0, b = 0, a = 255;
+  if (tp) FPDFText_GetStrokeColor(tp, charIndex, &r, &g, &b, &a);
+  return r << 24 | g << 16 | b << 8 | a;
+}
+
 Outline View::outline(int page, int charIndex, char32_t letter) {
   Outline out;
   FPDF_TEXTPAGE tp = loadText(page);

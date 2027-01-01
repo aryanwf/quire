@@ -105,6 +105,7 @@ class Planner {
   bool resolve(NewLetter &n, PlanLetter &report);
   bool resolveInFont(NewLetter &n, const PdfFont &f, std::string &why);
   void learnSpacing();
+  double usualWidth(const PdfFont &f) const;
   void place();
   double between(size_t a, size_t b) const;
   double kerning(const Slot &a, const Slot &b) const;
@@ -625,6 +626,17 @@ double Planner::between(size_t ia, size_t ib) const {
   return kerning(a, b) * em(g) + (b.kept >= 0 ? items[b.kept].lead : 0);
 }
 
+// For a letter that nothing can draw.
+double Planner::usualWidth(const PdfFont &f) const {
+  double sum = 0;
+  int n = 0;
+  for (auto &g : page_.content.glyphs) {
+    if (g.font != &f || g.text.empty() || isSpace(g.text[0])) continue;
+    if (const double w = f.info(g.code.value).width; w > 0) sum += w, n++;
+  }
+  return n ? sum / n : 500;
+}
+
 void Planner::place() {
   auto &slots = plan_.slots;
   double pen = 0;
@@ -660,6 +672,7 @@ void Planner::place() {
                                                    : 0;
   if (std::fabs(move) < 1e-5 * line_.size) move = 0;
   for (auto &s : slots) s.pos += move, s.end += move;
+  plan_.placed = true;
 }
 
 struct Neighbour {
@@ -886,6 +899,9 @@ Plan Planner::run() {
   if (!missing.empty()) {
     rankCandidates(missing);
     plan_.message = firstWhy;
+    for (auto &s : plan_.slots)
+      if (s.kept < 0 && s.fresh.source == NewLetter::Gap && !s.fresh.isSpace()) s.fresh.width = usualWidth(*opOf(s.fresh.style).font);
+    place();
     return plan_;
   }
   for (auto &s : plan_.slots)
@@ -1204,7 +1220,7 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
     ce.splices.push_back({op.begin, op.end, " " + out});
   }
 
-  updateAltText(page, line, plan, edits);
+  if (!plan.slots.empty()) updateAltText(page, line, plan, edits);
 
   for (size_t c = pc.contexts.size(); c-- > 1;) {
     ContextEdit &e = edits[c];
@@ -1247,6 +1263,15 @@ void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &rq, const Pla
     obj.replaceKey("/Contents", parts.size() == 1 ? parts[0] : QPDFObjectHandle::newArray(parts));
   }
   if (!e.fonts.empty() || !e.forms.empty()) obj.replaceKey("/Resources", extendResources(top.resources, e));
+}
+
+void eraseLine(QPDF &pdf, const PageText &page, int pageIndex, int line) {
+  EditRequest rq;
+  rq.page = pageIndex;
+  rq.line = line;
+  Plan plan;
+  plan.deleted.assign(page.lines[line].items.size(), true);
+  applyPlan(pdf, page, rq, plan, true);
 }
 
 void openPdf(QPDF &pdf, const std::string &bytes, const std::string &password) {

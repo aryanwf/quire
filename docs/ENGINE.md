@@ -17,6 +17,13 @@ PDFium draws, reads and checks. qpdf changes the file. The engine never asks PDF
 
    If any check fails, the edit is dropped and the document stays as it was.
 
+## Showing an edit while it is typed
+
+- `qc_plan_get_place` says where each letter of a plan stands, for the cursor and the selection. A letter that nothing can draw gets the usual width of its font, so it has a place too.
+- `qc_page_draw_without_line` and `qc_plan_draw_letters` make a quick picture: the page without the line, and on top of it the new letters, drawn from their outlines with FreeType. Small letters are placed on the pixel grid as PDFium does it. Nothing is checked. Blend modes, soft masks and dashed outlines are ignored, a frame that isn't a rectangle counts as its box, and a ligature of a font that isn't embedded is left out.
+- `qc_plan_check` makes the whole edit on a copy and checks it as `qc_plan_apply` would; `qc_plan_draw` then draws that copy.
+- The page without the line is a complete copy of the file, kept until the page is freed or another line is asked for. So is a checked plan.
+
 ## Unlocked copies
 
 `core/include/quire_unlock.h` reports how a file is protected and writes an unlocked copy when it is given the right password. Nothing guesses a password or works around one. A file that opens freely but has restrictions needs its owner password.

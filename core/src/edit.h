@@ -67,7 +67,8 @@ struct Plan {
   std::vector<bool> deleted;  // per item of the line
   Rect newBounds;
   double widthChange = 0;
-  double tailShift(const Line &line) const { return slots.back().end - line.end(); }
+  bool placed = false;  // the slots have positions, even if the edit isn't possible
+  double tailShift(const Line &line) const { return slots.empty() ? 0 : slots.back().end - line.end(); }
 };
 
 // Puts text into the form used for comparison: composed letters, plain spaces.
@@ -80,7 +81,26 @@ Plan planEdit(const PageText &page, const EditRequest &request, const SuppliedFo
 // their space but aren't drawn; the check uses that to isolate their ink.
 void applyPlan(QPDF &pdf, const PageText &page, const EditRequest &request, const Plan &plan, bool omitNew);
 
+// Takes all letters of a line off the page. Only for showing the page: hidden
+// replacement text stays.
+void eraseLine(QPDF &pdf, const PageText &page, int pageIndex, int line);
+
 std::string writePdf(QPDF &pdf);
+
+// Where a letter of the new line stands, in displayed points.
+struct Place {
+  Point from, to, up;
+};
+Place placeOf(const PageText &page, const EditRequest &request, const Slot &slot);
+
+// Part of a page that is pageW by pageH pixels large, in BGRX rows.
+struct Canvas {
+  int pageW, pageH, left, top;
+  uint8_t *px;
+  int w, h, stride;
+};
+// Draws the new line from the outlines of its letters over what is there. `view` shows the unedited page.
+void drawLetters(View &view, const PageText &page, const EditRequest &request, const Plan &plan, const Canvas &canvas);
 
 struct CheckReport {
   bool ok = false;

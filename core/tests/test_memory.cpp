@@ -2,6 +2,7 @@
 // from std::exception, as PDFium's own allocator does. No call may let it out,
 // and the document has to stay usable and unchanged.
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -133,6 +134,49 @@ int main(int argc, char **argv) {
     qc_plan_free(p);
     return ok;
   });
+  static std::vector<uint8_t> px(64 * 64 * 4);
+  sweep("letters", [&] {
+    const long armed = countdown;
+    countdown = -1;
+    qc_plan *p = plan(page, "Invoice sum 3457");
+    countdown = armed;
+    const bool ok = qc_plan_draw_letters(p, 612, 792, 72, 170, px.data(), 64, 64, 64 * 4) == QC_OK;
+    const bool fired = countdown == -1;
+    countdown = -1;
+    qc_plan_free(p);
+    countdown = fired ? -1 : armed;
+    return ok;
+  });
+  sweep("without line", [&] {
+    const long armed = countdown;
+    countdown = -1;
+    qc_page *fresh = nullptr;
+    CHECK(qc_page_open(d, 0, &fresh) == QC_OK);
+    countdown = armed;
+    const qc_status s = qc_page_draw_without_line(fresh, 1, 612, 792, 72, 170, px.data(), 64, 64, 64 * 4);
+    const bool fired = countdown == -1;
+    countdown = -1;
+    if (s != QC_OK) CHECK(qc_page_draw_without_line(fresh, 1, 612, 792, 72, 170, px.data(), 64, 64, 64 * 4) == QC_OK);
+    qc_page_free(fresh);
+    countdown = fired ? -1 : armed;
+    return s == QC_OK;
+  });
+  sweep("check", [&] {
+    const long armed = countdown;
+    countdown = -1;
+    const std::string before = bytes(d);
+    qc_plan *p = plan(page, "Invoice sum 3457");
+    countdown = armed;
+    const qc_status s = qc_plan_check(p);
+    const bool ok = s == QC_OK && qc_plan_draw(p, 612, 792, 72, 170, px.data(), 64, 64, 64 * 4) == QC_OK;
+    const bool fired = countdown == -1;
+    countdown = -1;
+    if (s != QC_OK) CHECK(qc_plan_draw(p, 612, 792, 72, 170, px.data(), 64, 64, 64 * 4) == QC_ERR_REFUSED);
+    CHECK(bytes(d) == before);
+    qc_plan_free(p);
+    countdown = fired ? -1 : armed;
+    return ok;
+  });
   qc_page_free(page);
   qc_doc_free(d);
 
@@ -177,6 +221,21 @@ int main(int argc, char **argv) {
     return s;
   });
   step("undo", true, [](qc_doc *d, qc_plan *) { return qc_doc_undo(d); });
+
+  const std::string other = "/tmp/quire-memory-" + std::to_string(getpid()) + ".pdf";
+  {
+    qc_doc *d = open();
+    qc_page *page = nullptr;
+    CHECK(qc_page_open(d, 0, &page) == QC_OK);
+    qc_plan *p = plan(page, "Invoice 1");
+    qc_edit_result r;
+    CHECK(qc_plan_apply(p, 0, &r) == QC_OK && qc_doc_save_file(d, other.c_str()) == QC_OK);
+    qc_plan_free(p);
+    qc_page_free(page);
+    qc_doc_free(d);
+  }
+  step("replace", true, [&](qc_doc *d, qc_plan *) { return qc_doc_replace(d, other.c_str()); });
+  unlink(other.c_str());
 
   printf("%d failures\n", failures);
   return failures != 0;

@@ -148,6 +148,85 @@ int strangers(const Picture &a, const Picture &b) {
   return n;
 }
 
+// ---- Showing an edit while it is typed ---------------------------------------------
+
+using Painter = std::function<qc_status(int pageW, int pageH, uint8_t *px, int w, int h, int stride)>;
+
+Picture paint(qc_doc *d, int page, double scale, const Painter &draw) {
+  Picture p;
+  double w = 0, h = 0;
+  qc_page_size(d, page, &w, &h, nullptr);
+  p.w = std::max(1, int(w * scale)), p.h = std::max(1, int(h * scale));
+  p.px.assign(size_t(p.w) * p.h * 4, 0x55);
+  if (draw(p.w, p.h, p.px.data(), p.w, p.h, p.w * 4) != QC_OK) p.px.clear();
+  return p;
+}
+
+// Pixels with a colour that the other picture doesn't have within a pixel, nor anything between its colours there.
+int misplaced(const Picture &a, const Picture &b) {
+  if (a.px.empty() || a.w != b.w || a.h != b.h) return 1 << 30;
+  auto alone = [](const Picture &p, const Picture &q, int x, int y) {
+    for (int c = 0; c < 3; c++) {
+      int low = 255, high = 0;
+      for (int v = std::max(0, y - 1); v <= std::min(q.h - 1, y + 1); v++)
+        for (int u = std::max(0, x - 1); u <= std::min(q.w - 1, x + 1); u++) {
+          const int k = q.px[(size_t(v) * q.w + u) * 4 + c];
+          low = std::min(low, k), high = std::max(high, k);
+        }
+      const int k = p.px[(size_t(y) * p.w + x) * 4 + c];
+      if (k < low - 40 || k > high + 40) return true;
+    }
+    return false;
+  };
+  int n = 0;
+  for (int y = 0; y < a.h; y++)
+    for (int x = 0; x < a.w; x++)
+      if (memcmp(&a.px[(size_t(y) * a.w + x) * 4], &b.px[(size_t(y) * b.w + x) * 4], 3)) n += alone(a, b, x, y) || alone(b, a, x, y);
+  return n;
+}
+
+// The quick picture of a plan has to look like the checked one, and its places have to be where the ink is.
+void checkPreview(const Doc &d, const qc_page *page, int pageIndex, int line, const char *text, const qc_edit_options *eo) {
+  qc_plan *plan = nullptr;
+  qc_plan_info pi{};
+  CHECK(qc_plan_edit(page, line, text, eo, &plan) == QC_OK && qc_plan_get_info(plan, &pi) == QC_OK);
+  const std::string before = d.bytes();
+  const qc_doc_info was = d.info();
+  qc_place place{}, last{};
+  const bool placed = pi.letter_count && qc_plan_get_place(plan, 0, &place) == QC_OK;
+  CHECK_MSG(placed || !pi.can_apply, "a possible plan without positions");
+  for (int i = 0; placed && i < pi.letter_count; i++) {
+    CHECK(qc_plan_get_place(plan, i, &place) == QC_OK);
+    CHECK(std::isfinite(place.x0 + place.y0 + place.x1 + place.y1) && std::hypot(place.up_x, place.up_y) > 0);
+    // Letters follow each other along the line, clockwise from up. Kerning can take a little back.
+    const double em = std::hypot(place.up_x, place.up_y);
+    auto along = [&](double x, double y) { return (place.up_x * y - place.up_y * x) / em; };
+    CHECK(along(place.x1 - place.x0, place.y1 - place.y0) >= 0);
+    if (i) CHECK(along(place.x0 - last.x0, place.y0 - last.y0) > -0.5 * em);
+    last = place;
+  }
+  const double scale = 3;
+  const Picture without = paint(d.d, pageIndex, scale, [&](int W, int H, uint8_t *px, int w, int h, int s) {
+    return qc_page_draw_without_line(page, line, W, H, 0, 0, px, w, h, s);
+  });
+  Picture quick = without;
+  if (placed && !without.px.empty())
+    CHECK(qc_plan_draw_letters(plan, quick.w, quick.h, 0, 0, quick.px.data(), quick.w, quick.h, quick.w * 4) == QC_OK);
+  const qc_status checked = qc_plan_check(plan);
+  CHECK(qc_plan_get_info(plan, &pi) == QC_OK && bool(pi.can_apply) == (checked == QC_OK));
+  const Picture exact = paint(d.d, pageIndex, scale, [&](int W, int H, uint8_t *px, int w, int h, int s) {
+    return qc_plan_draw(plan, W, H, 0, 0, px, w, h, s);
+  });
+  CHECK(exact.px.empty() == (checked != QC_OK));
+  if (checked == QC_OK) {
+    CHECK_MSG(!without.px.empty(), "an editable line has to come off its page");
+    const int n = misplaced(quick, exact);
+    CHECK_MSG(n <= 8, std::to_string(n) + " pixels of the quick picture are wrong");
+  }
+  CHECK_MSG(d.bytes() == before && d.info().revision == was.revision && d.info().can_undo == was.can_undo, "showing an edit changed the document");
+  qc_plan_free(plan);
+}
+
 // ---- One edit, with everything that has to hold whatever happens -------------------
 
 struct Options {
@@ -265,6 +344,7 @@ Outcome edit(Doc &d, const std::string &from, const std::string &to, Options o =
   CHECK_MSG(r.reason == QC_REASON_NONE || !pi.can_apply, "a line that isn't editable got a plan");
   CHECK_MSG(!pi.can_apply || !r.has(QC_STEP_REFUSED), "a plan with a missing letter can't be possible");
 
+  checkPreview(d, page, o.page, line, to.c_str(), &eo);
   qc_edit_result er;
   r.status = qc_plan_apply(plan, o.consent, &er);
   CHECK(r.status == er.status);
@@ -1225,6 +1305,323 @@ TEST(api_endless_page) {
     qc_page_free(p);
   }
   setrlimit(RLIMIT_AS, &old);
+}
+
+// ---- Showing an edit while it is typed ---------------------------------------------
+
+using Pixels = std::vector<uint8_t>;
+constexpr int kW = 612, kH = 792;
+
+Pixels plainDraw(qc_doc *d) {
+  Pixels px(kW * kH * 4);
+  CHECK(qc_page_draw(d, 0, kW, kH, 0, 0, px.data(), kW, kH, kW * 4, nullptr, nullptr) == QC_OK);
+  return px;
+}
+
+TEST(preview_places) {
+  for (const char *n : {"plain", "rotate90", "rotate180", "rotate270", "rotated", "state", "negative_size", "subscripts", "form"}) {
+    Doc d(read(dir + "/" + n + ".pdf"));
+    const std::string text = contains(n, "subscripts") ? "Use a1 and b2 now" : OLD;
+    Plan p(d.d, text, text + "x");
+    qc_line_info l{};
+    for (int i = 0; i < qc_page_line_count(p.page); i++) {
+      qc_page_get_line(p.page, i, &l);
+      if (text == l.text) break;
+    }
+    double x, y, u, v;
+    qc_place a{}, b{};
+    CHECK(qc_plan_get_place(p.plan, 0, &a) == QC_OK && qc_plan_get_place(p.plan, int(text.size()) - 1, &b) == QC_OK);
+    CHECK(qc_page_to_view(d.d, 0, l.baseline_x, l.baseline_y, &x, &y) == QC_OK);
+    CHECK_MSG(std::hypot(a.x0 - x, a.y0 - y) < 1e-6, n);
+    CHECK_MSG(std::fabs(std::hypot(a.up_x, a.up_y) - l.font_size) < 1e-6, n);
+    // The box of the line ends where its last letter does.
+    qc_page_to_view(d.d, 0, l.quad[2], l.quad[3], &x, &y);
+    qc_page_to_view(d.d, 0, l.quad[0], l.quad[1], &u, &v);
+    CHECK_MSG(std::fabs(std::hypot(b.x1 - a.x0, b.y1 - a.y0) - std::hypot(x - u, y - v)) < 1e-6, n);
+    qc_plan_info pi{};
+    qc_plan_get_info(p.plan, &pi);
+    CHECK(pi.letter_count == int(text.size()) + 1);
+    CHECK(qc_plan_get_place(p.plan, pi.letter_count, &a) == QC_ERR_ARGUMENT && qc_plan_get_place(p.plan, -1, &a) == QC_ERR_ARGUMENT);
+    CHECK(qc_plan_get_place(p.plan, 0, nullptr) == QC_ERR_ARGUMENT && qc_plan_get_place(nullptr, 0, &a) == QC_ERR_ARGUMENT);
+  }
+  // A raised letter has a baseline of its own, and a smaller em.
+  Doc d(read(dir + "/subscripts.pdf"));
+  Plan p(d.d, "Use a1 and b2 now", "Use a1 and b2 now!");
+  qc_place a{}, low{};
+  CHECK(qc_plan_get_place(p.plan, 4, &a) == QC_OK && qc_plan_get_place(p.plan, 5, &low) == QC_OK);
+  CHECK(std::fabs(low.y0 - a.y0 - 5) < 0.01 && std::fabs(low.up_y + 15) < 0.01 && std::fabs(a.up_y + 24) < 0.01);
+}
+
+TEST(preview_missing_letter) {
+  Doc d(read(dir + "/missing_q.pdf"));
+  d.font("serif");
+  Plan p(d.d, HAM, "HamQburg fest");
+  qc_plan_info pi{};
+  CHECK(qc_plan_get_info(p.plan, &pi) == QC_OK && !pi.can_apply && contains(pi.message, "isn't in this font") && pi.candidate_count == 1);
+  double before = 0;
+  for (int i = 0; i < pi.letter_count; i++) {
+    qc_place at{};
+    CHECK(qc_plan_get_place(p.plan, i, &at) == QC_OK && at.x1 > at.x0);
+    if (i) CHECK_MSG(std::fabs(at.x0 - before) < 2, "the letters close up around the missing one");
+    before = at.x1;
+    if (i == 3) CHECK_MSG(at.x1 - at.x0 > 0.3 * 24 && at.x1 - at.x0 < 0.9 * 24, "a sensible width");
+  }
+  // Everything but the missing letter is drawn, and nothing where it belongs.
+  Pixels px(kW * kH * 4);
+  CHECK(qc_page_draw_without_line(p.page, 1, kW, kH, 0, 0, px.data(), kW, kH, kW * 4) == QC_OK);
+  const Pixels bare = px;
+  CHECK(qc_plan_draw_letters(p.plan, kW, kH, 0, 0, px.data(), kW, kH, kW * 4) == QC_OK);
+  for (int i = 0; i < pi.letter_count; i++) {
+    qc_place at{};
+    qc_letter l{};
+    qc_plan_get_place(p.plan, i, &at), qc_plan_get_letter(p.plan, i, &l);
+    int ink = 0;
+    for (int y = int(at.y0) - 18; y < int(at.y0); y++)
+      for (int x = int(at.x0) + 2; x < int(at.x1) - 1; x++) ink += px[size_t(y * kW + x) * 4] != bare[size_t(y * kW + x) * 4];
+    CHECK_MSG((ink > 0) == (l.step != QC_STEP_REFUSED && std::string(l.text) != " "), std::to_string(i));
+  }
+  CHECK(qc_plan_check(p.plan) == QC_ERR_REFUSED);
+  CHECK(qc_plan_draw(p.plan, kW, kH, 0, 0, px.data(), kW, kH, kW * 4) == QC_ERR_REFUSED);
+  // Also where the text leaves the page or its frame. Without text there is nothing to place.
+  for (const char *n : {"narrow_page", "clipped"}) {
+    Doc e(read(dir + "/" + n + ".pdf"));
+    Plan q(e.d, "Invoice", "Invoice number 12345"), none(e.d, "Invoice", " ");
+    qc_place at{};
+    CHECK(qc_plan_get_info(q.plan, &pi) == QC_OK && !pi.can_apply && qc_plan_get_place(q.plan, pi.letter_count - 1, &at) == QC_OK);
+    CHECK(qc_plan_draw_letters(none.plan, kW, kH, 0, 0, px.data(), kW, kH, kW * 4) == QC_ERR_REFUSED);
+  }
+}
+
+TEST(preview_without_line) {
+  for (const char *n : {"plain", "form", "form_twice", "rotated", "form_field", "alt_struct", "loose_accent", "not_embedded", "signed", "q_unbalanced"}) {
+    Doc d(read(dir + "/" + n + ".pdf"));
+    const std::string bytes = d.bytes(), text = contains(n, "accent") ? "Universit`a now" : OLD;
+    const Pixels whole = plainDraw(d.d);
+    qc_page *page = nullptr;
+    CHECK(qc_page_open(d.d, 0, &page) == QC_OK);
+    for (int i = 0; i < qc_page_line_count(page); i++) {
+      qc_line_info l;
+      qc_page_get_line(page, i, &l);
+      if (text != l.text) continue;
+      Pixels px(whole.size()), again(whole.size());
+      CHECK_MSG(qc_page_draw_without_line(page, i, kW, kH, 0, 0, px.data(), kW, kH, kW * 4) == QC_OK, n);
+      int left = 0, outside = 0, gone = 0;
+      for (int y = 0; y < kH; y++)
+        for (int x = 0; x < kW; x++) {
+          const size_t at = size_t(y * kW + x) * 4;
+          double u, v;
+          qc_view_to_page(d.d, 0, x + 0.5, y + 0.5, &u, &v);
+          const double *q = l.quad, wx = q[2] - q[0], wy = q[3] - q[1], hx = q[6] - q[0], hy = q[7] - q[1];
+          const double a = ((u - q[0]) * wx + (v - q[1]) * wy) / std::hypot(wx, wy), b = ((u - q[0]) * hx + (v - q[1]) * hy) / std::hypot(hx, hy);
+          const bool in = a > -2 && a < std::hypot(wx, wy) + 2 && b > -2 && b < std::hypot(hx, hy) + 2;
+          if (in) left += px[at] < 200, gone += whole[at] < 200;
+          else outside += memcmp(&px[at], &whole[at], 4) != 0;
+        }
+      CHECK_MSG(left == 0 && gone > 100, std::string(n) + ": ink stays " + std::to_string(left));
+      CHECK_MSG(outside == 0, std::string(n) + ": something else changed " + std::to_string(outside));
+      CHECK(qc_page_draw_without_line(page, i, kW, kH, 0, 0, again.data(), kW, kH, kW * 4) == QC_OK && again == px);
+      if (i) {  // another line, and back
+        qc_page_draw_without_line(page, 0, kW, kH, 0, 0, again.data(), kW, kH, kW * 4);
+        CHECK(qc_page_draw_without_line(page, i, kW, kH, 0, 0, again.data(), kW, kH, kW * 4) == QC_OK && again == px);
+      }
+    }
+    CHECK(d.bytes() == bytes && d.info().revision == 1 && plainDraw(d.d) == whole);
+    qc_page_free(page);
+  }
+  // Lines that can't be edited don't come off.
+  for (const char *n : {"type3", "vertical", "fake_bold", "invisible", "alt_inline", "enc_locked"}) {
+    if (!exists(dir + "/" + n + ".pdf")) continue;
+    Doc d(read(dir + "/" + n + ".pdf"));
+    qc_page *page = nullptr;
+    Pixels px(kW * kH * 4);
+    CHECK(qc_page_open(d.d, 0, &page) == QC_OK);
+    int refused = 0;
+    for (int i = 0; i < qc_page_line_count(page); i++) {
+      qc_line_info l;
+      qc_page_get_line(page, i, &l);
+      if (!l.editable) refused += qc_page_draw_without_line(page, i, kW, kH, 0, 0, px.data(), kW, kH, kW * 4) == QC_ERR_REFUSED;
+    }
+    CHECK_MSG(refused > 0 && *qc_doc_last_error(d.d), n);
+    qc_page_free(page);
+  }
+}
+
+// Parts fit together and land where the whole picture has them.
+TEST(preview_parts) {
+  for (const char *n : {"plain", "rotate90", "fill_stroke"}) {
+    Doc d(read(dir + "/" + n + ".pdf"));
+    Plan p(d.d, OLD, NEW);
+    double w = 0, h = 0;
+    qc_page_size(d.d, 0, &w, &h, nullptr);
+    const int W = int(w * 3), H = int(h * 3);
+    Pixels whole(size_t(W) * H * 4, 255), parts(whole);
+    CHECK(qc_plan_draw_letters(p.plan, W, H, 0, 0, whole.data(), W, H, W * 4) == QC_OK);
+    for (int y = 0; y < H; y += 97)
+      for (int x = 0; x < W; x += 211)
+        CHECK(qc_plan_draw_letters(p.plan, W, H, x, y, &parts[(size_t(y) * W + x) * 4], std::min(211, W - x), std::min(97, H - y), W * 4) == QC_OK);
+    int off = 0, ink = 0;
+    for (size_t i = 0; i < whole.size(); i++) off += std::abs(whole[i] - parts[i]) > 2, ink += whole[i] < 100;
+    CHECK_MSG(off == 0 && ink > 1000, std::string(n) + " " + std::to_string(off));
+  }
+  // At the greatest size allowed.
+  Doc d(read(dir + "/plain.pdf"));
+  Plan p(d.d, OLD, NEW);
+  const int W = 1 << 20, H = int(W * 792.0 / 612);
+  Pixels px(400 * 400 * 4, 255);
+  CHECK(qc_plan_draw_letters(p.plan, W, H, 0, 0, px.data(), 400, 400, 1600) == QC_ERR_ARGUMENT);  // too tall
+  const int w = int(W * 612.0 / 792);
+  const int x = int((72 + 24 * 0.14) * w / 612), y = int((792 - 608) * double(W) / 792);
+  CHECK(qc_plan_draw_letters(p.plan, w, W, x, y, px.data(), 400, 400, 1600) == QC_OK);
+  CHECK_MSG(px[(200 * 400 + 200) * 4] == 0, "inside the stem of the I");
+}
+
+TEST(preview_check) {
+  Doc d(read(dir + "/plain.pdf"));
+  const std::string before = d.bytes();
+  Pixels px(kW * kH * 4), other(px.size());
+  Plan p(d.d, OLD, NEW), same(d.d, OLD, OLD), stale(d.d, OLD, "Invoice");
+  auto draw = [&](qc_plan *q, Pixels &to) { return qc_plan_draw(q, kW, kH, 0, 0, to.data(), kW, kH, kW * 4); };
+  CHECK_MSG(draw(p.plan, px) == QC_ERR_REFUSED, "not checked yet");
+  CHECK(qc_plan_check(p.plan) == QC_OK && qc_plan_check(p.plan) == QC_OK);
+  CHECK(draw(p.plan, px) == QC_OK && draw(p.plan, other) == QC_OK && px == other);
+  CHECK(qc_plan_check(same.plan) == QC_OK && draw(same.plan, other) == QC_OK && other == plainDraw(d.d));
+  CHECK(d.bytes() == before && d.info().revision == 1 && !d.info().can_undo);
+  CHECK(qc_plan_check(stale.plan) == QC_OK);
+  CHECK(p.apply() == QC_OK);
+  CHECK_MSG(plainDraw(d.d) == px, "the checked picture is the page after the edit");
+  for (qc_plan *q : {p.plan, stale.plan}) {
+    CHECK(qc_plan_check(q) == QC_ERR_STALE && draw(q, other) == QC_ERR_STALE);
+    CHECK(qc_plan_draw_letters(q, kW, kH, 0, 0, other.data(), kW, kH, kW * 4) == QC_ERR_STALE);
+  }
+  CHECK(qc_page_draw_without_line(p.page, 1, kW, kH, 0, 0, other.data(), kW, kH, kW * 4) == QC_ERR_STALE);
+  qc_place at;
+  CHECK_MSG(qc_plan_get_place(p.plan, 0, &at) == QC_OK, "positions stay readable");
+  // A plan that turns out to be impossible says so from then on.
+  Doc c(read(dir + "/shadow.pdf"));
+  Plan bad(c.d, OLD, NEW);
+  qc_plan_info pi{};
+  CHECK(qc_plan_get_info(bad.plan, &pi) == QC_OK);
+  if (pi.can_apply) {
+    CHECK(qc_plan_check(bad.plan) == QC_ERR_VERIFY && qc_plan_get_info(bad.plan, &pi) == QC_OK && !pi.can_apply && *pi.message && !pi.needs_consent);
+    CHECK(qc_plan_check(bad.plan) == QC_ERR_REFUSED && bad.apply() == QC_ERR_REFUSED && draw(bad.plan, px) == QC_ERR_REFUSED);
+  }
+  // Checking doesn't give consent.
+  Doc n(read(dir + "/neighbour.pdf"));
+  Plan far(n.d, OLD, OLD + " and more");
+  CHECK(qc_plan_check(far.plan) == QC_OK && far.apply() == QC_ERR_NEEDS_CONSENT);
+}
+
+TEST(preview_arguments) {
+  Doc d(read(dir + "/plain.pdf"));
+  Plan p(d.d, OLD, NEW);
+  CHECK(qc_plan_check(nullptr) == QC_ERR_ARGUMENT && qc_plan_check(p.plan) == QC_OK);
+  uint8_t px[64];
+  struct Args { int W, H, x, y; uint8_t *px; int w, h, stride; };
+  const int big = 2147483647;
+  for (const Args &a : {Args{kW, kH, kW - 3, 0, px, 4, 4, 16}, {kW, kH, 0, kH - 3, px, 4, 4, 16}, {kW, kH, -1, 0, px, 4, 4, 16}, {kW, kH, 0, -1, px, 4, 4, 16},
+                        {kW, kH, 0, 0, px, 4, 4, 15}, {kW, kH, 0, 0, px, 4, 4, -16}, {1 << 30, kH, 0, 0, px, 4, 4, 16}, {kW, big, 0, 0, px, 4, 4, 16},
+                        {0, kH, 0, 0, px, 4, 4, 16}, {-5, kH, 0, 0, px, 4, 4, 16}, {kW, kH, 0, 0, nullptr, 4, 4, 16}, {kW, kH, 0, 0, px, 0, 4, 16},
+                        {kW, kH, 0, 0, px, 4, -4, 16}, {kW, kH, big, 0, px, 4, 4, 16}, {1 << 20, 1 << 20, 0, 0, px, big, 1, big}}) {
+    CHECK(qc_page_draw_without_line(p.page, 1, a.W, a.H, a.x, a.y, a.px, a.w, a.h, a.stride) == QC_ERR_ARGUMENT);
+    CHECK(qc_plan_draw_letters(p.plan, a.W, a.H, a.x, a.y, a.px, a.w, a.h, a.stride) == QC_ERR_ARGUMENT);
+    CHECK(qc_plan_draw(p.plan, a.W, a.H, a.x, a.y, a.px, a.w, a.h, a.stride) == QC_ERR_ARGUMENT);
+  }
+  for (int line : {-1, 3, big}) CHECK(qc_page_draw_without_line(p.page, line, kW, kH, 0, 0, px, 4, 4, 16) == QC_ERR_ARGUMENT);
+  CHECK(qc_page_draw_without_line(nullptr, 0, kW, kH, 0, 0, px, 4, 4, 16) == QC_ERR_ARGUMENT);
+  CHECK(qc_plan_draw_letters(nullptr, kW, kH, 0, 0, px, 4, 4, 16) == QC_ERR_ARGUMENT);
+  CHECK(qc_plan_draw(nullptr, kW, kH, 0, 0, px, 4, 4, 16) == QC_ERR_ARGUMENT);
+  // Nothing is written outside the rows, not even between them.
+  Pixels guarded(40 * 30 * 4, 0x77);
+  auto intact = [&] {
+    for (int y = 0; y < 30; y++)
+      for (int x = 0; x < 160; x++)
+        if ((y < 5 || y >= 25 || x < 20 || x >= 140) && guarded[size_t(y * 160 + x)] != 0x77) return false;
+    return true;
+  };
+  for (int x = 60; x < 260; x += 7) {
+    CHECK(qc_page_draw_without_line(p.page, 1, kW, kH, x, 175, &guarded[5 * 160 + 20], 30, 20, 160) == QC_OK && intact());
+    CHECK(qc_plan_draw_letters(p.plan, kW, kH, x, 175, &guarded[5 * 160 + 20], 30, 20, 160) == QC_OK && intact());
+    CHECK(qc_plan_draw(p.plan, kW, kH, x, 175, &guarded[5 * 160 + 20], 30, 20, 160) == QC_OK && intact());
+  }
+}
+
+TEST(preview_order_of_freeing) {
+  const std::string bytes = read(dir + "/form_field.pdf");
+  Pixels px(kW * kH * 4);
+  auto use = [&](Plan &p) {
+    CHECK(qc_page_draw_without_line(p.page, 0, kW, kH, 0, 0, px.data(), kW, kH, kW * 4) == QC_OK);
+    CHECK(px[((kH - 350) * kW + 350) * 4] == 0);  // the field is drawn
+    CHECK(qc_plan_check(p.plan) == QC_OK && qc_plan_draw(p.plan, kW, kH, 0, 0, px.data(), kW, kH, kW * 4) == QC_OK);
+    CHECK(px[((kH - 350) * kW + 350) * 4] == 0);
+  };
+  {
+    Doc d(bytes);
+    Plan p(d.d, OLD, NEW);
+    use(p);
+    qc_page_free(p.page);
+    p.page = nullptr;
+    CHECK(qc_plan_draw_letters(p.plan, kW, kH, 0, 0, px.data(), kW, kH, kW * 4) == QC_OK && p.apply() == QC_OK);
+  }
+  auto *d = new Doc(bytes);
+  auto *p = new Plan(d->d, OLD, NEW);
+  use(*p);
+  delete d;
+  delete p;
+}
+
+TEST(api_replace) {
+  const std::string path = "/tmp/quire-replace-" + std::to_string(getpid()) + ".pdf";
+  auto put = [&](const std::string &b) { std::ofstream(path, std::ios::binary) << b; };
+  Doc d(read(dir + "/plain.pdf")), e(read(dir + "/plain.pdf"));
+  const std::string first = d.bytes();
+  CHECK(Plan(e.d, OLD, NEW).apply() == QC_OK && qc_doc_save_file(e.d, path.c_str()) == QC_OK);
+  CHECK(Plan(d.d, OLD, "Invoice 1").apply() == QC_OK);
+  const std::string second = d.bytes();
+  CHECK(Plan(d.d, "Invoice 1", "Invoice 2").apply() == QC_OK && qc_doc_undo(d.d) == QC_OK && d.info().can_redo);
+  Plan old(d.d, "Invoice 1", "Invoice 120");
+  const int revision = d.info().revision;
+  CHECK(qc_doc_replace(d.d, path.c_str()) == QC_OK && d.bytes() == e.bytes());
+  CHECK(d.info().revision == revision + 1 && d.info().can_undo && !d.info().can_redo);
+  CHECK(old.apply() == QC_ERR_STALE && rows(d.d, 0)[1].text == NEW);
+  CHECK(qc_doc_undo(d.d) == QC_OK && d.bytes() == second && qc_doc_redo(d.d) == QC_OK && d.bytes() == e.bytes());
+  CHECK(Plan(d.d, NEW, OLD).apply() == QC_OK);
+  for (int i = 0; i < 3; i++) CHECK(qc_doc_undo(d.d) == QC_OK);
+  CHECK(d.bytes() == first && !d.info().can_undo);
+
+  // Whatever isn't another state of this document leaves it alone.
+  CHECK(Plan(d.d, OLD, NEW).apply() == QC_OK && qc_doc_undo(d.d) == QC_OK);
+  auto refused = [&](qc_status want, const char *what) {
+    const qc_doc_info was = d.info();
+    const qc_status s = qc_doc_replace(d.d, path.c_str());
+    CHECK_MSG(s == want, std::string(what) + " " + std::to_string(s));
+    CHECK_MSG(d.bytes() == first && d.info().revision == was.revision && d.info().can_redo && !d.info().can_undo, what);
+  };
+  put(read(dir + "/form_two_pages.pdf")), refused(QC_ERR_REFUSED, "another number of pages");
+  put(read(dir + "/rotate90.pdf")), refused(QC_ERR_REFUSED, "another size");
+  put("hello"), refused(QC_ERR_FILE, "not a PDF");
+  put(""), refused(QC_ERR_FILE, "empty");
+  put(first.substr(0, first.size() / 3)), refused(QC_ERR_FILE, "cut off");
+  if (exists(dir + "/enc_rc4.pdf")) put(read(dir + "/enc_rc4.pdf")), refused(QC_ERR_PASSWORD, "locked with a password");
+  if (exists(dir + "/enc_locked.pdf")) put(read(dir + "/enc_locked.pdf")), refused(QC_ERR_REFUSED, "no changes allowed");
+  unlink(path.c_str());
+  refused(QC_ERR_FILE, "missing");
+  CHECK(qc_doc_replace(d.d, "/tmp") == QC_ERR_FILE);
+  CHECK(qc_doc_replace(d.d, nullptr) == QC_ERR_ARGUMENT && qc_doc_replace(nullptr, path.c_str()) == QC_ERR_ARGUMENT);
+
+  put(first);
+  qc_doc *view = nullptr;
+  CHECK(qc_doc_open_to_view(path.c_str(), nullptr, 1, &view) == QC_OK && qc_doc_replace(view, path.c_str()) == QC_ERR_REFUSED);
+  qc_doc_free(view);
+  if (exists(dir + "/enc_locked.pdf")) {
+    Doc locked(read(dir + "/enc_locked.pdf"));
+    CHECK(qc_doc_replace(locked.d, path.c_str()) == QC_ERR_REFUSED && locked.info().revision == 1);
+  }
+  if (exists(dir + "/enc_rc4.pdf")) {
+    Doc same(read(dir + "/enc_rc4.pdf"), "user"), other(read(dir + "/enc_rc4.pdf"), "user");
+    CHECK(Plan(other.d, OLD, NEW).apply() == QC_OK && qc_doc_save_file(other.d, path.c_str()) == QC_OK);
+    CHECK_MSG(qc_doc_replace(same.d, path.c_str()) == QC_OK && same.bytes() == other.bytes(), "with the same password");
+  }
+  unlink(path.c_str());
 }
 
 TEST(api_clear_fonts) {
