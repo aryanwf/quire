@@ -9,7 +9,7 @@ final class DocumentHandle: @unchecked Sendable {
     init(_ pointer: OpaquePointer) { self.pointer = pointer }
 
     deinit {
-        let pointer = pointer
+        nonisolated(unsafe) let pointer = pointer
         EngineQueue.shared.cleanUp { qc_doc_free(pointer) }
     }
 }
@@ -24,7 +24,8 @@ final class PageHandle: @unchecked Sendable {
     }
 
     deinit {
-        let pointer = pointer, document = document
+        nonisolated(unsafe) let pointer = pointer
+        let document = document
         EngineQueue.shared.cleanUp { withExtendedLifetime(document) { qc_page_free(pointer) } }
     }
 }
@@ -39,7 +40,8 @@ final class PlanHandle: @unchecked Sendable {
     }
 
     deinit {
-        let pointer = pointer, document = document
+        nonisolated(unsafe) let pointer = pointer
+        let document = document
         EngineQueue.shared.cleanUp { withExtendedLifetime(document) { qc_plan_free(pointer) } }
     }
 }

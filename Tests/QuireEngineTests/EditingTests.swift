@@ -53,7 +53,7 @@ final class EditingTests: EngineTestCase {
 
         let saved = folder.appendingPathComponent("letter.pdf")
         try await document.save(to: saved)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains("partial") }, [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix(".") }, [])
         let reopened = try await QuireEngine(fonts: appFonts()).openDocument(saved)
         let line = try await line("Invoice total 345", in: reopened)
         XCTAssertEqual(line.fontName, "InstrumentSans-Regular")
@@ -135,6 +135,9 @@ final class EditingTests: EngineTestCase {
             _ = try await stranger.apply(plan)
             XCTFail("A plan must not reach another document")
         } catch {}
+        let fresh = try await line("Due within thirty days", in: document), same = try await open("letter.pdf")
+        _ = try await same.apply(same.plan(self.line("Invoice total 120", in: same), text: "Invoice 120"))
+        await assertThrows(.outOfDate) { try await same.plan(fresh, text: "Due") }
     }
 
     func testAsksBeforeCoveringOtherContent() async throws {

@@ -68,11 +68,11 @@ final class UnlockTests: EngineTestCase {
     func testRemovesLeftovers() throws {
         let inner = folder.appendingPathComponent("A/Working")
         try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
-        for name in [".quire-unlock-0001", "Keep.pdf"] { try Data("x".utf8).write(to: inner.appendingPathComponent(name)) }
+        for name in [".quire-unlock-0123456789abcdef", ".quire-save-a1B2c3", ".quire-unlock-mine.pdf", "Keep.pdf"] { try Data("x".utf8).write(to: inner.appendingPathComponent(name)) }
         PDFUnlocker.removeLeftovers(in: folder, from: Date(timeIntervalSinceNow: -3600))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inner.path).count, 2, "a copy being written now stays")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inner.path).count, 4, "a copy being written now stays")
         PDFUnlocker.removeLeftovers(in: folder, from: Date(timeIntervalSinceNow: 60))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inner.path), ["Keep.pdf"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inner.path).sorted(), [".quire-unlock-mine.pdf", "Keep.pdf"])
         PDFUnlocker.removeLeftovers(in: folder.appendingPathComponent("missing"), from: Date())
     }
 }

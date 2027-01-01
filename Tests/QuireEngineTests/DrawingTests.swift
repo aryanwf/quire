@@ -29,16 +29,31 @@ final class DrawingTests: EngineTestCase {
         XCTAssertEqual(least.width, 1)
     }
 
+    func testPagesOfAbsurdShapes() async throws {
+        for name in ["tall", "wide", "thin", "huge"] {
+            let document = try await open("size-\(name).pdf")
+            XCTAssertEqual(document.pageSizes, [CGSize(width: 612, height: 792)], name)
+            _ = try? await document.renderPage(0, pixelWidth: 1206)
+            _ = try? await document.renderRegion(CGRect(x: 0, y: 0, width: 10, height: 10), ofPage: 0, pixelWidth: 1206)
+            _ = try? await document.page(0)
+            _ = try? await document.line(at: CGPoint(x: 1, y: 1), onPage: 0)
+        }
+        let long = try await open("size-long.pdf")
+        let image = try await long.renderPage(0, pixelWidth: 1206)
+        XCTAssertLessThanOrEqual(image.height, 16_384)
+    }
+
     func testRegionsFitTogether() async throws {
         let document = try await open("letter.pdf")
         let whole = try await document.renderPage(0, pixelWidth: 1224)
         let left = try await document.renderRegion(CGRect(x: 0, y: 100, width: 300, height: 300), ofPage: 0, pixelWidth: 1224)
         let right = try await document.renderRegion(CGRect(x: 300, y: 100, width: 300, height: 300), ofPage: 0, pixelWidth: 1224)
         let expected = try XCTUnwrap(whole.cropping(to: CGRect(x: 0, y: 100, width: 600, height: 300))).pixels
+        let first = left.pixels, second = right.pixels
         var joined: [UInt8] = []
         for row in 0..<300 {
-            joined += left.pixels[row * 1200..<(row + 1) * 1200]
-            joined += right.pixels[row * 1200..<(row + 1) * 1200]
+            joined += first[row * 1200..<(row + 1) * 1200]
+            joined += second[row * 1200..<(row + 1) * 1200]
         }
         XCTAssertTrue(joined == expected)
         XCTAssertGreaterThan(left.inkedPixels, 100)
@@ -50,7 +65,7 @@ final class DrawingTests: EngineTestCase {
         XCTAssertEqual(deep.width, 1000)
         let corner = try await document.renderRegion(CGRect(x: 500, y: 700, width: 1000, height: 1000), ofPage: 0, pixelWidth: 612)
         XCTAssertEqual([corner.width, corner.height], [112, 92])
-        for region in [CGRect(x: 5000, y: 0, width: 10, height: 10), CGRect(x: 0, y: 0, width: 0, height: 0), .null, .infinite] {
+        for region in [CGRect(x: 5000, y: 0, width: 10, height: 10), CGRect(x: 0, y: 0, width: 0, height: 0), .null, .infinite, CGRect(x: Double.nan, y: 0, width: 9, height: 9)] {
             _ = try? await document.renderRegion(region, ofPage: 0, pixelWidth: 612)
         }
     }

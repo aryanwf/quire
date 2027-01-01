@@ -52,6 +52,8 @@ private struct PlainLineEditor: View {
     @State private var text = ""
     @State private var options = EditOptions()
     @State private var plan: EditPlan?
+    /// What the plan was made for.
+    @State private var planned: Draft?
     @State private var state: EditingState?
     @State private var problem: String?
     @State private var isWorking = false
@@ -90,7 +92,7 @@ private struct PlainLineEditor: View {
                     Button("Apply") {
                         if plan?.requiredConsent.isEmpty == false { isAskingConsent = true } else { apply([]) }
                     }
-                    .disabled(plan?.canApply != true || plan?.text != text || text == line.text || isWorking)
+                    .disabled(plan?.canApply != true || planned != draft || text == line.text || isWorking)
                 }
             }
             .confirmationDialog("Apply anyway?", isPresented: $isAskingConsent, titleVisibility: .visible) {
@@ -106,8 +108,10 @@ private struct PlainLineEditor: View {
             #endif
             state = try? await editor.state()
         }
-        .task(id: Draft(text: text, anchor: options.anchor, match: options.match)) { await makePlan() }
+        .task(id: draft) { await makePlan() }
     }
+
+    private var draft: Draft { Draft(text: text, anchor: options.anchor, match: options.match) }
 
     private struct Draft: Equatable {
         let text: String
@@ -151,12 +155,14 @@ private struct PlainLineEditor: View {
 
     private func makePlan() async {
         guard line.isEditable, !text.isEmpty else { return }
+        let draft = draft
         do {
             // Waits for a pause in typing.
             try await Task.sleep(for: .milliseconds(200))
             let result = try await editor.plan(line, text: text, options: options)
             try Task.checkCancellation()
             plan = result
+            planned = draft
             problem = nil
         } catch is CancellationError {
         } catch {
@@ -166,7 +172,7 @@ private struct PlainLineEditor: View {
     }
 
     private func apply(_ consent: EditConsent) {
-        guard let plan else { return }
+        guard let plan, planned == draft else { return }
         change({ _ = try await editor.apply(plan, accepting: consent) }, takeBack: editor.undo)
     }
 

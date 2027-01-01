@@ -52,6 +52,7 @@ struct EditableLine: Identifiable, Equatable, Sendable {
 
     /// The position in `EditablePage.lines`. Valid until the next change.
     let id: Int
+    let document: UUID
     let page: Int
     let revision: Int
     let text: String

@@ -89,13 +89,13 @@ class Pdf:
             f"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+{name} /FirstChar 32 /LastChar 126 /Widths [{size}] "
             f"/Encoding /WinAnsiEncoding /FontDescriptor {descriptor} 0 R >>")
 
-    def finish(self, pages, fonts, extra=""):
+    def finish(self, pages, fonts, extra="", size="612 792"):
         tree = len(self.objects) + 2 * len(pages) + 1
         resources = "<< /Font << %s >> >>" % " ".join(f"/{name} {number} 0 R" for name, number in fonts.items())
         kids = []
         for page in pages:
             content = self.stream(page.encode("latin-1"))
-            kids.append(self.add(f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 612 792] {extra} /Resources {resources} /Contents {content} 0 R >>"))
+            kids.append(self.add(f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {size}] {extra} /Resources {resources} /Contents {content} 0 R >>"))
         self.add(f"<< /Type /Pages /Count {len(kids)} /Kids [{' '.join(f'{kid} 0 R' for kid in kids)}] >>")
         root = self.add(f"<< /Type /Catalog /Pages {tree} 0 R >>")
         out, offsets = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), []
@@ -117,12 +117,12 @@ def text(font, size, x, y, words):
 LINES = ["Invoice total 120", "Due within thirty days", "Thank you for reading"]
 
 
-def letter(extra="", name="InstrumentSans-Regular", lock=None, drawing=""):
+def letter(extra="", name="InstrumentSans-Regular", lock=None, drawing="", size="612 792"):
     pdf = Pdf(lock)
     fonts = {"F1": pdf.font("InstrumentSans-Regular.ttf", name, "".join(LINES) + "345"), "F2": pdf.font("InstrumentSerif-Regular.ttf", "InstrumentSerif-Regular", "Statement")}
     page = drawing + "0 g\n" + text("F2", 30, 72, 700, "Statement")
     page += "".join(text("F1", 14, 72, 640 - 40 * i, line) for i, line in enumerate(LINES))
-    return pdf.finish([page], fonts, extra)
+    return pdf.finish([page], fonts, extra, size)
 
 
 def long(count):
@@ -143,6 +143,10 @@ out.mkdir(parents=True, exist_ok=True)
 (out / "rotated.pdf").write_bytes(letter("/Rotate 90 /CropBox [36 36 576 756]"))
 # Something to run into, to the right of the first line.
 (out / "obstacle.pdf").write_bytes(letter(drawing="0.9 0.6 0.6 rg 200 630 60 30 re f\n"))
+for name, size in {"tall": "1 1" + "0" * 20 + ".0", "wide": "1" + "0" * 20 + ".0 1", "thin": "0." + "0" * 17 + "1 792",
+                   "huge": f"1{'0' * 32}.0 1{'0' * 32}.0", "long": "20 14000"}.items():
+    (out / f"size-{name}.pdf").write_bytes(letter(size=size))
+(out / "few-letters.ttf").write_bytes(cut("InstrumentSans-Regular.ttf", "Invoice total"))
 # The same file under a name that no font has.
 (out / "unknown-font.pdf").write_bytes(letter(name="Nowhere-Regular"))
 (out / "locked.pdf").write_bytes(letter(lock=Lock("open sesame", "owner")))

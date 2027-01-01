@@ -72,11 +72,15 @@ extension CGImage {
     var pixels: [UInt8] {
         #if canImport(CoreGraphics)
         guard let data = dataProvider?.data as Data? else { return [] }
-        return (0..<height).flatMap { data[$0 * bytesPerRow..<$0 * bytesPerRow + width * 4] }
+        let bytes = [UInt8](data)
+        return (0..<height).flatMap { bytes[$0 * bytesPerRow..<$0 * bytesPerRow + width * 4] }
         #else
         return bytes
         #endif
     }
 
-    var inkedPixels: Int { stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] < 128 }.count }
+    var inkedPixels: Int {
+        let pixels = pixels
+        return stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] < 128 }.count
+    }
 }

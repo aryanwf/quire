@@ -26,6 +26,9 @@ final class FontLibrary: Sendable {
         providers = [imported] + others
     }
 
+    /// Changes when the user imports or removes a font.
+    var version: Int { imported.version }
+
     func faces() -> [FontFace] { providers.flatMap { $0.faces() } }
 
     func data(for face: FontFace) throws -> Data {
@@ -123,6 +126,9 @@ final class FontFolder: FontProvider, @unchecked Sendable {
     let origin: FontFace.Origin
     private let lock = NSLock()
     private var known: [Entry]?
+    private var changes = 0
+
+    var version: Int { lock.withLock { changes } }
 
     init(_ folder: URL, origin: FontFace.Origin) {
         self.folder = folder
@@ -152,32 +158,55 @@ final class FontFolder: FontProvider, @unchecked Sendable {
         let faces = try FontFile.all(in: data).map { try $0.face(origin: origin) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let isFont = ["ttf", "otf", "ttc", "otc"].contains(source.pathExtension.lowercased())
-        // A newer import replaces fonts of the same name, so that a name always means one file.
-        for entry in entries() where faces.contains(where: { $0.postScriptName == entry.face.postScriptName }) {
-            try? FileManager.default.removeItem(at: entry.file)
-        }
-        try data.write(to: folder.appendingPathComponent("\(UUID().uuidString).\(isFont ? source.pathExtension : "ttf")"), options: .atomic)
-        lock.withLock { known = nil }
+        defer { reload() }
+        let older = Dictionary(grouping: files().flatMap(Self.names(in:)), by: \.file)
+        let file = folder.appendingPathComponent("\(UUID().uuidString).\(isFont ? source.pathExtension : "ttf")")
+        try data.write(to: file, options: .atomic)
+        // Older files with nothing but the same fonts have no use any more. The newest of a name counts.
+        let added = Set(faces.map(\.postScriptName))
+        for (file, names) in older where added.isSuperset(of: names.map(\.name)) { try? FileManager.default.removeItem(at: file) }
         return faces
     }
 
     /// Removes the file, with every font in it.
     func remove(_ face: FontFace) throws {
         guard let entry = entries().first(where: { $0.face == face }) else { return }
+        defer { reload() }
         try FileManager.default.removeItem(at: entry.file)
-        lock.withLock { known = nil }
+    }
+
+    private func reload() {
+        lock.withLock {
+            known = nil
+            changes += 1
+        }
+    }
+
+    /// Newest first.
+    private func files() -> [URL] {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey]
+        let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []
+        return found.filter { ["ttf", "otf", "ttc", "otc"].contains($0.pathExtension.lowercased()) }
+            .map { file in (file, (try? file.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast) }
+            .sorted { ($1.1, $0.0.lastPathComponent) < ($0.1, $1.0.lastPathComponent) }
+            .map(\.0)
+    }
+
+    private static func names(in file: URL) -> [(file: URL, name: String)] {
+        guard let data = try? Data(contentsOf: file), let fonts = try? FontFile.all(in: data) else { return [] }
+        return fonts.compactMap { font in (try? font.face(origin: .imported)).map { (file, $0.postScriptName) } }
     }
 
     private func entries() -> [Entry] {
         lock.withLock {
             if let known { return known }
-            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-            let found = files.filter { ["ttf", "otf", "ttc", "otc"].contains($0.pathExtension.lowercased()) }
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            var names = Set<String>()
+            let found = files()
                 .flatMap { file -> [Entry] in
                     guard let data = try? Data(contentsOf: file), let fonts = try? FontFile.all(in: data) else { return [] }
                     return fonts.compactMap { font in (try? font.face(origin: origin)).map { Entry(face: $0, file: file) } }
                 }
+                .filter { names.insert($0.face.postScriptName).inserted }
             known = found
             return found
         }

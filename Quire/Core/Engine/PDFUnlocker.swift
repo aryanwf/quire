@@ -174,12 +174,12 @@ enum PDFUnlocker {
         }
     }
 
-    /// If the app is closed while a copy is being written, a file with unlocked content stays behind. Call this at
-    /// launch for every folder that copies are written to. Files from after `launch` are left alone.
+    /// If the app is closed while a copy or a document is being written, a hidden file with its content stays behind.
+    /// Call this at launch for every folder that is written to. Files from after `launch` are left alone.
     static func removeLeftovers(in folder: URL, from launch: Date) {
         let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
         while let file = files?.nextObject() as? URL {
-            guard file.lastPathComponent.hasPrefix(".quire-unlock-"),
+            guard file.lastPathComponent.range(of: "^\\.quire-(unlock-[0-9a-f]{16}|save-[A-Za-z0-9]{6})$", options: .regularExpression) != nil,
                   let changed = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   changed < launch else { continue }
             try? FileManager.default.removeItem(at: file)

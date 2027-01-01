@@ -45,7 +45,10 @@ final class EngineQueue: @unchecked Sendable {
                 add(Job(
                     priority: priority,
                     flag: flag,
-                    run: { continuation.resume(with: Result { try work(flag) }) },
+                    run: {
+                        if flag.isCancelled { return continuation.resume(throwing: CancellationError()) }
+                        continuation.resume(with: Result { try work(flag) })
+                    },
                     abandon: { continuation.resume(throwing: CancellationError()) }
                 ))
             }
@@ -89,7 +92,7 @@ final class EngineQueue: @unchecked Sendable {
 extension Thread {
     /// Secondary threads get 512 KB of stack on iOS. PDF files nest, and the engine is tested with the 8 MB that
     /// a main thread has.
-    static func startEngineThread(named name: String, _ body: @escaping () -> Void) {
+    static func startEngineThread(named name: String, _ body: @escaping @Sendable () -> Void) {
         let thread = Thread(block: body)
         thread.name = name
         thread.stackSize = 8 << 20

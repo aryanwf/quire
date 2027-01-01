@@ -24,13 +24,16 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     let pageSizes: [CGSize]
     var textEditor: (any TextEditor)? { self }
 
+    private let id = UUID()
     private let handle: DocumentHandle
     private let fonts: FontLibrary
     private var document: OpaquePointer { handle.pointer }
 
     // Used only on the engine's thread.
     private var openPages: [(index: Int, page: PageHandle)] = []
+    /// By the engine's number for them.
     private var suppliedFonts: [FontFace] = []
+    private var suppliedVersion = 0
 
     /// On the engine's thread.
     fileprivate init(_ url: URL, fonts: FontLibrary) throws {
@@ -53,8 +56,9 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         }
         pageSizes = (0..<info.page_count).map { index in
             var width = 0.0, height = 0.0
-            guard qc_page_size(pointer, index, &width, &height, nil) == QC_OK,
-                  width.isFinite, height.isFinite, width > 0, height > 0 else { return CGSize(width: 612, height: 792) }
+            let sizes = 0.01...1_000_000.0, shapes = 0.0001...10_000.0
+            guard qc_page_size(pointer, index, &width, &height, nil) == QC_OK, sizes.contains(width), sizes.contains(height),
+                  shapes.contains(width / height) else { return CGSize(width: 612, height: 792) }
             return CGSize(width: width, height: height)
         }
     }
@@ -77,8 +81,9 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
               size.height / size.width * Double(pixelWidth) <= Double(DrawingLimits.pageSide) else { throw failure }
         let page = pixelSize(of: size, width: pixelWidth)
         let whole = CGRect(x: 0, y: 0, width: page.width, height: page.height)
+        guard [region.origin.x, region.origin.y, region.size.width, region.size.height].allSatisfy({ abs($0) < 1e9 }) else { throw failure }
         let part = region.integral.intersection(whole)
-        guard !part.isEmpty, part.width * part.height <= Double(DrawingLimits.regionPixels) else { throw failure }
+        guard !part.isEmpty, part.width <= 32_000, part.height <= 32_000, part.width * part.height <= Double(DrawingLimits.regionPixels) else { throw failure }
         // A letter that is cut by the edge is smoothed differently, which would show between two regions.
         let drawn = part.insetBy(dx: -48, dy: -48).intersection(whole)
         let image = try await draw(
@@ -108,11 +113,11 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     }
 
     private func pixelSize(of size: CGSize, width: Int) -> (width: Int, height: Int) {
-        (width, max(1, Int((Double(width) * size.height / size.width).rounded())))
+        (width, Int(min(max(Double(width) * size.height / size.width, 1), Double(DrawingLimits.pageSide)).rounded()))
     }
 
     private func pageSize(_ index: Int) throws -> CGSize {
-        guard pageSizes.indices.contains(index) else { throw DocumentError.unreadable("page \(index + 1) doesn't exist") }
+        guard pageSizes.indices.contains(index) else { throw DocumentError.unreadable("there is no such page") }
         return pageSizes[index]
     }
 
@@ -175,7 +180,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
             reason: LineRefusalReason(info.reason), explanation: String(engine: info.detail)
         )
         return EditableLine(
-            id: number, page: index, revision: try currentState().revision, text: String(engine: info.text),
+            id: number, document: id, page: index, revision: try currentState().revision, text: String(engine: info.text),
             bounds: shown(info.bounds, onPage: index), corners: corners,
             baselineStart: shown(info.baseline_x, info.baseline_y, onPage: index),
             angle: atan2(corners[1].y - corners[0].y, corners[1].x - corners[0].x) * 180 / .pi,
@@ -227,12 +232,18 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     }
 
     private func makePlan(_ line: EditableLine, text: String, options: EditOptions, cancelled: () -> Bool) throws -> EditPlan {
-        guard line.revision == (try currentState().revision) else { throw EngineError.outOfDate }
+        guard line.document == id, line.revision == (try currentState().revision) else { throw EngineError.outOfDate }
         if let refusal = line.refusal { throw EngineError.refused(refusal.explanation) }
         // C text ends at the first NUL, which would silently cut the line short.
         guard !text.unicodeScalars.contains("\0") else { throw EngineError.refused("The new text contains an unknown letter.") }
         let page = try openPage(line.page)
 
+        // After an import or removal, start again with what is there now.
+        if suppliedVersion != fonts.version {
+            try check(qc_doc_clear_fonts(document))
+            suppliedFonts = []
+            suppliedVersion = fonts.version
+        }
         supply(fonts.fullVersions(of: line.fontName))
         if let match = options.match, supply([match]) == 0, !suppliedFonts.contains(match) {
             throw EngineError.unusableFont("\(match.fullName) can't be used.")

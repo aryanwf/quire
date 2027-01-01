@@ -25,6 +25,7 @@ struct FontFace: Identifiable, Hashable, Sendable {
 
 /// Reads the tables of a TrueType or OpenType font. Imported files can hold anything, so every offset is checked.
 struct FontFile {
+    /// Parts of the file they were read from, not copies.
     private let tables: [String: Data]
 
     init(tables: [String: Data]) throws {
@@ -59,13 +60,16 @@ struct FontFile {
     private init(data: Data, at start: Int) throws {
         let bad = EngineError.unusableFont("This isn't a TrueType or OpenType font.")
         guard let kind = data.tag(at: start), ["\u{0}\u{1}\u{0}\u{0}", "OTTO", "true"].contains(kind),
-              let count = data.u16(at: start + 4) else { throw bad }
-        var tables: [String: Data] = [:]
+              let count = data.u16(at: start + 4), count <= 200 else { throw bad }
+        var tables: [String: Data] = [:], total = 0
         for index in 0..<count {
             let record = start + 12 + index * 16
             guard let tag = data.tag(at: record), let offset = data.u32(at: record + 8), let length = data.u32(at: record + 12),
                   offset + length <= data.count else { throw bad }
-            tables[tag] = data.subdata(in: offset..<offset + length)
+            // Tables that overlap could make a small file unfold into gigabytes.
+            total += length
+            guard total <= data.count else { throw bad }
+            tables[tag] = data[offset..<offset + length]
         }
         try self.init(tables: tables)
     }
@@ -121,7 +125,7 @@ struct FontFile {
                   let length = table.u16(at: record + 8), let offset = table.u16(at: record + 10) else { continue }
             let start = strings + offset
             guard start + length <= table.count else { continue }
-            let bytes = table.subdata(in: start..<start + length)
+            let bytes = Data(table.dropFirst(start).prefix(length))
             let text: String?, rank: Int
             switch platform {
             case 0, 3: (text, rank) = (String(data: bytes, encoding: .utf16BigEndian), language == 0x409 ? 3 : 1)
@@ -146,11 +150,11 @@ struct FontFile {
     }
 }
 
-/// Big-endian numbers. Only for data whose indices start at 0.
+/// Big-endian numbers, by their distance from the start of the data.
 private extension Data {
     func u16(at offset: Int) -> Int? {
         guard offset >= 0, offset + 2 <= count else { return nil }
-        return Int(self[offset]) << 8 | Int(self[offset + 1])
+        return Int(self[startIndex + offset]) << 8 | Int(self[startIndex + offset + 1])
     }
 
     func u32(at offset: Int) -> Int? {
@@ -160,7 +164,7 @@ private extension Data {
 
     func tag(at offset: Int) -> String? {
         guard offset >= 0, offset + 4 <= count else { return nil }
-        return String(String.UnicodeScalarView(self[offset..<offset + 4].map { Unicode.Scalar($0) }))
+        return String(String.UnicodeScalarView(self[startIndex + offset..<startIndex + offset + 4].map { Unicode.Scalar($0) }))
     }
 
     mutating func append16(_ value: Int) { append(contentsOf: [UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value)]) }
