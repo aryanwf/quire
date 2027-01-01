@@ -1138,6 +1138,61 @@ static void sabotage() {
     Object image = last(pdf).getKey("/AP").getKey("/N").getDict().getKey("/Resources").getKey("/XObject").getKey("/Im");
     image.replaceStreamData(std::string(4800, '\x80'), Object::newNull(), Object::newNull());
   });
+  // Small things that somebody would see.
+  auto inner = [&](QPDF &pdf) {
+    Object look = last(pdf).getKey("/AP").getKey("/N"), forms = look.getDict().getKey("/Resources").getKey("/XObject");
+    return forms.isDictionary() && forms.hasKey("/X") ? forms.getKey("/X") : look;
+  };
+  auto put = [](Object look, const std::string &s) { look.replaceStreamData(s, Object::newNull(), Object::newNull()); };
+  auto placed = [&](const std::string &matrix) { return [&, matrix](QPDF &pdf) { put(inner(pdf), "q " + matrix + " cm " + data(inner(pdf)) + " Q"); }; };
+  auto dimmed = [&](const char *opacity) {
+    return [&, opacity](QPDF &pdf) {
+      Object state = last(pdf).getKey("/AP").getKey("/N").getDict().getKey("/Resources").getKey("/ExtGState").getKey("/G");
+      for (const char *key : {"/CA", "/ca"}) state.replaceKey(key, Object::newReal(opacity));
+    };
+  };
+  // Takes out what stands between the beginning of a line and the next one, counted from the end.
+  auto without = [&](const std::string &ending, int lines) {
+    return [&, ending, lines](QPDF &pdf) {
+      std::string s = data(inner(pdf));
+      size_t to = s.rfind(ending), from = to;
+      if (!check(to != std::string::npos, "the look has " + ending)) return;
+      for (int i = 0; i < lines; i++) from = s.rfind('\n', from - 1);
+      put(inner(pdf), s.erase(from, to - from));
+    };
+  };
+  const std::vector<Change> thin = {add(M(QC_MARK_ARROW, "x", {{40, 60}, {200, 130}}, 0xE03020, 1))}, fine = {add(M(QC_MARK_INK, "x", wave(30, 120), 0x1F4FD8, 1))};
+  Points dotted = wave(30, 120);
+  dotted.push_back({200, 130});
+  caught("half the head of a thin arrow", thin, without("\nS\n", 1));
+  caught("a thin line that is a tenth too thin", fine, edit("1 w", "0.9 w"));
+  caught("a thin line that is a tenth too wide", fine, edit("1 w", "1.1 w"));
+  caught("a thin line that is too pale", fine, dimmed("0.9"));
+  caught("a thin line half a point away", fine, placed("1 0 0 1 0 0.5"));
+  caught("a missing dot", {add(M(QC_MARK_INK, "x", dotted, 0x1F4FD8, 1).strokes({40, 1}))}, without("\nS\n", 2));
+  caught("red for green", fine, edit("0.12157 0.30981 0.84706", "0.30981 0.12157 0.84706"));
+  caught("a note without its last line", note, without("\nS\n", 2));
+  caught("a smaller rectangle", {add(M(QC_MARK_RECTANGLE, "x", {{40, 60}, {200, 130}}, 0xE03020, 2))}, placed("0.99383 0 0 0.9863 0.99 1.5"));
+  Points rows = quad(30, 42, 190, 56);
+  for (auto &p : quad(30, 60, 120, 74)) rows.push_back(p);
+  const std::vector<Change> passage = {add(M(QC_MARK_HIGHLIGHT, "x", rows, 0xFFE14D))}, block = {add(M(QC_MARK_HIGHLIGHT, "x", quad(30, 42, 190, 56), 0xFFE14D))};
+  caught("a highlight half a point too low", passage, placed("1 0 0 1 0 -0.5"));
+  caught("a single highlight half a point too low", block, placed("1 0 0 1 0 -0.5"));
+  caught("a marker that is half a point away", {add(M(QC_MARK_INK, "x", wave(30, 120), 0xFF961E, 14).opacity(0.6).multiply())}, placed("1 0 0 1 0.5 0"));
+  // Together with something thin, for which the page is looked at from nearer.
+  caught("a highlight that is too low beside a thin line", {add(M(QC_MARK_LINE, "thin", {{20, 300}, {250, 310}}, 0, 0.4)), passage[0]}, placed("1 0 0 1 0 -1"));
+  auto framed = [](int x, int y) { return x < 6 || y < 6 || x >= 114 || y >= 74 ? 0x201040FFu : x < 60 ? 0xE63C28FFu : 0x28AA46FFu; };
+  const std::vector<Change> photo = {add(M(QC_MARK_STAMP, "x", quad(60, 60, 180, 140)).picture(rgba(120, 80, framed), 120, 80))};
+  caught("a picture beside its place", photo, placed("1 0 0 1 1 0"));
+  caught("a picture without its rim", photo, [&](QPDF &pdf) { put(inner(pdf), "q 0 0 118 80 re W n " + data(inner(pdf)) + " Q"); });
+  caught("a picture in a mirror", photo, placed("-1 0 0 1 120 0"));
+  caught("a pale picture", photo, dimmed("0.9"));
+  caught("a stamp upside down", {add(M(QC_MARK_STAMP, "x", quad(60, 60, 160, 110), 0x102080).shape(triangle(), 20, 10))}, placed("1 0 0 -1 0 50"));
+  // What belongs to others.
+  caught("other words in another annotation", note, [&](QPDF &pdf) { annot(pdf, 0, int(pdf.getAllPages().size()) - 1).replaceKey("/Contents", Object::newString("x")); }, false);
+  caught("an annotation of another page is lost", note, [&](QPDF &pdf) { Object(pdf.getAllPages()[0]).replaceKey("/Annots", Object::newArray()); }, false);
+  caught("something is drawn on another page", note, [&](QPDF &pdf) { Object(pdf.getAllPages()[0]).replaceKey("/Contents", pdf.newStream("0 0 9 9 re f")); }, false);
+
   // Bytes, not objects.
   for (bool isBehind : {false, true}) {
     Doc doc(isBehind ? behind : base);
@@ -1180,6 +1235,36 @@ static void scribbles() {
     twice.insert(twice.end(), line.begin(), line.end());
     doc.works("a stroke", {add(M(QC_MARK_INK, "a", line, 0x000000, 2))});
     doc.works("the same stroke twice", {add(M(QC_MARK_INK, "b", twice, 0x000000, 2).strokes({2, 2}))});
+  }
+  // Lines that end close to each other, each of which is seen in a window that the other one only just touches.
+  for (double gap = 2; gap < 7; gap += 0.1) {
+    Points rows;
+    for (auto &p : quad(40 + gap, 60, 120, 73)) rows.push_back(p);
+    for (auto &p : quad(130, 60, 200, 73)) rows.push_back(p);
+    Doc doc(plain());
+    doc.works("neighbours " + to_string(gap), {add(M(QC_MARK_UNDERLINE, "a", quad(0, 60, 40, 73), 0xC01060, 1.06)), add(M(QC_MARK_STRIKEOUT, "b", rows, 0x1F4FD8, 1.06))});
+  }
+  // Sharp edges in pictures that are turned.
+  for (double turn = 0.1; turn < 6.3; turn += 0.31)
+    for (double size : {30, 75, 140}) {
+      const double c = std::cos(turn), s = std::sin(turn), h = size * 0.7;
+      Doc doc(plain());
+      doc.works("a picture turned by " + to_string(turn), {add(M(QC_MARK_STAMP, "a", {{150, 200}, {150 + size * c, 200 + size * s}, {150 + size * c - h * s, 200 + size * s + h * c}, {150 - h * s, 200 + h * c}})
+                                                                   .picture(rgba(120, 80, [](int x, int y) { return x < 8 || y < 8 || x >= 112 || y >= 72 ? 0x1E143CFFu : x < 60 ? 0xE63C2800u : 0x28AA4680u; }), 120, 80))});
+    }
+  // A page full of handwriting in one mark, whose narrow bends are drawn piece by piece.
+  {
+    Points notes;
+    for (int row = 0; row < 20; row++)
+      for (int i = 0; i < 200; i++) notes.push_back({20 + i * 1.2, 20.0 + row * 17 + 6 * std::sin(i * 0.9 + row)});
+    Doc doc(plain());
+    const auto start = std::chrono::steady_clock::now();
+    doc.works("handwriting", {add(M(QC_MARK_INK, "a", notes, 0x1F4FD8, 1.2).strokes(std::vector<int>(20, 200)))});
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    printf("  4000 points of handwriting: %.2f s\n", seconds);
+#ifndef __SANITIZE_ADDRESS__
+    check(seconds < 8, "handwriting is checked in a reasonable time");
+#endif
   }
   for (int seed = gSeed; made < kMarks; seed++) {
     std::mt19937 random{unsigned(seed)};
