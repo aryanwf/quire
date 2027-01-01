@@ -14,6 +14,8 @@ protocol OpenDocument: AnyObject, Sendable {
     var pageSizes: [CGSize] { get }
     /// nil when the engine can't change text. The interface then says so.
     var textEditor: (any TextEditor)? { get }
+    /// Why there is no `textEditor`, as a sentence.
+    var readOnlyReason: String? { get }
 
     /// Draws a page `pixelWidth` pixels wide.
     /// The image can be smaller than asked for, because a page isn't drawn with more pixels than `DrawingLimits` allows.
@@ -21,6 +23,7 @@ protocol OpenDocument: AnyObject, Sendable {
 }
 
 extension OpenDocument {
+    var readOnlyReason: String? { nil }
     /// The full editing model, for engines that have one.
     var lineEditor: (any LineEditor)? { textEditor as? any LineEditor }
 }

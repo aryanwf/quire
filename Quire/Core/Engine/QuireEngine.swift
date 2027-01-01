@@ -17,6 +17,12 @@ struct QuireEngine: DocumentEngine {
         let fonts = fonts
         return try await EngineQueue.shared.run(.editing) { _ in try QuireDocument(url, fonts: fonts) }
     }
+
+    /// Only to look at: the file stays on the disk.
+    func openToRead(_ url: URL) async throws -> QuireDocument {
+        let fonts = fonts
+        return try await EngineQueue.shared.run(.editing) { _ in try QuireDocument(url, fonts: fonts, largestEditable: 0) }
+    }
 }
 
 /// An open file with its undo history, both in memory. Nothing reaches the disk before `save(to:)`.
@@ -27,6 +33,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     /// An edit needs about six times the size of the file.
     static let largestEditable = 150 << 20
 
+    let readOnlyReason: String?
     private let canEdit: Bool
 
     private let id = UUID()
@@ -62,6 +69,9 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
             throw DocumentError.unreadable("it has no pages")
         }
         canEdit = info.view_only == 0
+        readOnlyReason = canEdit ? nil : size > largestEditable
+            ? "This file is too large to be changed on an iPhone. Up to \(largestEditable >> 20) MB is possible."
+            : "This file is damaged. It can be read, but a change could lose parts of it, so it stays as it is."
         pageSizes = (0..<info.page_count).map { index in
             var width = 0.0, height = 0.0
             let sizes = 0.01...1_000_000.0, shapes = 0.0001...10_000.0
@@ -123,7 +133,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     }
 
     private func pixelSize(of size: CGSize, width: Int) -> (width: Int, height: Int) {
-        (width, Int(min(max(Double(width) * size.height / size.width, 1), Double(DrawingLimits.pageSide)).rounded()))
+        (width, PagePart.pageHeight(for: size, width: width))
     }
 
     private func pageSize(_ index: Int) throws -> CGSize {
@@ -222,6 +232,69 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
 
     func apply(_ plan: EditPlan, accepting consent: EditConsent = []) async throws -> EditReceipt {
         try await EngineQueue.shared.run(.editing) { [self] _ in try perform(plan, accepting: consent) }
+    }
+
+    // MARK: Showing an edit
+
+    func backdrop(for line: EditableLine, part: PagePart) async throws -> LineBackdrop {
+        try await EngineQueue.shared.run(.editing) { [self] _ in
+            guard line.document == id, line.revision == (try currentState().revision) else { throw EngineError.outOfDate }
+            let page = try openPage(line.page), pixels = try PixelBuffer(width: part.width, height: part.height)
+            let status = qc_page_draw_without_line(
+                page.pointer, Int32(line.id), Int32(part.pageWidth), Int32(part.pageHeight), Int32(part.left), Int32(part.top),
+                pixels.bytes, Int32(part.width), Int32(part.height), Int32(pixels.bytesPerRow)
+            )
+            if status == QC_ERR_REFUSED { throw EngineError.refused("This line can't be shown while it is typed.") }
+            try check(status)
+            return LineBackdrop(part: part, pixels: pixels)
+        }
+    }
+
+    func sketch(_ plan: EditPlan, on backdrop: LineBackdrop) async throws -> CGImage {
+        let part = backdrop.part
+        return try await EngineQueue.shared.run(.editing) { [self] _ in
+            try picture(part, startingWith: backdrop.pixels) { pixels in
+                qc_plan_draw_letters(
+                    plan.handle.pointer, Int32(part.pageWidth), Int32(part.pageHeight), Int32(part.left), Int32(part.top),
+                    pixels.bytes, Int32(part.width), Int32(part.height), Int32(pixels.bytesPerRow)
+                )
+            }
+        }
+    }
+
+    func check(_ plan: EditPlan) async throws -> EditPlan {
+        try await EngineQueue.shared.run(.editing) { [self] _ in
+            guard plan.handle.document === handle else { throw EngineError.internalError("the plan belongs to another document") }
+            let status = qc_plan_check(plan.handle.pointer)
+            if status != QC_ERR_VERIFY, status != QC_ERR_REFUSED { try check(status) }
+            var info = qc_plan_info()
+            try check(qc_plan_get_info(plan.handle.pointer, &info))
+            var checked = plan
+            checked.canApply = status == QC_OK && info.can_apply != 0
+            checked.message = String(engine: info.message)
+            return checked
+        }
+    }
+
+    func picture(of plan: EditPlan, part: PagePart) async throws -> CGImage {
+        try await EngineQueue.shared.run(.editing) { [self] _ in
+            try picture(part) { pixels in
+                qc_plan_draw(
+                    plan.handle.pointer, Int32(part.pageWidth), Int32(part.pageHeight), Int32(part.left), Int32(part.top),
+                    pixels.bytes, Int32(part.width), Int32(part.height), Int32(pixels.bytesPerRow)
+                )
+            }
+        }
+    }
+
+    private func picture(_ part: PagePart, startingWith start: PixelBuffer? = nil, _ draw: (PixelBuffer) -> qc_status) throws -> CGImage {
+        let pixels = try PixelBuffer(width: part.width, height: part.height)
+        if let start, let from = start.bytes, let to = pixels.bytes, start.bytesPerRow == pixels.bytesPerRow {
+            to.update(from: from, count: pixels.bytesPerRow * part.height)
+        }
+        try check(draw(pixels))
+        guard let image = pixels.makeImage() else { throw EngineError.internalError("no picture") }
+        return image
     }
 
     func undo() async throws -> EditingState {
@@ -326,6 +399,11 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
                 explanation: String(engine: letter.detail)
             )
         }
+        let places = (0..<info.letter_count).compactMap { index -> LetterPlace? in
+            var place = qc_place()
+            guard qc_plan_get_place(pointer, index, &place) == QC_OK else { return nil }
+            return LetterPlace(start: CGPoint(x: place.x0, y: place.y0), end: CGPoint(x: place.x1, y: place.y1), up: CGPoint(x: place.up_x, y: place.up_y))
+        }
         let candidates = try (0..<info.candidate_count).compactMap { index -> FontCandidate? in
             var candidate = qc_candidate()
             try check(qc_plan_get_candidate(pointer, index, &candidate))
@@ -338,7 +416,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         }
         return EditPlan(
             line: line, text: text, canApply: info.can_apply != 0, message: String(engine: info.message), letters: letters,
-            consequences: EditConsequences(rawValue: info.flags), requiredConsent: EditConsent(rawValue: UInt32(bitPattern: info.needs_consent)),
+            places: places.count == letters.count ? places : [], consequences: EditConsequences(rawValue: info.flags), requiredConsent: EditConsent(rawValue: UInt32(bitPattern: info.needs_consent)),
             anchor: LineAnchor(info.anchor), oldBounds: shown(info.old_bounds, onPage: line.page),
             newBounds: shown(info.new_bounds, onPage: line.page), widthChange: info.width_change, candidates: candidates, handle: plan
         )

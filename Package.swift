@@ -44,7 +44,7 @@ let package = Package(
                 "DesignSystem/AppColor.swift", "DesignSystem/Appearance.swift", "DesignSystem/AppFont.swift", "DesignSystem/Components.swift",
                 "DesignSystem/FloatingSurface.swift",
                 "DesignSystem/Haptics.swift", "DesignSystem/Metrics.swift", "DesignSystem/Motion.swift"
-            ] + (engine == nil ? ["Core/Engine"] : []),
+            ] + (engine == nil ? ["Core/Engine", "Core/Editor"] : []),
             sources: [
                 "Core/Support",
                 "Core/Documents",
@@ -61,7 +61,7 @@ let package = Package(
                 "Core/Update/UpdateSchedule.swift",
                 "Core/Update/ZipExtractor.swift",
                 "DesignSystem/Palette.swift"
-            ] + (engine == nil ? [] : ["Core/Engine"]),
+            ] + (engine == nil ? [] : ["Core/Engine", "Core/Editor"]),
             linkerSettings: engineLinking
         ),
         .testTarget(name: "QuireCoreTests", dependencies: ["QuireCore"], path: "Tests/QuireCoreTests")
