@@ -238,9 +238,8 @@ class Appender {
     }
     for (auto &id : changed) {
       if (!known_.count(id)) continue;  // new ones are found where they are used
-      Object o = pdf_.getObject(id);
-      if (o.isNull()) entries_[id.getObj()] = {0, 65535};
-      else object(id.getObj(), id.getGen(), o);
+      // One that is gone is written as null. Calling its number free confuses readers if it was in an object stream.
+      object(id.getObj(), id.getGen(), pdf_.getObject(id));
     }
     while (!todo_.empty()) {
       auto [number, o] = todo_.front();
@@ -268,7 +267,7 @@ class Appender {
         index += std::to_string(first->first) + ' ' + std::to_string(count) + ' ';
         for (auto i = first; i != last; ++i) {
           const auto &e = i->second;
-          rows += char(e.offset ? 1 : 0);
+          rows += char(1);
           for (int shift : {24, 16, 8, 0}) rows += char(e.offset >> shift & 255);
           for (int shift : {8, 0}) rows += char(e.generation >> shift & 255);
         }
@@ -282,7 +281,7 @@ class Appender {
         out_ += std::to_string(first->first) + ' ' + std::to_string(count) + '\n';
         for (auto i = first; i != last; ++i) {
           char row[32];
-          snprintf(row, sizeof row, "%010zu %05d %c \n", i->second.offset, i->second.generation, i->second.offset ? 'n' : 'f');
+          snprintf(row, sizeof row, "%010zu %05d n \n", i->second.offset, i->second.generation);
           out_ += row;
         }
       });
@@ -294,7 +293,7 @@ class Appender {
 
  private:
   struct Row {
-    size_t offset;  // 0 if the object is gone
+    size_t offset;
     int generation;
   };
 

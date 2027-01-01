@@ -136,7 +136,7 @@ static void simple(Form form) {
   now->replaceObject(id, Object::newNull());
   const std::string without = continued(what + ", object taken away", bare, *now, {page.getObjGen(), id});
   auto last = open(without);
-  check(last->getObject(id).isNull() && !last->getXRefTable().count(id), what + ": the object is gone");
+  check(last->getObject(id).isNull(), what + ": the object is gone");
   // Its number isn't used again.
   page = last->getAllPages()[0];
   page.replaceKey("/Thing", last->makeIndirectObject(Object::parse("<< /Here true >>")));
