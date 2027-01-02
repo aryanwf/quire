@@ -74,8 +74,8 @@ struct MarkDock: View {
     /// Spread over the width if it fits, otherwise closer and a little smaller, and with large type it moves sideways.
     private func row<Content: View>(@ViewBuilder _ content: @escaping () -> Content) -> some View {
         ViewThatFits(in: .horizontal) {
-            line(Self.wide, content)
-            line(Self.close, content)
+            line(Self.wide, content).padding(.horizontal, Spacing.xxs)
+            line(Self.close, content).padding(.horizontal, Spacing.xxs)
             line(Self.small, content)
             sideways(content)
         }
@@ -96,7 +96,7 @@ struct MarkDock: View {
             line(Self.wide) { selected(selection, hasDone: true) }
             line(Self.small) { selected(selection, hasDone: true) }
             if !isSpoken {
-                line(Self.close) { selected(selection, hasDone: false) }
+                line(Self.close) { selected(selection, hasDone: false) }.padding(.horizontal, Spacing.xxs)
                 line(Self.small) { selected(selection, hasDone: false) }
             }
             sideways { selected(selection, hasDone: isSpoken) }
