@@ -124,7 +124,6 @@ final class FieldInputView: FieldView {
         } else {
             paper.path = CGPath(rect: bounds.insetBy(dx: min(border, bounds.width / 4), dy: min(border, bounds.height / 4)), transform: nil)
         }
-        line?.frame = bounds
         lines?.frame = bounds
         restyle()
     }
@@ -148,9 +147,9 @@ final class FieldInputView: FieldView {
             } else if line.font != font {
                 line.font = font
             }
-            // Much higher than the letters, which stand in its middle. One that is only as high as them doesn't show them.
+            // Higher than the letters, which stand in its middle. Touches don't go beyond the field, see `hitTest`.
             let middle = layout.baseline * scale - font.ascender + font.lineHeight / 2, height = 2 * ceil(font.lineHeight)
-            line.area = CGRect(x: lead, y: middle - height / 2, width: max(bounds.width - lead - layout.margin * scale, 1), height: height)
+            line.frame = CGRect(x: lead, y: middle - height / 2, width: max(bounds.width - lead - layout.margin * scale, 1), height: height)
         }
         if let lines {
             let height = layout.line * scale, style = NSMutableParagraphStyle()
@@ -236,10 +235,9 @@ struct FieldKeys {
     }
 }
 
-/// One line. `area` is where the letters go, so that they stand on the baseline of the form.
+/// One line. Its frame is where the letters go, so that they stand on the baseline of the form.
 final class FieldLine: UITextField {
     var keys = FieldKeys()
-    var area = CGRect.zero { didSet { if area != oldValue { setNeedsLayout() } } }
     /// For a list among the fields: the keyboard stays, and nothing can be typed.
     var isQuiet = false
 
@@ -256,8 +254,6 @@ final class FieldLine: UITextField {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Not used from a storyboard") }
 
-    override func textRect(forBounds bounds: CGRect) -> CGRect { area }
-    override func editingRect(forBounds bounds: CGRect) -> CGRect { area }
     override func caretRect(for position: UITextPosition) -> CGRect { isQuiet ? .zero : super.caretRect(for: position) }
 
     override var keyCommands: [UIKeyCommand]? { FieldKeys.commands(next: #selector(goOn), previous: #selector(goBack), end: #selector(end)) }
