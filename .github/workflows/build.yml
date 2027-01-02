@@ -25,6 +25,9 @@ on:
         description: Take simulator screenshots
         type: boolean
         default: true
+      only:
+        description: Names of the screenshots to take, such as *sign* or *@(sign|form)*
+        default: "*"
 
 permissions:
   contents: read
@@ -250,6 +253,8 @@ jobs:
       - name: Take screenshots
         id: screenshots
         if: inputs.screenshots || contains(github.event.pull_request.labels.*.name, 'screenshots')
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           set -o pipefail
           xcodebuild build -project Quire.xcodeproj -scheme Quire -configuration Debug \

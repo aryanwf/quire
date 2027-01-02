@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # In five parts, for time. What isn't named in the first four runs in the last one.
+        # In seven parts, for time. What isn't named in the first six runs in the last one.
         include:
           - part: Open
             tests: -only-testing:TouchTests/OpeningTests
@@ -40,8 +40,12 @@ jobs:
             tests: -only-testing:TouchTests/PagesTests
           - part: Mark
             tests: -only-testing:TouchTests/MarkingTests
+          - part: Sign
+            tests: -only-testing:TouchTests/SigningTests
+          - part: Fill in forms
+            tests: -only-testing:TouchTests/FillingInTests
           - part: Read and the rest
-            tests: -skip-testing:TouchTests/PagesTests -skip-testing:TouchTests/OpeningTests -skip-testing:TouchTests/LibraryTests -skip-testing:TouchTests/EditingTests -skip-testing:TouchTests/MarkingTests
+            tests: -skip-testing:TouchTests/PagesTests -skip-testing:TouchTests/OpeningTests -skip-testing:TouchTests/LibraryTests -skip-testing:TouchTests/EditingTests -skip-testing:TouchTests/MarkingTests -skip-testing:TouchTests/SigningTests -skip-testing:TouchTests/FillingInTests
     env:
       # The newest one takes several minutes more for its first start.
       IOS: "26-4"

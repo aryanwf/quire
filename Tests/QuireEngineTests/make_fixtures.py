@@ -193,3 +193,79 @@ def commented():
 (out / "certificate.pdf").write_bytes(letter(lock=Lock("", "owner", "Adobe.PubSec")))
 (out / "locked-long.pdf").write_bytes(long(40, Lock("open sesame", "owner")))
 (out / "hundred-pages.pdf").write_bytes(long(100))
+
+
+def form(extra="", lock=None, script=False, adobe=False, signature=None):
+    """Two pages with every kind of field. The font of "person.city" has few letters."""
+    pdf = Pdf(lock)
+    sans = pdf.font("InstrumentSans-Regular.ttf", "InstrumentSans-Regular", "".join(sorted(set(
+        "First name City Reference number Country Languages Notes I agree Small Large Member code Locked Secret Berlin Paris"))))
+    helvetica = pdf.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    look = {on: pdf.stream(b"0 0 12 12 re S" + (b" 3 3 6 6 re f" if on else b""), "/Type /XObject /Subtype /Form /BBox [0 0 12 12]") for on in (True, False)}
+    first, second, top = [], [], []
+
+    def write(words):  # encrypted files hold their strings encrypted, too
+        words = words.encode("latin-1")
+        return "<%s>" % (lock.apply(len(pdf.objects) + 1, words) if lock else words).hex()
+
+    def field(body, box, name=None, to=None, listed=True, font="Helv"):
+        x, y, width, height = box
+        title = f"/T {write(name)}" if name else ""
+        number = pdf.add(f"<< /Type /Annot /Subtype /Widget /F 4 /Rect [{x} {y} {x + width} {y + height}] {title} /DA {write(f'/{font} 12 Tf 0 g')} {body} >>")
+        (first if to is None else to).append(number)
+        if listed:
+            top.append(number)
+        return number
+
+    def switch(state, is_on=False):
+        return f"/AP << /N << /{state} {look[True]} 0 R /Off {look[False]} 0 R >> >> /AS /{state if is_on else 'Off'}"
+
+    person = len(pdf.objects) + 3
+    action = f"/AA << /K << /S /JavaScript /JS {write('AFNumber_Keystroke(2)')} >> >>" if script else ""
+    a = field(f"/FT /Tx /Parent {person} 0 R /Ff 2 {action}", (150, 690, 200, 20), "first", listed=False)
+    b = field(f"/FT /Tx /Parent {person} 0 R", (150, 660, 200, 20), "city", listed=False, font="Sans")
+    top.append(pdf.add(f"<< /T {write('person')} /Kids [{a} 0 R {b} 0 R] >>"))
+    field("/FT /Tx /Ff 16777216 /MaxLen 9", (150, 630, 180, 20), "f1_3[0]")
+    field(f"/FT /Btn {switch('Yes')}", (72, 600, 12, 12), "c1_1[0]")
+    size = len(pdf.objects) + 3
+    a = field(f"/Parent {size} 0 R {switch('small', True)}", (72, 570, 12, 12), listed=False)
+    b = field(f"/Parent {size} 0 R {switch('large')}", (172, 570, 12, 12), listed=False)
+    top.append(pdf.add(f"<< /FT /Btn /Ff 49152 /T {write('size')} /V /small /Kids [{a} 0 R {b} 0 R] >>"))
+    options = lambda *pairs: "/Opt [%s]" % " ".join(f"[{write(code)} {write(word)}]" for code, word in pairs)
+    field(f"/FT /Ch /Ff 131072 {options(('de', 'Germany'), ('fr', 'France'), ('es', 'Spain'))} /V {write('fr')}", (150, 530, 120, 20), "country")
+    field(f"/FT /Ch /Ff 2097152 {options(('a', 'English'), ('b', 'French'), ('c', 'German'))}", (150, 460, 120, 50), "languages")
+    field("/FT /Tx /Ff 4096", (150, 380, 250, 60), "notes")
+    field(f"/FT /Tx /Ff 1 /V {write('fixed')}", (150, 340, 100, 20), "locked")
+    field("/FT /Tx /Ff 8192", (150, 310, 100, 20), "secret")
+    field("/FT /Tx", (200, 690, 200, 20), "reference", to=second)
+    names = ["First name", "City", "Member code"]
+    page = "0 g\n" + "".join(text("F1", 12, 72, 695 - 30 * i, name) for i, name in enumerate(names))
+    page += text("F1", 12, 90, 602, "I agree") + text("F1", 12, 90, 572, "Small") + text("F1", 12, 190, 572, "Large")
+    page += "".join(text("F1", 12, 72, y, name) for name, y in (("Country", 535), ("Languages", 497), ("Notes", 425), ("Locked", 345), ("Secret", 315)))
+    more = ""
+    if adobe:
+        more += f"/XFA {pdf.stream(b'<xdp/>')} 0 R "
+    if signature is not None:
+        more += "/SigFlags 3 "
+        top.append(pdf.add(f"<< /FT /Sig /T (Signature) /V << /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached "
+                           f"/ByteRange [0 1111111111 2222222222 3333333333] /Contents <{'00' * 64}> {signature} >> >>"))
+    refs = lambda numbers: " ".join(f"{number} 0 R" for number in numbers)
+    catalog = f"/AcroForm << /Fields [{refs(top)}] /DR << /Font << /Helv {helvetica} 0 R /Sans {sans} 0 R >> >> {more} >>"
+    data = pdf.finish([page, "0 g\n" + text("F1", 12, 72, 695, "Reference number")], {"F1": sans},
+                      [f"/Annots [{refs(first)}] {extra}", f"/Annots [{refs(second)}]"], catalog=catalog)
+    if signature is None:
+        return data
+    # It covers the whole file, but nobody has really signed it.
+    start = data.index(b"<" + b"00" * 64)
+    end = start + 130
+    return data.replace(b"1111111111 2222222222 3333333333", b"%-10d %-10d %-10d" % (start, end, len(data) - end))
+
+
+RULE = "/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P %d /V /1.2 >> >>]"
+(out / "form.pdf").write_bytes(form())
+(out / "form-script.pdf").write_bytes(form(script=True, adobe=True))
+# The author allows nothing but comments and filling in.
+(out / "form-fill-only.pdf").write_bytes(form(lock=Lock("", "owner", permissions=-12)))
+(out / "form-forbidden.pdf").write_bytes(form(lock=Lock("", "owner")))
+(out / "form-signed.pdf").write_bytes(form(signature=RULE % 2))
+(out / "form-certified.pdf").write_bytes(form(signature=RULE % 1))

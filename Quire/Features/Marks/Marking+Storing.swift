@@ -75,8 +75,10 @@ extension Marking {
         return refused.count == 1 ? "This mark couldn't be stored. \(first)" : "\(refused.count) marks couldn't be stored. \(first)"
     }
 
-    /// A line was edited, or a step through the history was made. The file is another one now.
-    func documentChanged() {
+    /// A line was edited, or a step through the history was made. The file is another one now. After a field was filled in, all
+    /// marks are still there, so the selected one can stay selected.
+    func documentChanged(keepsSelection: Bool = false) {
+        let before = keepsSelection ? selected : nil
         loads += 1
         revision += 1
         draft = nil
@@ -95,6 +97,12 @@ extension Marking {
         let number = reloads
         loading = Task {
             await load()
+            if let before, reloads == number, !isClosed {
+                await look(at: before.page)
+                while looking.contains(before.page), !isClosed { try? await Task.sleep(for: .milliseconds(20)) }
+                // Meanwhile someone can have touched something else, or gone elsewhere.
+                if selected == nil, note == nil, scope == .all || scope == .stamps, marks(onPage: before.page).contains(where: { $0.id == before.id }) { select(before) }
+            }
             if reloads == number { loading = nil }
         }
     }
@@ -115,10 +123,13 @@ extension Marking {
     /// Stores what is waiting. With `includingUndone` also what was taken back, as steps for redo: call it like that before the
     /// document changes in any other way. Returns false if something is left that could be stored: a question is open, or
     /// there is no room. What was refused stays on its page, and doesn't count.
+    ///
+    /// Fields call it without `afterFields`, because they would wait for themselves.
     @discardableResult
-    func flush(includingUndone: Bool = false, retrying: Bool = false) async -> Bool {
+    func flush(includingUndone: Bool = false, retrying: Bool = false, afterFields: Bool = true) async -> Bool {
         keepNote()
         timer?.cancel()
+        if afterFields { await fieldsFirst?() }
         while true {
             if let arriving {
                 await arriving.value
@@ -295,7 +306,7 @@ extension Marking {
         select(nil)
         timer?.cancel()
         var steps = steps
-        if !queue.isRunning, arriving == nil { while let next = steps.first, stepInDraft(isBack: next) { steps.removeFirst() } }
+        if !queue.isRunning, arriving == nil, hasFieldsWaiting?() != true { while let next = steps.first, stepInDraft(isBack: next) { steps.removeFirst() } }
         queue.add(steps) { [weak self] isBack in await self?.step(isBack: isBack) ?? false }
     }
 
@@ -315,6 +326,7 @@ extension Marking {
     private func step(isBack: Bool) async -> Bool {
         await prepare()
         while editing.isStoring { try? await Task.sleep(for: .milliseconds(20)) }
+        await fieldsFirst?()
         await loading?.value
         await arriving?.value
         guard !isClosed else { return false }

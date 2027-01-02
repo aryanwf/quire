@@ -5,6 +5,8 @@
 #
 # ONLY="pattern" limits the photos to names that match, for example ONLY="light-reader*".
 set -euo pipefail
+# For ONLY. The Mac's own bash needs it to be asked.
+shopt -s extglob
 
 app="$1"
 mkdir -p "$2"
@@ -152,52 +154,55 @@ walk() { # scenario, name of the picture
   footprint "$pid" | grep -E "phys_footprint|^ *[0-9]+ MB" | sort -u || true
   xcrun simctl io "$device" screenshot "$out/$2.png" >/dev/null 2>&1
 }
-walk tour light-reader-after-walk
-walk pages-tour light-pages-after-walk
+# These check what the app did for their pictures, so they need all of them.
+if [[ "${ONLY:-*}" == '*' ]]; then
+  walk tour light-reader-after-walk
+  walk pages-tour light-pages-after-walk
 
-# Files that "Open in" left behind, one of them locked and one damaged, belong to the library after a launch.
-data="$(xcrun simctl get_app_container "$device" "$bundle" data)"
-xcrun simctl terminate "$device" "$bundle"
-mkdir -p "$data/Documents/Inbox"
-for name in "Bank Statement" "Old Scan" "Invoice 2041"; do
-  { cat "$work"/samples/*/"$name.pdf"; echo "% another copy"; } > "$data/Documents/Inbox/$name, inbox.pdf"
-done
-cp "$work"/samples/*/"Floor Plan.pdf" "$data/Documents/Inbox/...And a name with dots.pdf"
-echo "% another copy" >> "$data/Documents/Inbox/...And a name with dots.pdf"
-shot 5 light-library-inbox -screenshot library
-test -z "$(ls -A "$data/Documents/Inbox")" || { echo "Still in the Inbox:"; ls -A "$data/Documents/Inbox"; exit 1; }
-for name in "Bank Statement, inbox" "Old Scan, inbox" "Invoice 2041, inbox" "...And a name with dots"; do
-  ls "$data/Library/Application Support/Documents"/*/Original/"$name.pdf" >/dev/null
-done
-echo "The Inbox was taken in"
+  # Files that "Open in" left behind, one of them locked and one damaged, belong to the library after a launch.
+  data="$(xcrun simctl get_app_container "$device" "$bundle" data)"
+  xcrun simctl terminate "$device" "$bundle"
+  mkdir -p "$data/Documents/Inbox"
+  for name in "Bank Statement" "Old Scan" "Invoice 2041"; do
+    { cat "$work"/samples/*/"$name.pdf"; echo "% another copy"; } > "$data/Documents/Inbox/$name, inbox.pdf"
+  done
+  cp "$work"/samples/*/"Floor Plan.pdf" "$data/Documents/Inbox/...And a name with dots.pdf"
+  echo "% another copy" >> "$data/Documents/Inbox/...And a name with dots.pdf"
+  shot 5 light-library-inbox -screenshot library
+  test -z "$(ls -A "$data/Documents/Inbox")" || { echo "Still in the Inbox:"; ls -A "$data/Documents/Inbox"; exit 1; }
+  for name in "Bank Statement, inbox" "Old Scan, inbox" "Invoice 2041, inbox" "...And a name with dots"; do
+    ls "$data/Library/Application Support/Documents"/*/Original/"$name.pdf" >/dev/null
+  done
+  echo "The Inbox was taken in"
 
-# These change the library, so they come last.
-shot 9 light-edited -document "Invoice 2041" -screenshot edited -line "2041" -text "1042"
-shot 5 light-edited-reopened -document "Invoice 2041"
-folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Invoice 2041.pdf")")/.."
-cmp -s "$folder/Original/Invoice 2041.pdf" "$folder/Working/Invoice 2041.pdf" && { echo "The edit wasn't stored"; exit 1; }
-cmp "$folder/Original/Invoice 2041.pdf" "$work"/samples/*/"Invoice 2041.pdf"
-cmp "$folder/Original/Invoice 2041.pdf" "$folder"/Versions/*.pdf
-echo "The edit was stored, with the state before it"
+  # These change the library, so they come last.
+  shot 9 light-edited -document "Invoice 2041" -screenshot edited -line "2041" -text "1042"
+  shot 5 light-edited-reopened -document "Invoice 2041"
+  folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Invoice 2041.pdf")")/.."
+  cmp -s "$folder/Original/Invoice 2041.pdf" "$folder/Working/Invoice 2041.pdf" && { echo "The edit wasn't stored"; exit 1; }
+  cmp "$folder/Original/Invoice 2041.pdf" "$work"/samples/*/"Invoice 2041.pdf"
+  cmp "$folder/Original/Invoice 2041.pdf" "$folder"/Versions/*.pdf
+  echo "The edit was stored, with the state before it"
 
-shot 14 light-pages-saved -document "$novel" -page 15 -screenshot pages-saved
-folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"$novel.pdf")")/.."
-cmp "$folder/Original/$novel.pdf" "$work"/samples/*/"$novel.pdf"
-cmp "$folder/Original/$novel.pdf" "$folder"/Versions/*.pdf
-cmp -s "$folder/Original/$novel.pdf" "$folder/Working/$novel.pdf" && { echo "The new order wasn't stored"; exit 1; }
-echo "The new order was stored, with the state before it"
-shot 8 light-pages-extracted -document "$novel" -page 30 -screenshot pages-extracted
-ls "$data/Library/Application Support/Documents"/*/Original/"Three pages.pdf" >/dev/null
+  shot 14 light-pages-saved -document "$novel" -page 15 -screenshot pages-saved
+  folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"$novel.pdf")")/.."
+  cmp "$folder/Original/$novel.pdf" "$work"/samples/*/"$novel.pdf"
+  cmp "$folder/Original/$novel.pdf" "$folder"/Versions/*.pdf
+  cmp -s "$folder/Original/$novel.pdf" "$folder/Working/$novel.pdf" && { echo "The new order wasn't stored"; exit 1; }
+  echo "The new order was stored, with the state before it"
+  shot 8 light-pages-extracted -document "$novel" -page 30 -screenshot pages-extracted
+  ls "$data/Library/Application Support/Documents"/*/Original/"Three pages.pdf" >/dev/null
 
-shot 5 light-unlock-wrong-password -document "Bank Statement" -password "simple"
-shot 6 light-unlocked -document "Bank Statement" -password "sample"
-folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Bank Statement.pdf")")/.."
-grep -q /Encrypt "$folder/Original/Bank Statement.pdf"
-if grep -q /Encrypt "$folder/Working/Bank Statement.pdf"; then echo "The working copy is still locked"; exit 1; fi
-echo "The locked document was unlocked"
+  shot 5 light-unlock-wrong-password -document "Bank Statement" -password "simple"
+  shot 6 light-unlocked -document "Bank Statement" -password "sample"
+  folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Bank Statement.pdf")")/.."
+  grep -q /Encrypt "$folder/Original/Bank Statement.pdf"
+  if grep -q /Encrypt "$folder/Working/Bank Statement.pdf"; then echo "The working copy is still locked"; exit 1; fi
+  echo "The locked document was unlocked"
 
-shot 3 light-library-deleted -screenshot deleted
-shot 3 light-recently-deleted -screenshot recently-deleted
+  shot 3 light-library-deleted -screenshot deleted
+  shot 3 light-recently-deleted -screenshot recently-deleted
+fi
 
 # The line editor. Nothing is applied before the last ones, so the documents stay as they are.
 python3 "$here/sample_library.py" "$work/editing" editing
@@ -283,6 +288,69 @@ marker 5 light-landscape-mark-stamp mark-stamp -landscape YES
 shot 5 light-mark-scan -document "$letter" -page 2 -screenshot mark-marker
 shot 5 light-mark-turned-page -document "$mixed" -page 3 -screenshot mark-stamp
 
+# Signing, with a made-up signature. The keys of the simulator answer for Face ID.
+signer() { # seconds, name, scenario, keys, arguments...
+  local seconds="$1" name="$2" scenario="$3" keys="$4"; shift 4
+  shot "$seconds" "$name" -document "$letter" -page 1 -screenshot "$scenario" -signature-keys "$keys" "$@"
+}
+for mode in light dark large; do
+  [[ "$mode" != dark ]] || xcrun simctl ui "$device" appearance dark
+  [[ "$mode" != large ]] || xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+  for scenario in sign sign-pad sign-drawn sign-keep sign-type sign-missing sign-photo sign-found sign-unclear sign-placed sign-turned sign-date sign-saved; do
+    signer 6 "$mode-$scenario" "$scenario" open
+  done
+  signer 6 "$mode-sign-locked" sign-locked cancel
+  signer 6 "$mode-sign-question" sign-question ask
+  signer 6 "$mode-sign-keep-plain" sign-keep ask
+  signer 6 "$mode-sign-keep-impossible" sign-pad broken
+  # What the last one kept is gone with the next. This one leaves two for the settings.
+  signer 6 "$mode-sign-saved-again" sign-saved open
+  shot 4 "$mode-sign-settings" -screenshot settings -signature-keys open
+  xcrun simctl ui "$device" appearance light
+  xcrun simctl ui "$device" content_size large
+done
+for scenario in sign sign-drawn sign-type sign-turned sign-saved; do signer 6 "light-night-$scenario" "$scenario" open -night YES; done
+for scenario in sign sign-drawn sign-type sign-placed; do signer 7 "light-landscape-$scenario" "$scenario" open -landscape YES; done
+shot 6 light-sign-turned-page -document "$mixed" -page 3 -screenshot sign-placed -signature-keys open
+shot 6 light-sign-signed -document "Agreement" -page 1 -screenshot sign-placed -signature-keys open
+
+# Forms. Each picture begins with the form as it was opened.
+python3 "$here/sample_library.py" "$work/forms" forms
+fill "$work/forms" 8
+filler() { # seconds, name, scenario, arguments...
+  local seconds="$1" name="$2" scenario="$3"; shift 3
+  shot "$seconds" "$name" -document "Membership Form" -page 1 -screenshot "$scenario" -signature-keys open "$@"
+}
+for mode in light dark large; do
+  [[ "$mode" != dark ]] || xcrun simctl ui "$device" appearance dark
+  [[ "$mode" != large ]] || xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+  for scenario in form form-sign form-typing form-code form-full form-notes form-long form-missing form-menu form-other form-explained; do
+    filler 8 "$mode-$scenario" "$scenario"
+  done
+  filler 17 "$mode-form-filled" form-filled
+  shot 8 "$mode-form-question" -document "Signed Form" -page 1 -screenshot form-question
+  shot 6 "$mode-form-restricted" -document "Restricted Form" -page 1 -screenshot form-question
+  shot 6 "$mode-form-adobe" -document "Adobe Form" -screenshot form-adobe
+  xcrun simctl ui "$device" appearance light
+  xcrun simctl ui "$device" content_size large
+done
+filler 6 light-form-bare form-bare
+filler 9 light-form-signed form-signed
+filler 20 light-form-last form-last
+for scenario in form form-sign form-typing form-code form-menu; do filler 8 "light-night-$scenario" "$scenario" -night YES; done
+filler 17 light-night-form-filled form-filled -night YES
+for scenario in form form-typing form-missing form-notes; do filler 9 "light-landscape-$scenario" "$scenario" -landscape YES; done
+xcrun simctl spawn "$device" defaults write com.apple.Accessibility DarkenSystemColors -bool true
+filler 7 contrast-form form
+filler 7 contrast-form-sign form-sign
+xcrun simctl spawn "$device" defaults write com.apple.Accessibility DarkenSystemColors -bool false
+# The states that the last picture of a filled-in form left.
+filler 17 light-form-filled-again form-filled
+shot 6 light-form-history -document "Membership Form" -page 1 -screenshot history
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+shot 6 large-form-history -document "Membership Form" -page 1 -screenshot history
+xcrun simctl ui "$device" content_size large
+
 # Protected files and the user's own fonts.
 python3 "$here/sample_library.py" "$work/protected" protected
 mkdir "$work/fonts"
@@ -318,7 +386,7 @@ xcrun simctl ui "$device" appearance light
 test "$before" = "$(cat "$work"/samples/*/* | shasum -a 256)" || { echo "An opened file was changed"; exit 1; }
 xcrun simctl shutdown "$device"
 
-# Marks on the narrowest phone, 375 points wide.
+# Marks, signing and forms on the narrowest phone, 375 points wide.
 runtime="$(xcrun simctl list devices --json | python3 -c '
 import json, sys
 print(next(r for r, phones in json.load(sys.stdin)["devices"].items() if any(d["udid"] == sys.argv[1] for d in phones)))' "$device")"
@@ -331,6 +399,7 @@ xcrun simctl launch "$device" "$bundle" >/dev/null
 sleep 20
 xcrun simctl ui "$device" appearance light
 fill "$work/editing" 15
+fill "$work/forms" 10
 for scenario in mark mark-shapes mark-stamps mark-look mark-shape mark-line mark-typing mark-all; do
   marker 6 "narrow-$scenario" "$scenario"
 done
@@ -339,4 +408,16 @@ marker 6 narrow-mark-look-night mark-look -night YES
 xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
 marker 6 narrow-large-mark mark
 marker 6 narrow-large-mark-look mark-look
+for scenario in sign sign-drawn sign-keep sign-type sign-placed sign-saved; do signer 6 "narrow-large-$scenario" "$scenario" open; done
+signer 6 narrow-large-sign-locked sign-locked cancel
+xcrun simctl ui "$device" content_size large
+for scenario in sign sign-drawn sign-keep sign-type sign-photo sign-placed sign-turned sign-saved; do signer 6 "narrow-$scenario" "$scenario" open; done
+signer 6 narrow-sign-night sign open -night YES
+signer 6 narrow-sign-locked sign-locked cancel
+for scenario in form form-sign form-typing form-code form-missing form-menu form-explained; do filler 9 "narrow-$scenario" "$scenario"; done
+shot 9 narrow-form-question -document "Signed Form" -page 1 -screenshot form-question
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+for scenario in form-sign form-typing form-missing form-explained; do filler 9 "narrow-large-$scenario" "$scenario"; done
+shot 9 narrow-large-form-question -document "Signed Form" -page 1 -screenshot form-question
+xcrun simctl ui "$device" content_size large
 xcrun simctl delete "$device"

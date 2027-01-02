@@ -14,6 +14,12 @@ struct DocumentVersion: Codable, Identifiable, Equatable, Sendable {
     /// Which page is which in this state, see `PageOrder`. nil as long as they are the pages of the original.
     var order: [Int]?
 
+    /// Whether form fields were filled in after this state.
+    var isBeforeFilling: Bool { label.hasPrefix(Self.filling) }
+    /// `pages` in ascending order.
+    static func fillingLabel(pages: [Int]) -> String { filling + (pages.count == 1 ? "page " : "pages ") + PagePlan.description(of: pages) }
+    private static let filling = "Before filling in "
+
     /// Whether the change after this state was made to a line of text, which leaves the pages as they are.
     var isBeforeLineEdit: Bool { label.hasPrefix(Self.lineEdit) }
 
@@ -27,7 +33,8 @@ struct DocumentVersion: Codable, Identifiable, Equatable, Sendable {
 }
 
 struct VersionLimits: Sendable {
-    var count = 20
+    /// Filling in a form makes one for every field, and mustn't push out what was done before. Large files reach `bytes` first.
+    var count = 200
     var bytes: Int64 = 500_000_000
     /// Changes of marks that one version may have to make again, and how much space and time they may span.
     var changes = 200
@@ -209,12 +216,12 @@ struct VersionStore: Sendable {
         return made
     }
 
-    /// The state before the oldest edit of a line that only such edits and marks lead back to, so its pages are still the
+    /// The state before the oldest edit of a line that only such edits, marks and filled-in fields lead back to, so its pages are still the
     /// same ones. nil when there is no such edit.
     func stateBeforeLineEdits() -> URL? {
         let versions = Dictionary(uniqueKeysWithValues: list().map { ($0.id, $0) })
         let states = current().undo.reversed().prefix { state in
-            versions[state.version].map { $0.isBeforeLineEdit || $0.isBeforeMarks } ?? false
+            versions[state.version].map { $0.isBeforeLineEdit || $0.isBeforeMarks || $0.isBeforeFilling } ?? false
         }
         return states.last { $0.made == 0 && versions[$0.version]?.isBeforeLineEdit == true }.map { file(of: $0.version) }
     }
@@ -384,7 +391,7 @@ struct VersionStore: Sendable {
     /// Without a journal, only the state before an edit is known to be the last step. Undoing, unlocking and restoring
     /// left versions as well, and those don't lead back.
     private func inherited() -> Steps {
-        guard let newest = list(described: nil).first(where: { !isCurrent($0) }), newest.isBeforeLineEdit || newest.isBeforeMarks else { return Steps() }
+        guard let newest = list(described: nil).first(where: { !isCurrent($0) }), newest.isBeforeLineEdit || newest.isBeforeMarks || newest.isBeforeFilling else { return Steps() }
         return Steps(undo: [HistoryState(version: newest.id)])
     }
 

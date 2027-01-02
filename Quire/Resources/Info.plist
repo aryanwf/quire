@@ -53,6 +53,10 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>To take a picture of your signature on paper. Only the shape of the signature is kept, not the picture.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>To open your saved signatures when you want to use one. Your passcode works, too.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>InstrumentSerif-Regular.ttf</string>
@@ -61,6 +65,8 @@
 		<string>InstrumentSans-Medium.ttf</string>
 		<string>InstrumentSans-SemiBold.ttf</string>
 		<string>InstrumentSans-Bold.ttf</string>
+		<string>Whisper-Regular.ttf</string>
+		<string>Allison-Regular.ttf</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>

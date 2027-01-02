@@ -15,20 +15,22 @@ struct ReaderView: View {
     /// Where the bar above the keyboard begins, from the top of the screen.
     @State private var lineBarTop: CGFloat?
     @State private var dockHeight: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var title: String { library.record(session.id)?.title ?? "" }
     private var editing: LineEditing { session.editing }
     private var marking: Marking { session.marking }
+    private var filling: Filling { session.filling }
     /// The keyboard is up, and takes the place of the controls.
-    private var holdsKeyboard: Bool { editing.holdsKeyboard || marking.isWriting }
+    private var holdsKeyboard: Bool { editing.holdsKeyboard || marking.isWriting || filling.holdsKeyboard }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 PageCanvas(
-                    session: session, insets: insets(proxy), coveredFrom: editing.holdsKeyboard ? lineBarTop : nil, isNight: session.isNight,
+                    session: session, insets: insets(proxy), coveredFrom: editing.holdsKeyboard || filling.holdsKeyboard ? lineBarTop : nil, isNight: session.isNight,
                     bookmarks: session.bookmarks, highlights: session.search.highlights
                 )
                     .ignoresSafeArea()
@@ -48,6 +50,11 @@ struct ReaderView: View {
                         .ignoresSafeArea()
                         .transition(.opacity)
                 }
+                if let callout = filling.callout {
+                    CalloutView(callout: callout, insets: insets(proxy), isRestricted: filling.isRestricted, unlock: showUnlock) { filling.dismissCallout() }
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                }
                 if let note = marking.note {
                     NoteView(marking: marking, note: note, insets: insets(proxy))
                         .id(note.mark.id)
@@ -64,7 +71,7 @@ struct ReaderView: View {
         .paperBackground()
         .statusBarHidden(!areControlsVisible || holdsKeyboard || editing.isComparing)
         .persistentSystemOverlays(areControlsVisible ? .automatic : .hidden)
-        .accessibilityAction(.escape) { if editing.holdsKeyboard { editing.finish() } else if marking.note != nil { marking.closeNote() } else { leave { session.close() } } }
+        .accessibilityAction(.escape) { if editing.holdsKeyboard { editing.finish() } else if filling.holdsKeyboard { filling.finish() } else if marking.note != nil { marking.closeNote() } else { leave { session.close() } } }
         .task { await session.prepare() }
         .sheet(isPresented: $isContentsPresented) { ContentsView(session: session) }
         .sheet(isPresented: Binding(get: { session.isExportPresented }, set: { session.isExportPresented = $0 })) { ExportView(library: library, id: session.id) }
@@ -76,17 +83,21 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $isUnlockPresented) {
             // The document is opened again. Whoever unlocks it wants to go on editing.
-            OwnerPasswordView(library: library, id: session.id) { [library, mode = session.mode] in library.reader?.mode = mode == .mark ? .mark : .edit }
+            OwnerPasswordView(library: library, id: session.id) { [library, mode = session.mode] in library.reader?.mode = mode == .pages ? .edit : mode }
         }
-        .sheet(isPresented: $isFontPickerPresented, onDismiss: { editing.wantsKeyboard = true }) {
+        .sheet(isPresented: $isFontPickerPresented, onDismiss: {
+            editing.wantsKeyboard = true
+            filling.wantsKeyboard = filling.holdsKeyboard
+        }) {
             FilePicker(types: FilePicker.fonts) { url in
-                editing.importFont(copyAt: url)
+                if editing.holdsKeyboard { editing.importFont(copyAt: url) } else { filling.importFont(copyAt: url) }
             } onFinish: {
                 isFontPickerPresented = false
             }
             .ignoresSafeArea()
         }
         .modifier(PicturePicker(marking: session.marking))
+        .modifier(SigningHost(signing: session.signing))
         .onChange(of: scenePhase) { _, phase in
             // The app may not come back.
             if phase == .background { session.pages.store(in: library) }
@@ -115,15 +126,17 @@ struct ReaderView: View {
 
     /// The same for what needs all marks in the file.
     private func leaveWithMarks(_ go: @escaping () -> Void) {
-        marking.storeFirst { leave(go) }
+        filling.storeFirst { marking.storeFirst { leave(go) } }
     }
 
     /// A question brings them back.
-    private var areControlsVisible: Bool { session.areControlsVisible || session.mode != .read || marking.needsAttention }
+    private var areControlsVisible: Bool { session.areControlsVisible || session.mode != .read || marking.needsAttention || filling.needsAttention }
 
     private func showUnlock() {
         editing.dismissCallout()
-        isUnlockPresented = true
+        filling.dismissCallout()
+        // Unlocking replaces the file.
+        filling.storeFirst { isUnlockPresented = true }
     }
 
     private func insets(_ proxy: GeometryProxy) -> EdgeInsets {
@@ -134,7 +147,7 @@ struct ReaderView: View {
         }
         return insets
     }
-    private var isPageTabVisible: Bool { session.pageCount > 1 && (session.areControlsVisible || session.isScrolling) && session.search.phase == .closed }
+    private var isPageTabVisible: Bool { session.pageCount > 1 && (session.areControlsVisible || session.isScrolling) && session.search.phase == .closed && !holdsKeyboard }
 
     private func controls(width: CGFloat) -> some View {
         VStack(spacing: 0) {
@@ -146,6 +159,10 @@ struct ReaderView: View {
             Spacer(minLength: 0)
             if let line = editing.session, editing.holdsKeyboard {
                 LineBar(editing: editing, session: line) { isFontPickerPresented = true }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { lineBarTop = $0 }
+                    .appTransition(.opacity)
+            } else if let open = filling.open {
+                FieldBar(filling: filling, open: open) { isFontPickerPresented = true }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { lineBarTop = $0 }
                     .appTransition(.opacity)
             } else if editing.isComparing {
@@ -162,13 +179,16 @@ struct ReaderView: View {
                 .padding(.horizontal, Spacing.md)
                 .padding(.bottom, Spacing.xxs)
                 .appTransition(.opacity)
-            } else if session.search.phase == .page, !marking.needsAttention {
+            } else if session.search.phase == .page, !marking.needsAttention, !filling.needsAttention {
                 SearchHitBar(session: session)
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))
             } else if areControlsVisible, !marking.isWriting {
                 // On the narrowest phones the words need the room beside it.
                 dock(margin: width < 390 ? Spacing.xs : Spacing.md)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                        dockHeight = $0
+                        session.signing.dockHeight = $0
+                    }
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -190,7 +210,9 @@ struct ReaderView: View {
         .overlay(alignment: .bottom) { Hairline() }
     }
 
-    private var hasSteps: Bool { session.mode == .mark && marking.steps != HistorySteps() }
+    private var hasSteps: Bool {
+        (session.mode == .read && filling.hasFilled) || ((session.mode == .mark || session.mode == .sign) && (marking.steps != HistorySteps() || filling.hasFilled))
+    }
 
     private var topWords: some View {
         HStack(spacing: Spacing.sm) {
@@ -200,12 +222,20 @@ struct ReaderView: View {
                 .disabled(session.pages.isBusy || editing.isStoring)
             if hasSteps {
                 HStack(spacing: Spacing.sm) {
-                    Button("Undo") { marking.undo() }.disabled(!marking.steps.canUndo)
+                    Button("Undo") { marking.undo() }.disabled(!marking.steps.canUndo && !filling.hasWaiting)
                     Button("Redo") { marking.redo() }.disabled(!marking.steps.canRedo)
                 }
                 .buttonStyle(.word)
                 .fixedSize()
                 .frame(maxWidth: .infinity)
+            } else if let hint = session.signing.hint, !session.signing.hintBelongsInDock(typeSize) {
+                Text(hint)
+                    .font(AppFont.ui(15, relativeTo: .subheadline))
+                    .foregroundStyle(AppColor.inkSoft)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity)
             } else {
                 Text(title)
                     .font(AppFont.display(20, relativeTo: .headline))
@@ -226,7 +256,14 @@ struct ReaderView: View {
         let isShort = verticalSizeClass == .compact
         let layout = isShort ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         return layout {
-            if session.mode == .mark || marking.hasSentence {
+            // Fields wait for the marks, so a question about those comes first.
+            if filling.needsAttention, marking.question == nil {
+                FieldDock(filling: filling) { isFontPickerPresented = true }
+                if !isShort { Hairline().padding(.horizontal, Spacing.md) }
+            } else if session.mode == .sign {
+                SignDock(signing: session.signing, unlock: showUnlock)
+                if !isShort { Hairline().padding(.horizontal, Spacing.md) }
+            } else if session.mode == .mark || marking.hasSentence {
                 MarkDock(marking: marking, unlock: showUnlock)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             } else if session.mode == .read {
@@ -245,17 +282,25 @@ struct ReaderView: View {
                         guard mode != session.mode else { return }
                         // A selected page is the one to go on with.
                         let page = session.mode == .pages ? session.pages.selectedPlace : nil
-                        // The light table takes the pages from the file. The other modes go on while marks are stored.
-                        (mode == .pages ? leaveWithMarks : leave) { [library] in
+                        let go: () -> Void = { [library] in
                             guard let reader = library.reader else { return }
                             withAppAnimation {
                                 if let page { reader.go(to: page) }
                                 reader.mode = mode
                             }
                         }
+                        // The light table takes the pages from the file. The other modes go on while marks are stored, but lines
+                        // and marks are made on a page that has its fields.
+                        switch mode {
+                        case .pages: leaveWithMarks(go)
+                        case .read, .sign: leave(go)
+                        case .edit, .mark: filling.storeFirst { leave(go) }
+                        }
                     }
                 }
             }
+            // Five words have to fit beside each other on the narrowest phone.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Modes")
             .frame(maxWidth: isShort ? CGFloat(session.modes.count) * 78 : .infinity)
@@ -277,6 +322,8 @@ private struct ModeButton: View {
             Text(mode.title)
                 .font(AppFont.display(21, relativeTo: .body))
                 .foregroundStyle(isSelected ? AppColor.ink : AppColor.inkSoft)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .padding(.bottom, 2)
                 .overlay(alignment: .bottom) {
                     if isSelected { AppColor.accent.frame(height: 1.5) }

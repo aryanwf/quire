@@ -296,8 +296,17 @@ void checkMarks(const MarksCheck &in) {
   for (auto &p : in.pages) checkPaint(in, p);
 }
 
-std::string differsBeyondMarks(State &a, State &b) {
+std::string differsBeyondMarks(State &a, State &b, bool fields) {
   Walk walk;
+  if (fields) {
+    // What filling in a form changes. The form itself is reached only through its fields.
+    walk.free[a.pdf->getRoot().getObjGen()] = {"/AcroForm", "/Perms"};
+    auto free = [&](Object o) { walk.free[o.getObjGen()] = {"/V", "/I", "/RV", "/AS", "/AP"}; };
+    for (auto &page : a.pdf->getAllPages())
+      for (Object o : annotationsOf(page))
+        if (isDict(o) && o.getKey("/Subtype").isNameAndEquals("/Widget"))
+          for (int depth = 0; depth < 50 && isDict(o) && o.isIndirect(); depth++, o = o.getKey("/Parent")) free(o);
+  }
   const auto p = a.pdf->getAllPages(), q = b.pdf->getAllPages();
   if (p.size() != q.size()) return "the number of pages changed";
   auto isFree = [](Object o) { return isDict(o) && (isMark(o) || o.getKey("/Subtype").isNameAndEquals("/Popup")); };

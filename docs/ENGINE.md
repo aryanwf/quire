@@ -114,6 +114,37 @@ What is removed from a signed file this way is still in its earlier part. Whethe
 - The check can miss a picture that is off by half a point.
 - New marks aren't in the tags of an accessible file, and transparency can end conformance to PDF/A-1.
 
+## Forms
+
+`core/include/quire_forms.h` lists the fields a file already has and fills them in. No script of a file is run, and PDFium isn't asked to write.
+
+1. Read all fields with what they inherit, also where the form doesn't list them, and the places on the pages that show them, in the order of the Tab key.
+2. Find every letter of the new value by the same steps as for a line of text: the field's own font, its full version, a font the caller picked. Otherwise the value is refused, and the message names the letter.
+3. Write the value and a new appearance: font, size (also automatic), colour, alignment, cells, line breaks, rotation, border and background as the field asks for. Every place that shows the field follows, and so do the other buttons of a group.
+4. Write to memory, reopen, and check: the value reads back the same in qpdf and in PDFium, the appearance draws exactly these letters, each with an outline, every other object is identical, and no pixel outside the places of the field differs.
+
+What happens to the rest of the file:
+
+- Without a signature the file is written anew, so that earlier values aren't left in it.
+- In a signed file the change is written behind the old bytes (`core/src/append.h`), if the signatures allow filling in and don't lock the field. They stay valid, and earlier values stay in the file. Otherwise the signature breaks, which needs consent.
+- A second copy of the form for Adobe's programs (XFA) would still show the old values, so it is left out, together with Adobe's usage rights. A form that exists only as XFA is refused.
+- `NeedAppearances` is cleared once every field has a right appearance. Otherwise it stays.
+
+Limits:
+
+- Scripts that calculate, format or check values are only reported (`has_scripts`).
+- Password fields, file choosers and signature fields can't be filled in. Neither can text that is longer than its box where the form forbids that.
+- A longer text is stored whole where it is allowed, but only a part of it shows (`QC_FILL_TOO_LONG`).
+- The styles of a formatted value are replaced by the field's own.
+- The difference analysis of pyHanko, a validator, calls some appended values suspicious: those of fields that are kept apart from their place on the page. It says the same of files it has filled in itself. Adobe's programs weren't tested.
+
+## Signatures
+
+`core/include/quire_ink.h` turns a signature into one filled shape: from the strokes of a finger, from text in a handwriting font, or from a photo of ink on paper. On a page it is a stamp (`quire_marks.h`), a picture of a signature and not a digital one.
+
+- Strokes get thinner with speed, and follow the force of a pencil if it is known.
+- On a photo, uneven light, the grain of the paper, ruled lines and the edges of the sheet are taken out. A photo that isn't clear enough is refused. Blurred thin lines come out a little too wide, and a line drawn with a ruler can be taken for one of the paper's.
+
 ## Why not FPDFPage_GenerateContent
 
 Measured with PDFium chromium/8244 on 160 pages of 77 public PDFs, by setting one text object to its own, unchanged text:
@@ -192,6 +223,9 @@ The licences of all libraries are collected in `ThirdPartyLicences.txt` in the a
 - Changes on the light table are kept as a `PageDraft` from the first one on. If the app ends before they are stored, that happens when the document is opened again.
 - Marks go to `Marks/` in the document's folder with every touch, and into the file in quiet moments and before anything else changes it. `MarkSaver` stores several at once. One that is refused stays on the page with its reason.
 - Each mark is a step of its own for undo, without a file of its own: a version can have a list of the marks made after it (`VersionStore`), and the states in between are made again from the version and the first marks of its list.
+- Values typed into fields are kept in `Fields.json` with every letter, until `FormSaver` has stored them. They belong to a page (`PageOrder`), a name and a place, so they follow when pages are moved, added or joined. One whose page was deleted waits for undo, and one that can't be told for sure is never put into another field.
+- `FieldNames` takes the name of a field for VoiceOver from the print around it, if the author gave none. On forms it had never seen, about two thirds were right; dense tables are the hard part.
+- `SignatureVault` keeps saved signatures as sealed files, each with a key of its own in the Keychain. The key has the best lock that the phone and the host allow (`LockLadder`): Face ID or Touch ID with the passcode, the passcode alone, or none, which the app then says. Inside LiveContainer, the host's `Info.plist` counts. The lock protects the saved copy, not documents that contain the signature, and not against other apps in LiveContainer, which can change this app or ask for Face ID in the host's name.
 - Undo and redo lead through the stored versions, so they work after the document was closed. `Versions/History.json` holds the order. Before the working copy is replaced, it gets an entry with the digest of the coming file; if the app ends in between, the file itself shows whether the change was made.
 - Undo, redo and restoring replace the state of the open document with `replace(with:)`. When the pages differ, `EngineError.needsReopening` asks the caller to use `VersionStore` and open the file again.
 - The engine's own undo history is in memory and only takes back what couldn't be stored. `save(to:)` writes a new file, flushes it and renames it over the old one.
@@ -233,5 +267,8 @@ core/build/quire protection locked.pdf
 core/build/quire unlock locked.pdf unlocked.pdf   # asks for the password
 core/build/quire pages out.pdf 0:z-0,1:0-2@90,blank:595x842 first.pdf second.pdf   # first.pdf in reverse, three turned pages, a blank one
 python3 core/tests/unlock_corpus.py core/build/quire corpus/files /tmp/unlock-corpus   # needs qpdf, mutool, poppler
+core/build/quire fields corpus/files/irs-w9-2018-form.pdf
+core/build/quire fill corpus/files/irs-w9-2018-form.pdf out.pdf "topmostSubform[0].Page1[0].f1_1[0]=Anna Smith"
+python3 core/tests/forms_corpus.py core/build/quire /tmp/forms-corpus corpus/files   # needs qpdf, mutool, poppler, pypdf
 python3 core/tests/pages_corpus.py core/build/quire corpus/files /tmp/pages-corpus     # the same, and numpy; takes most of an hour
 ```

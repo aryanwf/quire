@@ -36,16 +36,18 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     let readOnlyReason: String?
     private let canEdit: Bool
 
-    private let id = UUID()
+    let id = UUID()
     let handle: DocumentHandle
-    private let fonts: FontLibrary
+    let fonts: FontLibrary
     var document: OpaquePointer { handle.pointer }
 
     // Used only on the engine's thread.
     private var openPages: [(index: Int, page: PageHandle)] = []
     /// By the engine's number for them.
-    private var suppliedFonts: [FontFace] = []
+    private(set) var suppliedFonts: [FontFace] = []
     private var suppliedVersion = 0
+    /// The form as it was last read, see `FormFilling.swift`.
+    var openForm: FormHandle?
 
     /// On the engine's thread.
     init(_ url: URL, fonts: FontLibrary, largestEditable: Int = QuireDocument.largestEditable) throws {
@@ -340,12 +342,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         guard !text.unicodeScalars.contains("\0") else { throw EngineError.refused("The new text contains an unknown letter.") }
         let page = try openPage(line.page)
 
-        // After an import or removal, start again with what is there now.
-        if suppliedVersion != fonts.version {
-            try check(qc_doc_clear_fonts(document))
-            suppliedFonts = []
-            suppliedVersion = fonts.version
-        }
+        try renewFonts()
         supply(fonts.fullVersions(of: line.fontName))
         if let match = options.match, supply([match]) == 0, !suppliedFonts.contains(match) {
             throw EngineError.unusableFont("\(match.fullName) can't be used.")
@@ -368,9 +365,17 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         return plan
     }
 
+    /// After an import or removal, starts again with what is there now.
+    func renewFonts() throws {
+        guard suppliedVersion != fonts.version else { return }
+        try check(qc_doc_clear_fonts(document))
+        suppliedFonts = []
+        suppliedVersion = fonts.version
+    }
+
     /// Hands fonts to the engine and returns how many were new to it. Ones that can't be read are left out.
     @discardableResult
-    private func supply(_ faces: [FontFace]) -> Int {
+    func supply(_ faces: [FontFace]) -> Int {
         var added = 0
         for face in faces where !suppliedFonts.contains(face) {
             guard let data = try? fonts.data(for: face) else { continue }

@@ -29,6 +29,8 @@ final class PlacementView: UIView, UIGestureRecognizerDelegate {
     /// A tap on the object, in the page's points.
     var onTap: ((CGPoint) -> Void)?
 
+    /// The frame was drawn in another place, or went away. For what stands beside it.
+    var onDraw: (() -> Void)?
     /// Asked for every touch on the object. false leaves it to others.
     var mayTouch: (() -> Bool)?
 
@@ -185,7 +187,8 @@ final class PlacementView: UIView, UIGestureRecognizerDelegate {
     // MARK: Drawing
 
     private func draw() {
-        let corners = corners
+        defer { onDraw?() }
+        let corners = PlacementGrip.frame(around: self.corners)
         guard !corners.isEmpty else {
             frameLine.path = nil
             dots.path = nil

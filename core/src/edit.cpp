@@ -91,6 +91,7 @@ class Planner {
   Plan run();
 
  private:
+  friend class qc::LetterFinder;
   const Glyph &glyph(int item) const { return page_.content.glyphs[line_.items[item].glyph]; }
   const ShowOp &opOf(int glyphIndex) const { return page_.content.ops[page_.content.glyphs[glyphIndex].op]; }
   // User space length of one text space unit, negative when text runs backwards in it.
@@ -976,6 +977,61 @@ Plan Planner::run() {
 Plan planEdit(const PageText &page, const EditRequest &rq, const SuppliedFonts &fonts, View &view) {
   return Planner(page, rq, fonts, view).run();
 }
+
+// A page with one letter for each font, the first of which gives new letters their style.
+struct LetterFinder::Parts {
+  PageText page;
+  EditRequest request;
+  const SuppliedFonts supplied;
+  std::unique_ptr<Planner> planner;
+};
+
+LetterFinder::LetterFinder(const PdfFont &font, const std::vector<PdfFont *> &others, const SuppliedFonts &supplied, int matchFont,
+                           View &view)
+    : parts_(new Parts{{}, {}, supplied, nullptr}) {
+  PageText &page = parts_->page;
+  auto add = [&](PdfFont *f) {
+    ShowOp op;
+    op.font = f;
+    Glyph g;
+    g.op = int(page.content.ops.size());
+    g.font = f;
+    page.content.ops.push_back(op);
+    page.content.glyphs.push_back(g);
+  };
+  add(const_cast<PdfFont *>(&font));
+  for (auto *f : others)
+    if (f != &font) add(f);
+  page.lines.emplace_back();
+  parts_->request.matchFont = matchFont;
+  parts_->planner = std::make_unique<Planner>(page, parts_->request, parts_->supplied, view);
+  // A font that isn't embedded is replaced by each viewer. All of them have the common Latin letters, used before or not.
+  if (font.embedded() || font.kind != PdfFont::Simple || !font.problem.empty()) return;
+  std::set<std::string> common;
+  for (const char *table : {"/WinAnsiEncoding", "/StandardEncoding", "/MacRomanEncoding"})
+    for (int i = 0; i < 256; i++)
+      if (const char *name = latinEncoding(table)[i]) common.insert(name);
+  for (uint32_t c = 0; c < 256; c++)
+    if (common.count(font.info(c).name)) parts_->planner->usedOnPage_[{&font, c}] = 1;
+}
+LetterFinder::~LetterFinder() = default;
+
+bool LetterFinder::find(NewLetter &letter, PlanLetter &report) {
+  letter.style = letter.anchor = 0;
+  return parts_->planner->resolve(letter, report);
+}
+
+std::vector<Candidate> LetterFinder::candidates(const std::set<std::u32string> &missing) {
+  Plan &plan = parts_->planner->plan_;
+  plan.slots.assign(1, Slot());
+  plan.slots[0].fresh.text = *missing.begin();
+  plan.slots[0].fresh.style = 0;
+  plan.candidates.clear();
+  parts_->planner->rankCandidates(missing);
+  return plan.candidates;
+}
+
+uint32_t LetterFinder::flags() const { return parts_->planner->plan_.flags; }
 
 // ---- Writing ---------------------------------------------------------------
 

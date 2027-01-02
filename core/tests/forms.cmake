@@ -1,0 +1,13 @@
+add_executable(forms_test forms_test.cpp)
+target_link_libraries(forms_test PRIVATE quire_core)
+target_include_directories(forms_test PRIVATE ../src)
+target_include_directories(forms_test SYSTEM PRIVATE "${QUIRE_DEPS}/include" "${QUIRE_DEPS}/include/freetype2")
+target_compile_options(forms_test PRIVATE -Wall -Wextra)
+# Lets the tests damage a file between writing and checking, without a hook in the engine.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_definitions(forms_test PRIVATE CAN_SABOTAGE)
+  target_link_options(forms_test PRIVATE "-Wl,--wrap=_ZN2qc8writePdfB5cxx11ER4QPDF")
+endif()
+add_test(NAME forms COMMAND forms_test "${CMAKE_CURRENT_BINARY_DIR}/forms")
+add_test(NAME forms.fuzz COMMAND forms_test "${CMAKE_CURRENT_BINARY_DIR}/forms_fuzz" --fuzz 1500)
+set_tests_properties(forms forms.fuzz PROPERTIES TIMEOUT 600)

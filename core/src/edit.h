@@ -1,6 +1,7 @@
 #pragma once
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -85,6 +86,22 @@ struct Plan {
 bool normalizeInput(const std::string &utf8, std::u32string &out, std::string &why);
 
 Plan planEdit(const PageText &page, const EditRequest &request, const SuppliedFonts &fonts, View &view);
+
+// The steps from planEdit that find a shape for a letter, for text that isn't on a page yet, such as the value of a
+// form field. `others` are fonts of the file in which parts of `font` may be found. All fonts have to outlive it.
+class LetterFinder {
+ public:
+  LetterFinder(const PdfFont &font, const std::vector<PdfFont *> &others, const SuppliedFonts &supplied, int matchFont, View &view);
+  ~LetterFinder();
+  bool find(NewLetter &letter, PlanLetter &report);
+  // Supplied fonts for letters that weren't found, best first.
+  std::vector<Candidate> candidates(const std::set<std::u32string> &missing);
+  uint32_t flags() const;  // QC_FLAG_*
+
+ private:
+  struct Parts;
+  std::unique_ptr<Parts> parts_;
+};
 
 // Operators for a colour given as 0xRRGGBB00. Readers that cut off instead of rounding find the same values.
 std::string fillOperators(uint32_t rgb);
