@@ -309,6 +309,43 @@ for scenario in sign sign-drawn sign-type sign-placed; do signer 7 "light-landsc
 shot 6 light-sign-turned-page -document "$mixed" -page 3 -screenshot sign-placed -signature-keys open
 shot 6 light-sign-signed -document "Agreement" -page 1 -screenshot sign-placed -signature-keys open
 
+# Forms. Each picture begins with the form as it was opened.
+python3 "$here/sample_library.py" "$work/forms" forms
+fill "$work/forms" 8
+filler() { # seconds, name, scenario, arguments...
+  local seconds="$1" name="$2" scenario="$3"; shift 3
+  shot "$seconds" "$name" -document "Membership Form" -page 1 -screenshot "$scenario" -signature-keys open "$@"
+}
+for mode in light dark large; do
+  [[ "$mode" != dark ]] || xcrun simctl ui "$device" appearance dark
+  [[ "$mode" != large ]] || xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+  for scenario in form form-sign form-typing form-code form-full form-notes form-long form-missing form-menu form-other form-explained; do
+    filler 8 "$mode-$scenario" "$scenario"
+  done
+  filler 17 "$mode-form-filled" form-filled
+  shot 8 "$mode-form-question" -document "Signed Form" -page 1 -screenshot form-question
+  shot 6 "$mode-form-restricted" -document "Restricted Form" -page 1 -screenshot form-question
+  shot 6 "$mode-form-adobe" -document "Adobe Form" -screenshot form-adobe
+  xcrun simctl ui "$device" appearance light
+  xcrun simctl ui "$device" content_size large
+done
+filler 6 light-form-bare form-bare
+filler 9 light-form-signed form-signed
+filler 20 light-form-last form-last
+for scenario in form form-sign form-typing form-code form-menu; do filler 8 "light-night-$scenario" "$scenario" -night YES; done
+filler 17 light-night-form-filled form-filled -night YES
+for scenario in form form-typing form-missing form-notes; do filler 9 "light-landscape-$scenario" "$scenario" -landscape YES; done
+xcrun simctl spawn "$device" defaults write com.apple.Accessibility DarkenSystemColors -bool true
+filler 7 contrast-form form
+filler 7 contrast-form-sign form-sign
+xcrun simctl spawn "$device" defaults write com.apple.Accessibility DarkenSystemColors -bool false
+# The states that the last picture of a filled-in form left.
+filler 17 light-form-filled-again form-filled
+shot 6 light-form-history -document "Membership Form" -page 1 -screenshot history
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+shot 6 large-form-history -document "Membership Form" -page 1 -screenshot history
+xcrun simctl ui "$device" content_size large
+
 # Protected files and the user's own fonts.
 python3 "$here/sample_library.py" "$work/protected" protected
 mkdir "$work/fonts"
@@ -344,7 +381,7 @@ xcrun simctl ui "$device" appearance light
 test "$before" = "$(cat "$work"/samples/*/* | shasum -a 256)" || { echo "An opened file was changed"; exit 1; }
 xcrun simctl shutdown "$device"
 
-# Marks and signing on the narrowest phone, 375 points wide.
+# Marks, signing and forms on the narrowest phone, 375 points wide.
 runtime="$(xcrun simctl list devices --json | python3 -c '
 import json, sys
 print(next(r for r, phones in json.load(sys.stdin)["devices"].items() if any(d["udid"] == sys.argv[1] for d in phones)))' "$device")"
@@ -357,6 +394,7 @@ xcrun simctl launch "$device" "$bundle" >/dev/null
 sleep 20
 xcrun simctl ui "$device" appearance light
 fill "$work/editing" 15
+fill "$work/forms" 10
 for scenario in mark mark-shapes mark-stamps mark-look mark-shape mark-line mark-typing mark-all; do
   marker 6 "narrow-$scenario" "$scenario"
 done
@@ -371,4 +409,10 @@ xcrun simctl ui "$device" content_size large
 for scenario in sign sign-drawn sign-keep sign-type sign-photo sign-placed sign-turned sign-saved; do signer 6 "narrow-$scenario" "$scenario" open; done
 signer 6 narrow-sign-night sign open -night YES
 signer 6 narrow-sign-locked sign-locked cancel
+for scenario in form form-sign form-typing form-code form-missing form-menu form-explained; do filler 9 "narrow-$scenario" "$scenario"; done
+shot 9 narrow-form-question -document "Signed Form" -page 1 -screenshot form-question
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+for scenario in form-sign form-typing form-missing form-explained; do filler 9 "narrow-large-$scenario" "$scenario"; done
+shot 9 narrow-large-form-question -document "Signed Form" -page 1 -screenshot form-question
+xcrun simctl ui "$device" content_size large
 xcrun simctl delete "$device"

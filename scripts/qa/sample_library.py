@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Write a small library of made-up PDFs for screenshots: varied covers, sizes, lengths and problems.
 
-Usage: sample_library.py <folder> [protected | editing]
+Usage: sample_library.py <folder> [protected | editing | forms]
 
 With "protected" it writes only files that are signed, restricted or locked, apart from the library. With "editing" only
-documents that are hard to edit: a font that lacks letters, turned and tiny text, something in the way, a picture.
+documents that are hard to edit: a font that lacks letters, turned and tiny text, something in the way, a picture. With "forms" only forms to fill in.
 
 Everything is generated here: the texts are invented and the drawings are plain shapes. Fonts come from the app.
 """
@@ -12,6 +12,7 @@ Everything is generated here: the texts are invented and the drawings are plain 
 import hashlib
 import math
 import random
+import re
 import struct
 import sys
 import zlib
@@ -142,8 +143,11 @@ class Page:
         return y + size * leading
 
 
-def write(path, pages, outline=(), password=None, owner=None, permissions=-4, scheme="Standard", is_signed=False):
-    """An owner password alone makes a file that opens freely and can't be changed."""
+def write(path, pages, outline=(), password=None, owner=None, permissions=-4, scheme="Standard", is_signed=False, form=None, xfa=False):
+    """An owner password alone makes a file that opens freely and can't be changed.
+
+    `form` has the bodies of fields with several places, by name: "{name}" in an annotation stands for a reference to one.
+    `is_signed` can be the number of what a signature still allows: 1 is nothing, 2 is filling in a form."""
     objects = [None, None]
 
     def add(body):
@@ -163,11 +167,23 @@ def write(path, pages, outline=(), password=None, owner=None, permissions=-4, sc
                      f"/Widths [{' '.join(map(str, font.widths))}] /FontDescriptor {descriptor} 0 R >>")
         fonts += f"/{key} {number} 0 R "
     resources = add(f"<< /Font << {fonts}>> >>")
-    kids = []
+    kids, fields, groups, looks = [], [], {}, {}
+    if form is not None:
+        groups = {name: (add(""), []) for name in form}
+        box, tick = b"0.3 0.28 0.25 RG 0.8 w 0.4 0.4 13.2 13.2 re S", b" 1.4 w 3.5 7 m 6 4 l 10.5 10.5 l S"
+        for name, drawing in (("on", box + tick), ("off", box)):
+            looks[name] = add(stream(drawing, "/Type /XObject /Subtype /Form /BBox [0 0 14 14]"))
     for page in pages:
         content = add(stream(b"\n".join(page.parts)))
         notes = []
         for annotation in page.annotations:
+            for name, number in looks.items():
+                annotation = annotation.replace("{%s}" % name, f"{number} 0 R")
+            group = next((name for name in groups if "{%s}" % name in annotation), None)
+            if group:
+                annotation = annotation.replace("{%s}" % group, f"{groups[group][0]} 0 R")
+            if "/Widget" in annotation:
+                (groups[group][1] if group else fields).append(f"{len(objects) + 1} 0 R")
             notes.append(f"{add(annotation.format(*notes) if '{0}' in annotation else annotation)} 0 R")
         annots = f"/Annots [{' '.join(notes)}]" if notes else ""
         kids.append(add(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page.width} {page.height}] {page.extra} {annots} "
@@ -181,12 +197,25 @@ def write(path, pages, outline=(), password=None, owner=None, permissions=-4, sc
             around = (f"/Prev {root + index} 0 R " if index else "") + (f"/Next {root + index + 2} 0 R " if index + 1 < len(outline) else "")
             objects.append(f"<< /Title ({title}) /Parent {root} 0 R {around}/Dest [{kids[page]} 0 R /Fit] >>")
         links = f"/Outlines {root} 0 R"
+    acro = ""
+    if form is not None:
+        for name, (number, places) in groups.items():
+            objects[number - 1] = f"<< {form[name]} /Kids [{' '.join(places)}] >>"
+            fields.append(f"{number} 0 R")
+        plain = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+        acro = f"/DR << /Font << /Helv {plain} 0 R >> >> /DA (/Helv 11 Tf 0 g)"
+    if xfa:
+        acro += f" /XFA {add(stream(b'<xdp/>'))} 0 R"
     if is_signed:
         # Only the outside of a signature, which is enough to be told about it. Without a password its range fits the file.
         number = add(f"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 {'1' * 10} {'2' * 10} {'3' * 10}] /Contents <{'00' * 64}> "
-                     "/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P 2 /V /1.2 >> >>] >>")
+                     f"/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P {2 if is_signed is True else is_signed} /V /1.2 >> >>] >>")
         field = add(f"<< /FT /Sig /T (Signature) /V {number} 0 R >>")
-        links += f" /AcroForm << /SigFlags 3 /Fields [{field} 0 R] >> /Perms << /DocMDP {number} 0 R >>"
+        fields.append(f"{field} 0 R")
+        acro += " /SigFlags 3"
+        links += f" /Perms << /DocMDP {number} 0 R >>"
+    if fields or xfa:
+        links += f" /AcroForm << /Fields [{' '.join(fields)}] {acro} >>"
     objects[0] = f"<< /Type /Catalog /Pages 2 0 R {links} >>"
 
     identity, key, encrypt = hashlib.md5(path.name.encode()).digest(), None, ""
@@ -207,6 +236,9 @@ def write(path, pages, outline=(), password=None, owner=None, permissions=-4, sc
                 data = rc4(hashlib.md5(key + struct.pack("<I", number)[:3] + b"\0\0").digest()[:10], data)
             body = head + data + tail
         else:
+            if key and form is not None:
+                secret = hashlib.md5(key + struct.pack("<I", number)[:3] + b"\0\0").digest()[:10]
+                body = re.sub(r"\(([^()]*)\)", lambda found: f"<{rc4(secret, found[1].encode('cp1252')).hex()}>", body)
             body = body.encode("cp1252")
         out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
     start = len(out)
@@ -521,6 +553,66 @@ def editing(folder):
     del ALL_FONTS["L"]
 
 
+def forms(folder):
+    def widget(page, x, y, width, height, kind, name, more=""):
+        """y is measured from the top."""
+        title = f"/T ({name}) " if name else ""
+        page.annotations.append(f"<< /Type /Annot /Subtype /Widget /F 4 /Rect [{x} {page.height - y - height} {x + width} {page.height - y}] {title}{kind} /DA (/Helv 11 Tf 0 g) {more} >>")
+
+    def label(page, y, text, x=72):
+        page.text(x, y + 14, text, "N", 11)
+
+    def line(page, y, text, name, width=300, more=""):
+        label(page, y, text)
+        page.line([(170, y + 20), (170 + width, y + 20)], (0.7, 0.67, 0.6))
+        widget(page, 170, y, width, 20, "/FT /Tx", name, more)
+
+    def switch(page, x, y, text, name, state, more=""):
+        widget(page, x, y, 14, 14, "" if "{" in more else "/FT /Btn", name, f"/AP << /N << /{state} {{on}} /Off {{off}} >> >> /AS /Off {more}")
+        page.text(x + 20, y + 11, text, "N", 11)
+
+    def membership():
+        first, second = Page(A4), Page(A4)
+        first.text(72, 100, "Membership", "S", 38)
+        line(first, 130, "First name", "person.first", more="/Ff 2")
+        line(first, 160, "Last name", "person.last", more="/Ff 2")
+        label(first, 190, "Member code")
+        for cell in range(7):
+            first.line([(170 + 24 * cell, 194), (170 + 24 * cell, 210)], (0.7, 0.67, 0.6))
+        widget(first, 170, 190, 144, 20, "/FT /Tx", "code", "/Ff 16777216 /MaxLen 6")
+        countries = ["Denmark", "Finland", "Iceland", "Norway", "Sweden"]
+        label(first, 220, "Country")
+        widget(first, 170, 220, 180, 20, "/FT /Ch", "country", f"/Ff 131072 /Opt [{' '.join(f'({name})' for name in countries)}]")
+        label(first, 250, "District")
+        widget(first, 170, 250, 180, 20, "/FT /Ch", "district", f"/Ff 131072 /Opt [{' '.join(f'(District {number})' for number in range(1, 201))}]")
+        label(first, 280, "Interests")
+        widget(first, 170, 280, 180, 58, "/FT /Ch", "interests", "/Ff 2097152 /Opt [(Roses) (Bulbs) (Glasshouses) (History)]")
+        switch(first, 72, 356, "I have read the rules", "rules", "Yes")
+        label(first, 380, "I pay")
+        switch(first, 170, 383, "Every month", "", "month", "/Parent {pays}")
+        switch(first, 290, 383, "Every year", "", "year", "/Parent {pays}")
+        label(first, 412, "Notes")
+        widget(first, 170, 412, 350, 70, "/FT /Tx", "notes", "/Ff 4096")
+        label(first, 500, "Number")
+        widget(first, 170, 500, 120, 20, "/FT /Tx", "number", "/Ff 1 /V (A-17)")
+        label(first, 560, "Signature")
+        first.line([(170, 600), (400, 600)], (0.7, 0.67, 0.6))
+        widget(first, 170, 556, 230, 44, "/FT /Sig", "signature")
+        second.text(72, 100, "For the office", "S", 30)
+        line(second, 130, "Reference", "reference")
+        label(second, 160, "Form of address")
+        widget(second, 170, 160, 180, 20, "/FT /Ch", "address", "/Ff 393216 /Opt [(Ms) (Mr)]")
+        return [first, second], {"pays": "/FT /Btn /Ff 49152 /T (pays)"}
+
+    pages, groups = membership()
+    write(folder / "Membership Form.pdf", pages, form=groups)
+    write(folder / "Restricted Form.pdf", pages, form=groups, owner="sample", permissions=-60)
+    write(folder / "Signed Form.pdf", pages, form=groups, is_signed=1)
+    adobe = Page(A4)
+    adobe.paragraph(72, 120, 451, "Please wait. If this message stays, your program can't show this form.", "N", 12)
+    write(folder / "Adobe Form.pdf", [adobe], xfa=True)
+
+
 if __name__ == "__main__":
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
@@ -529,6 +621,9 @@ if __name__ == "__main__":
         sys.exit()
     if sys.argv[2:] == ["editing"]:
         editing(target)
+        sys.exit()
+    if sys.argv[2:] == ["forms"]:
+        forms(target)
         sys.exit()
     # Opened in this order of age, oldest first.
     for order, make in enumerate((mixed, problems, plan, atlas, paper, invoice, lease, novel)):

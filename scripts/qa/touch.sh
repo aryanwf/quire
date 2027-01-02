@@ -33,6 +33,8 @@ cp "$out"/generated/*/*.pdf "$storage/File Provider Storage/"
 # More files than fit on the picker's first screen would put the last ones out of reach.
 python3 "$here/sample_library.py" "$out/editing" editing
 cp "$out"/editing/*.pdf "$out/samples/"
+python3 "$here/sample_library.py" "$out/forms" forms
+cp "$out"/forms/*.pdf "$out/samples/"
 
 # The system finds these files by a number. On a new simulator that fails for a while, and the file picker then ignores
 # every tap on them. A changed file is looked up again, so this goes on until the system has found each of them.
