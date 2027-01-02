@@ -59,22 +59,23 @@ final class MarkingTests: TouchTestCase {
 
     func testOneFingerDrawsAndTwoMoveThePages() throws {
         try openInvoice()
-        draw(from: free, to: CGVector(dx: 0.6, dy: 0.7))
+        draw(from: CGVector(dx: 0.3, dy: 0.35), to: CGVector(dx: 0.7, dy: 0.65))
         see(drawing, "the stroke")
         XCTAssertEqual(marks("ink").count, 1)
 
         let sheet = page(1, of: 1), width = sheet.frame.width
         app.pinch(withScale: 2, velocity: 2)
         wait("the page is larger") { sheet.frame.width > width * 1.3 }
-        // How large depends on the speed of the fingers. The next pinch begins once the page rests.
-        var large = sheet.frame.width, last: CGFloat = 0
+        var frame = CGRect.null
         wait("the page rests") {
-            last = large
-            large = sheet.frame.width
-            return large == last
+            defer { frame = drawing.frame }
+            return drawing.frame == frame
         }
-        app.pinch(withScale: 0.2, velocity: -2)
-        wait("the page is much smaller again") { sheet.frame.width < large / 2 }
+        // Fingers that close begin at the corners of what is pinched. Those of the screen lie on the bars, so this is the stroke
+        // in the middle of the page.
+        XCTAssertTrue(app.frame.insetBy(dx: 0, dy: 130).contains(frame), "The stroke lies between the bars")
+        drawing.pinch(withScale: 0.2, velocity: -2)
+        wait("the page has its size back") { abs(sheet.frame.width - width) < 2 }
         XCTAssertEqual(strokes, 1, "Two fingers draw nothing")
         tap(app.buttons["Undo"], "Undo")
         wait("the stroke is gone") { self.marks("ink").count == 0 }
