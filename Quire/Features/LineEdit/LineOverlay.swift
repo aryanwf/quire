@@ -478,7 +478,7 @@ final class LineOverlay: UIView, PageOverlay, UITextViewDelegate, UIGestureRecog
         speaking?.cancel()
         guard let page, UIAccessibility.isVoiceOverRunning, let canvas else {
             spokenLines = []
-            canvas?.setPagesHidden(editing.holdsKeyboard)
+            canvas?.setPagesHidden(editing.holdsKeyboard, by: self)
             accessibilityElements = editing.holdsKeyboard ? [field] : []
             return
         }
@@ -497,7 +497,7 @@ final class LineOverlay: UIView, PageOverlay, UITextViewDelegate, UIGestureRecog
                 spoken.onActivate = { editing.choose(line) }
                 return spoken
             }
-            canvas.setPagesHidden(!self.spokenLines.isEmpty)
+            canvas.setPagesHidden(!self.spokenLines.isEmpty, by: self)
             self.accessibilityElements = self.spokenLines
         }
     }

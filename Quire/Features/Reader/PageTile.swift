@@ -1,6 +1,14 @@
 import SwiftUI
 import UIKit
 
+/// The pictures that a page shows.
+struct PageLook {
+    let picture: CGImage
+    let isNight: Bool
+    /// Sharper, for a part of the page, in fractions of it.
+    var detail: (image: CGImage, area: CGRect)?
+}
+
 /// One page on the canvas: its picture, a sharper picture of the part being looked at, search hits and the ribbon.
 final class PageTile: UIView {
     let page: Int
@@ -8,6 +16,14 @@ final class PageTile: UIView {
     var onPicture: (() -> Void)?
     /// Shows what the document says now, at the sharpness asked for.
     var isCurrent: Bool { !isDrawing && !isSharpening }
+    /// Called once, as soon as that is so, or when the page goes away.
+    var onCurrent: (() -> Void)?
+    /// Called before a picture is shown, and waited for: what lies on the page gets ready for it. The flag is true for a
+    /// sharper picture of a part.
+    var beforeLook: ((CGImage, _ isDetail: Bool, _ isNight: Bool) async -> Void)?
+    /// Called at once when the page shows something else.
+    var onLook: (() -> Void)?
+    private(set) var look: PageLook? { didSet { onLook?() } }
     private var isDrawing = false
     private var isSharpening = false
     private let detail = CALayer()
@@ -51,30 +67,43 @@ final class PageTile: UIView {
         drawing?.cancel()
         sharpening?.cancel()
         reading?.cancel()
+        isDrawing = false
+        isSharpening = false
+        tellIfCurrent()
     }
 
-    func draw(with pictures: PagePictures, pixelWidth: Int, isNight: Bool, after delay: Duration?) {
+    func tellIfCurrent() {
+        guard isCurrent, let tell = onCurrent else { return }
+        onCurrent = nil
+        tell()
+    }
+
+    /// With `keepsDetail`, the sharp picture stays until the next one, because only a little has changed.
+    func draw(with pictures: PagePictures, pixelWidth: Int, isNight: Bool, after delay: Duration?, keepsDetail: Bool = false) {
         drawing?.cancel()
         sharpening?.cancel()
         backgroundColor = isNight ? AppColor.nightPage : .white
         ink = isNight ? AppColor.ribbonAtNight : AppColor.ribbon
         if let image = pictures.recentPage(page, pixelWidth: pixelWidth, isNight: isNight) {
-            show(image)
+            show(image, isNight: isNight)
             isDrawing = false
             return
         }
         isDrawing = true
         // The old picture stays until the new one is ready, so nothing flashes.
-        removeDetail()
+        if keepsDetail { isSharpening = false } else { removeDetail() }
         drawing = Task { [weak self, page] in
             do {
                 if let delay { try await Task.sleep(for: delay) }
                 let image = try await pictures.page(page, pixelWidth: pixelWidth, isNight: isNight)
-                if !Task.isCancelled { self?.show(image) }
+                await self?.beforeLook?(image, false, isNight)
+                if !Task.isCancelled { self?.show(image, isNight: isNight) }
             } catch {
                 if !Task.isCancelled, !(error is CancellationError) { self?.showFailure(isNight: isNight) }
             }
-            if !Task.isCancelled { self?.isDrawing = false }
+            guard !Task.isCancelled, let self else { return }
+            self.isDrawing = false
+            self.tellIfCurrent()
         }
     }
 
@@ -83,14 +112,22 @@ final class PageTile: UIView {
         let width = bounds.width
         isSharpening = true
         sharpening = Task { [weak self, page] in
-            defer { if !Task.isCancelled { self?.isSharpening = false } }
+            defer {
+                if !Task.isCancelled {
+                    self?.isSharpening = false
+                    self?.tellIfCurrent()
+                }
+            }
             guard let (image, area) = try? await pictures.detail(page, region: region, pageWidth: width, scale: scale, maxPixels: maxPixels, isNight: isNight),
-                  !Task.isCancelled, let self else { return }
+                  !Task.isCancelled else { return }
+            await self?.beforeLook?(image, true, isNight)
+            guard !Task.isCancelled, let self else { return }
             self.detail.frame = CGRect(
                 x: area.minX * self.bounds.width, y: area.minY * self.bounds.height,
                 width: area.width * self.bounds.width, height: area.height * self.bounds.height
             )
             self.detail.contents = image
+            self.look?.detail = (image, area)
         }
     }
 
@@ -98,6 +135,7 @@ final class PageTile: UIView {
         sharpening?.cancel()
         isSharpening = false
         detail.contents = nil
+        if look?.detail != nil { look?.detail = nil }
     }
 
     func decorate(isBookmarked: Bool, highlights: PageHighlights?) {
@@ -132,10 +170,12 @@ final class PageTile: UIView {
         drawMarks()
     }
 
-    private func show(_ image: CGImage) {
+    private func show(_ image: CGImage, isNight: Bool) {
         failure?.removeFromSuperview()
         failure = nil
         layer.contents = image
+        // A sharper part that stays a moment longer still lies on top.
+        look = PageLook(picture: image, isNight: isNight, detail: look?.detail)
         onPicture?()
     }
 
@@ -152,6 +192,7 @@ final class PageTile: UIView {
         accessibilityValue = label.text
         // After an edit, the picture from before it would be wrong.
         layer.contents = nil
+        look = nil
         onPicture?()
     }
 

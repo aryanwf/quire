@@ -20,10 +20,13 @@ final class ReaderSession: Identifiable {
     let search: ReaderSearch
     let editing: LineEditing
     let pages: PagesModel
+    let marking: Marking
     let modes: [ReaderMode]
 
     var mode = ReaderMode.read {
         didSet {
+            // First the marks are on their way to the file, then lines are read from it.
+            marking.scope = mode == .read ? .reading : mode == .mark ? .all : mode == .sign ? .stamps : .none
             editing.isOn = mode == .edit
             selection?.clear()
         }
@@ -42,12 +45,16 @@ final class ReaderSession: Identifiable {
         didSet {
             UserDefaults.standard.set(isNight, forKey: Self.nightKey)
             editing.isNight = isNight
+            marking.isNight = isNight
         }
     }
 
     @ObservationIgnored private(set) var position: ReadingPosition
     @ObservationIgnored weak var canvas: PageCanvasView? {
-        didSet { editing.canvas = canvas }
+        didSet {
+            editing.canvas = canvas
+            marking.canvas = canvas
+        }
     }
     @ObservationIgnored weak var selection: SelectionOverlay?
     @ObservationIgnored var onChange: ((ReaderSession) -> Void)?
@@ -78,24 +85,32 @@ final class ReaderSession: Identifiable {
         search = ReaderSearch(pageCount: document.pageSizes.count)
         editing = LineEditing(document: document, copy: copy, gate: gate, onStored: onEdit)
         pages = PagesModel(document: record.id, copy: copy, open: document)
-        modes = [.read, .edit, .pages]
+        marking = Marking(document: document, copy: copy, gate: gate, editing: editing, onStored: onEdit)
+        modes = [.read, .edit, .mark, .pages]
+        marking.isNight = isNight
+        marking.scope = .reading
+        marking.onChange = { [weak self] in self?.pages.documentChanged() }
         editing.page = currentPage
         editing.isNight = isNight
         editing.onChange = { [weak self] in self?.documentChanged() }
+        editing.beforeReading = { [weak self] in await self?.marking.storeAll() }
+        pages.beforeChange = { [weak self] in await self?.marking.storeAll() }
     }
 
     /// Search, outline and links come after the first page, so they never delay it.
     func prepare() async {
         guard navigator == nil else { return }
+        await marking.prepare()
         if await editing.resume() {
             mode = .edit
         } else if let waiting {
             waiting()
-        } else if pages.hasDraft {
+        } else if pages.hasDraft, await marking.storeAll() == nil {
             mode = .pages
         }
         waiting = nil
         await loadNavigator()
+        marking.hasReadText = true
         isPrepared = true
         reportReady()
         await pages.prepareEarly()
@@ -114,6 +129,7 @@ final class ReaderSession: Identifiable {
         guard let found, read == reads else { return }
         navigator = found
         search.navigator = found
+        marking.navigator = found
         canvas?.readText()
         let items = await found.outline()
         if read == reads { outline = items }
@@ -122,6 +138,7 @@ final class ReaderSession: Identifiable {
     private func documentChanged() {
         canvas?.reload()
         selection?.clear()
+        marking.documentChanged()
         pages.documentChanged()
         // Hits from before the edit could point to the wrong place.
         search.close()
@@ -205,13 +222,18 @@ final class ReaderSession: Identifiable {
             let size = document.pageSizes[page], point = CGPoint(x: point.x * size.width, y: point.y * size.height)
             return editing.tapped(page: page, at: point, place: canvas.place(point, onPage: page), reach: reach(onPage: page))
         }
-        guard let navigator else { return toggleControls() }
+        let size = document.pageSizes[page], own = CGPoint(x: point.x * size.width, y: point.y * size.height)
+        // A signature field comes here first, once there are any.
+        if marking.note != nil || marking.selected != nil || marking.scope != .reading, marking.tapped(page: page, at: own) { return }
+        guard mode != .mark else { return }
+        guard let navigator else { return marking.tapped(page: page, at: own) ? () : toggleControls() }
         Task {
+            // While reading, a link below a highlight is a link.
             let links = await navigator.links(onPage: page)
             switch links.first(where: { $0.area.insetBy(dx: -0.01, dy: -0.006).contains(point) })?.target {
             case .page(let target): go(to: target)
             case .web(let url): pendingLink = url
-            case nil: toggleControls()
+            case nil: if !marking.tapped(page: page, at: own) { toggleControls() }
             }
         }
     }

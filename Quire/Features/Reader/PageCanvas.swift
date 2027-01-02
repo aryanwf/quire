@@ -20,13 +20,13 @@ struct PageCanvas: UIViewRepresentable {
         canvas.onScroll = { [weak session] in session?.scrolled() }
         canvas.onSettle = { [weak session] position in session?.settled(at: position) }
         canvas.onSwipeBack = { [weak session] in session?.close() }
+        session.canvas = canvas
         let selection = SelectionOverlay(session: session, canvas: canvas)
         canvas.onHold = { [weak session, weak selection] phase, page, point in
-            guard let session, !session.editing.isTyping, !session.editing.isComparing else { return }
+            guard let session, session.mode != .mark, !session.editing.isTyping, !session.editing.isComparing else { return }
             selection?.held(phase, page: page, at: point)
         }
-        canvas.overlays = [selection, LineOverlay(editing: session.editing, canvas: canvas)]
-        session.canvas = canvas
+        canvas.overlays = [MarkOverlay(marking: session.marking, canvas: canvas), selection, LineOverlay(editing: session.editing, canvas: canvas)]
         return canvas
     }
 
@@ -36,7 +36,7 @@ struct PageCanvas: UIViewRepresentable {
             top: insets.top + Spacing.xs, left: insets.leading, bottom: bottom + Spacing.md, right: insets.trailing
         )
         canvas.isNight = isNight
-        canvas.isChoosing = session.mode == .edit
+        canvas.isChoosing = session.mode == .edit || session.mode == .mark
         canvas.bookmarks = Set(bookmarks)
         canvas.highlights = highlights
     }
@@ -63,6 +63,9 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     var onScroll: (() -> Void)?
     var onSettle: ((ReadingPosition) -> Void)?
     var onSwipeBack: (() -> Void)?
+    /// See `PageTile`. The number is that of the page.
+    var beforeLook: ((Int, CGImage, _ isDetail: Bool, _ isNight: Bool) async -> Void)?
+    var onLook: ((Int) -> Void)?
     /// A finger rests on a page, moves and leaves again. The point is in fractions of the page.
     var onHold: ((UIGestureRecognizer.State, Int, CGPoint) -> Void)?
     var overlays: [any PageOverlay] = [] {
@@ -73,6 +76,22 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         didSet {
             setGestures()
             requestedPage = isTyping ? currentPage : nil
+        }
+    }
+    /// One finger draws, so the pages need two.
+    var isDrawing = false {
+        didSet {
+            guard isDrawing != oldValue else { return }
+            scroll.panGestureRecognizer.minimumNumberOfTouches = isDrawing ? 2 : 1
+            setGestures()
+        }
+    }
+    /// A stroke is under way, and other fingers mean nothing until it ends.
+    var isHeld = false {
+        didSet {
+            guard isHeld != oldValue else { return }
+            scroll.panGestureRecognizer.isEnabled = !isHeld
+            scroll.pinchGestureRecognizer?.isEnabled = !isHeld
         }
     }
     /// Someone moved the pages by hand since this was last set to false.
@@ -119,6 +138,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     private var currentPage = -1
     private var isScrubbing = false
     private var isArranging = false
+    private var hiders: Set<ObjectIdentifier> = []
 
     private static let gap: CGFloat = 10
     private static let maxZoom: CGFloat = 8
@@ -325,6 +345,47 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         }
     }
 
+    /// Draws one page again. What is on the screen stays until the new picture is there, and then `done` is called, before
+    /// anyone sees it. Also if the page has gone in the meantime.
+    func redraw(page: Int, done: @escaping () -> Void) {
+        ownPictures.forget(page)
+        guard let tile = tiles[page] else { return done() }
+        tile.onCurrent = done
+        draw(tile, keepsDetail: true)
+        sharpen(page)
+        tile.tellIfCurrent()
+    }
+
+    /// On the screen or next to it.
+    var shownPages: [Int] { tiles.keys.sorted() }
+
+    var pagesInSight: [Int] { laidOut == nil ? [] : Array(layout.pages(from: visibleRect.minY, to: visibleRect.maxY)) }
+
+    /// nil while a page has no picture yet.
+    func look(ofPage page: Int) -> PageLook? { tiles[page]?.look }
+
+    /// The one that takes up the middle of what isn't covered.
+    var pageInSight: Int? { layout.pageCount == 0 || laidOut == nil ? nil : page(at: CGPoint(x: freeArea.midX, y: freeArea.midY)) }
+
+    func page(at place: CGPoint) -> Int { layout.page(at: (place.y + scroll.contentOffset.y) / scroll.zoomScale) }
+
+    /// Of a page, as it is on the screen now.
+    func frame(ofPage page: Int) -> CGRect {
+        let size = pageSize(page), first = place(.zero, onPage: page), last = place(CGPoint(x: size.width, y: size.height), onPage: page)
+        return CGRect(x: first.x, y: first.y, width: last.x - first.x, height: last.y - first.y)
+    }
+
+    /// Returns whether the pages were still moving.
+    func stopGliding() -> Bool {
+        guard scroll.isDecelerating else { return false }
+        scroll.setContentOffset(scroll.contentOffset, animated: false)
+        settle()
+        return true
+    }
+
+    /// A gesture on something that lies on the pages goes before scrolling.
+    func givesWay(to gesture: UIGestureRecognizer) { scroll.panGestureRecognizer.require(toFail: gesture) }
+
     #if targetEnvironment(simulator)
     func zoomForScreenshot(page: Int) {
         let frame = layout.frame(of: page)
@@ -401,6 +462,8 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         let middle = layout.page(at: visible.midY)
         for page in near.sorted(by: { abs($0 - middle) < abs($1 - middle) }) where tiles[page] == nil {
             let tile = PageTile(page: page, pageCount: document.pageSizes.count)
+            tile.beforeLook = { [weak self] image, isDetail, isNight in await self?.beforeLook?(page, image, isDetail, isNight) }
+            tile.onLook = { [weak self] in self?.onLook?(page) }
             UIView.performWithoutAnimation {
                 tile.frame = layout.frame(of: page)
                 tile.decorate(isBookmarked: bookmarks.contains(page), highlights: highlights)
@@ -436,26 +499,26 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         for tile in tiles.values { tile.readText(text) }
     }
 
-    private func draw(_ tile: PageTile) {
+    private func draw(_ tile: PageTile, keepsDetail: Bool = false) {
         let size = document.pageSizes[tile.page]
         let width = PageLayout.pixelWidth(for: size, width: layout.width, scale: displayScale, maxPixels: PagePictures.maxPixels / 2)
         tile.onPicture = { [weak self] in
             self?.onFirstPicture?()
             self?.onFirstPicture = nil
         }
-        tile.draw(with: pictures, pixelWidth: width, isNight: isNight, after: isScrubbing ? .milliseconds(90) : nil)
+        tile.draw(with: pictures, pixelWidth: width, isNight: isNight, after: isScrubbing ? .milliseconds(90) : nil, keepsDetail: keepsDetail)
     }
 
     /// The document has changed.
     func reload() {
         pictures = ownPictures
         pictures.forgetAll()
-        redraw()
+        redraw(keepsDetail: true)
         readText()
     }
 
-    private func redraw() {
-        for tile in tiles.values { draw(tile) }
+    private func redraw(keepsDetail: Bool = false) {
+        for tile in tiles.values { draw(tile, keepsDetail: keepsDetail) }
         sharpen()
     }
 
@@ -464,12 +527,12 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     }
 
     /// Once the page rests, what is on the screen is drawn again at the size it is shown.
-    private func sharpen() {
+    private func sharpen(_ only: Int? = nil) {
         let visible = visibleRect
         let pages = layout.pages(from: visible.minY, to: visible.maxY)
         for (page, tile) in tiles where !pages.contains(page) || scroll.zoomScale < 1.02 { tile.removeDetail() }
         guard scroll.zoomScale >= 1.02 else { return }
-        for page in pages {
+        for page in pages where only == nil || only == page {
             guard let tile = tiles[page] else { continue }
             let shown = visible.intersection(tile.frame)
             guard !shown.isNull, shown.height > 1 else { continue }
@@ -531,7 +594,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     // MARK: Touch
 
     private func setGestures() {
-        readingGestures.forEach { $0.isEnabled = !isTyping && !(isChoosing && $0 === doubleTap) }
+        readingGestures.forEach { $0.isEnabled = !isTyping && !isDrawing && !(isChoosing && $0 === doubleTap) }
     }
 
     /// What lies on the pages, such as the handles of a selection, has gestures of its own.
@@ -577,7 +640,10 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     }
 
     /// VoiceOver finds the pages, or the lines on them while they can be edited.
-    func setPagesHidden(_ isHidden: Bool) { scroll.accessibilityElementsHidden = isHidden }
+    func setPagesHidden(_ isHidden: Bool, by overlay: UIView) {
+        if isHidden { hiders.insert(ObjectIdentifier(overlay)) } else { hiders.remove(ObjectIdentifier(overlay)) }
+        scroll.accessibilityElementsHidden = !hiders.isEmpty
+    }
 
     @objc private func memoryIsLow() {
         ownPictures.forgetAll()

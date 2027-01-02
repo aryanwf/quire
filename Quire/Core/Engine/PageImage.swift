@@ -11,13 +11,13 @@ final class PixelBuffer {
     var bytes: UnsafeMutablePointer<UInt8>? { context.data?.assumingMemoryBound(to: UInt8.self) }
     var bytesPerRow: Int { context.bytesPerRow }
 
-    init(width: Int, height: Int) throws {
+    init(width: Int, height: Int, isOpaque: Bool = true) throws {
         self.width = width
         self.height = height
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(
                   data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-                  bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                  bitmapInfo: (isOpaque ? CGImageAlphaInfo.noneSkipFirst : .premultipliedFirst).rawValue | CGBitmapInfo.byteOrder32Little.rawValue
               ), context.data != nil else { throw EngineError.internalError("out of memory") }
         self.context = context
     }
@@ -32,7 +32,7 @@ final class PixelBuffer {
 
     var bytesPerRow: Int { width * 4 }
 
-    init(width: Int, height: Int) throws {
+    init(width: Int, height: Int, isOpaque: Bool = true) throws {
         self.width = width
         self.height = height
         bytes = malloc(width * height * 4)?.bindMemory(to: UInt8.self, capacity: width * height * 4)

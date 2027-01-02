@@ -2,5 +2,7 @@ module CQuireCore {
   header "quire_core.h"
   header "quire_unlock.h"
   header "quire_pages.h"
+  header "quire_path.h"
+  header "quire_marks.h"
   export *
 }

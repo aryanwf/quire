@@ -21,6 +21,9 @@ final class PagePictures: @unchecked Sendable {
 
     private let document: any OpenDocument
     private let recent = NSCache<NSString, CGImage>()
+    private let lock = NSLock()
+    /// How often a page looked different. Pictures from before have another name.
+    private var changes: [Int: Int] = [:]
 
     init(document: any OpenDocument) {
         self.document = document
@@ -67,19 +70,24 @@ final class PagePictures: @unchecked Sendable {
         return (image, area)
     }
 
+    func forget(_ index: Int) { lock.withLock { changes[index, default: 0] += 1 } }
+
     func forgetAll() {
         recent.removeAllObjects()
     }
 
     private func key(_ index: Int, _ pixelWidth: Int, _ isNight: Bool) -> NSString {
-        "\(index)/\(pixelWidth)/\(isNight)" as NSString
+        "\(index)/\(lock.withLock { changes[index] ?? 0 })/\(pixelWidth)/\(isNight)" as NSString
     }
 
-    static func night(_ image: CGImage) async -> CGImage {
-        await Task.detached(priority: .userInitiated) { applyNight(to: image) ?? image }.value
+    static func night(_ image: CGImage) async -> CGImage { await recolored(image, by: NightColors.matrix) ?? image }
+
+    /// `rows` are as in `NightColors.matrix`.
+    static func recolored(_ image: CGImage, by rows: [[Double]]) async -> CGImage? {
+        await Task.detached(priority: .userInitiated) { apply(rows, to: image) }.value
     }
 
-    private static func applyNight(to image: CGImage) -> CGImage? {
+    private static func apply(_ rows: [[Double]], to image: CGImage) -> CGImage? {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
@@ -93,9 +101,9 @@ final class PagePictures: @unchecked Sendable {
         var constants = [Int32](repeating: 0, count: 4)
         for result in 0..<3 {
             for channel in 0..<3 {
-                factors[channel * 4 + result] = Int16((NightColors.matrix[result][channel] * divisor).rounded())
+                factors[channel * 4 + result] = Int16((rows[result][channel] * divisor).rounded())
             }
-            constants[result] = Int32((NightColors.matrix[result][3] * 255 * divisor + divisor / 2).rounded())
+            constants[result] = Int32((rows[result][3] * 255 * divisor + divisor / 2).rounded())
         }
         factors[15] = Int16(divisor)
         let status = vImageMatrixMultiply_ARGB8888(&source, &target, factors, Int32(divisor), nil, constants, vImage_Flags(kvImageNoFlags))

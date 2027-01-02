@@ -4,10 +4,13 @@
 
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <qpdf/Buffer.hh>
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFWriter.hh>
+#include <qpdf/QUtil.hh>
+#include <qpdf/RandomDataProvider.hh>
 #include <set>
 #include <stdexcept>
 
@@ -1387,7 +1390,9 @@ void openPdf(QPDF &pdf, const std::string &bytes, const std::string &password) {
   if (pdf.isEncrypted() && !pdf.userPasswordMatched() && !pdf.ownerPasswordMatched()) throw WrongPassword();
 }
 
-std::string writePdf(QPDF &pdf) {
+namespace {
+
+std::string writeWith(QPDF &pdf, const std::function<void(QPDFWriter &)> &setUp) {
   // qpdf unpacks the catalogue's metadata unless told not to.
   if (auto m = pdf.getRoot().getKey("/Metadata"); m.isStream()) m.setFilterOnWrite(false);
   QPDFWriter w(pdf);
@@ -1395,9 +1400,64 @@ std::string writePdf(QPDF &pdf) {
   w.setDecodeLevel(qpdf_dl_none);
   w.setCompressStreams(false);
   w.setObjectStreamMode(qpdf_o_preserve);
+  setUp(w);
   w.write();
   auto b = w.getBufferSharedPointer();
   return std::string(reinterpret_cast<const char *>(b->getBuffer()), b->getSize());
+}
+
+thread_local uint64_t gSeed = 0;  // not 0 while this thread writes repeatably
+
+// What encryption needs as chance: different for every string and stream, but the same when the same is written again.
+class Chance : public RandomDataProvider {
+ public:
+  explicit Chance(RandomDataProvider *real) : real_(real) {}
+  void provideRandomData(unsigned char *data, size_t size) override {
+    if (!gSeed) return real_->provideRandomData(data, size);
+    for (size_t i = 0; i < size; i++) {
+      if (i % 8 == 0) gSeed += 0x9E3779B97F4A7C15ull;
+      uint64_t z = gSeed;
+      z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9ull;
+      z = (z ^ z >> 27) * 0x94D049BB133111EBull;
+      data[i] = (unsigned char)((z ^ z >> 31) >> (i % 8 * 8));
+    }
+  }
+
+ private:
+  RandomDataProvider *real_;
+};
+
+}  // namespace
+
+std::string writePdf(QPDF &pdf) {
+  return writeWith(pdf, [](QPDFWriter &) {});
+}
+
+std::string writeRepeatably(QPDF &pdf, uint64_t seed) {
+  if (!pdf.isEncrypted()) return writeWith(pdf, [](QPDFWriter &w) { w.setDeterministicID(true); });
+  static const bool once = [] {
+    static Chance chance(QUtil::getRandomDataProvider());
+    QUtil::setRandomDataProvider(&chance);
+    return true;
+  }();
+  (void)once;
+  struct Seeded {
+    explicit Seeded(uint64_t s) { gSeed = s | 1; }
+    ~Seeded() { gSeed = 0; }
+  } seeded(seed);
+  std::string out = writeWith(pdf, [](QPDFWriter &w) { w.setStaticID(true); });
+  // qpdf can't make a second half of the ID from the contents of an encrypted file, so this replaces its constant.
+  const std::string fixed = "<31415926535897932384626433832795>";
+  if (const size_t at = out.rfind(fixed); at != std::string::npos) {
+    std::string fresh = "<";
+    for (uint64_t k : {seed, uint64_t(seed * 0x9E3779B97F4A7C15ull ^ out.size())}) {
+      char hex[17];
+      snprintf(hex, sizeof hex, "%016llx", (unsigned long long)(k));
+      fresh += hex;
+    }
+    out.replace(at, fixed.size(), fresh + ">");
+  }
+  return out;
 }
 
 }  // namespace qc

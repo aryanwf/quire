@@ -243,12 +243,53 @@ xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
 shot 6 large-history -document "$letter" -page 1 -screenshot history
 xcrun simctl ui "$device" content_size large
 
+# Marks. Each picture begins with the document as it was opened.
+marker() { # seconds, name, scenario, arguments...
+  local seconds="$1" name="$2" scenario="$3"; shift 3
+  shot "$seconds" "$name" -document "$letter" -page 1 -screenshot "$scenario" "$@"
+}
+for mode in light dark large; do
+  [[ "$mode" != dark ]] || xcrun simctl ui "$device" appearance dark
+  [[ "$mode" != large ]] || xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+  marker 5 "$mode-mark-tools" mark
+  marker 5 "$mode-mark-shapes" mark-shapes
+  marker 5 "$mode-mark-stamps" mark-stamps
+  marker 5 "$mode-mark-look" mark-look
+  marker 5 "$mode-mark-all" mark-all
+  marker 6 "$mode-mark-unsaved" mark-unsaved
+  marker 9 "$mode-mark-stored" mark-stored
+  marker 5 "$mode-mark-shape-selected" mark-shape
+  marker 5 "$mode-mark-line-selected" mark-line
+  marker 5 "$mode-mark-stamp-selected" mark-stamp
+  marker 5 "$mode-mark-highlight-selected" mark-text
+  marker 6 "$mode-mark-note-typing" mark-typing
+  marker 5 "$mode-mark-erased" mark-erased
+  shot 6 "$mode-mark-note" -document "Reviewed Lease" -page 1 -screenshot mark-note
+  shot 5 "$mode-mark-question" -document "Agreement" -page 1 -screenshot mark-shape
+  xcrun simctl ui "$device" appearance light
+  xcrun simctl ui "$device" content_size large
+done
+marker 5 light-mark-reading mark-reading
+shot 6 light-mark-question-reading -document "Agreement" -page 1 -screenshot mark-reading
+marker 5 light-mark-night mark-all -night YES
+marker 6 light-mark-night-unsaved mark-unsaved -night YES
+marker 9 light-mark-night-stored mark-stored -night YES
+marker 6 light-mark-live-marker mark-live-marker
+marker 5 light-mark-night-tools mark -night YES
+marker 6 light-mark-night-typing mark-typing -night YES
+marker 5 light-landscape-mark mark -landscape YES
+marker 6 light-landscape-mark-typing mark-typing -landscape YES
+marker 5 light-landscape-mark-stamp mark-stamp -landscape YES
+shot 5 light-mark-scan -document "$letter" -page 2 -screenshot mark-marker
+shot 5 light-mark-turned-page -document "$mixed" -page 3 -screenshot mark-stamp
+
 # Protected files and the user's own fonts.
 python3 "$here/sample_library.py" "$work/protected" protected
 mkdir "$work/fonts"
 cp "$here"/../../Quire/Resources/Fonts/Instrument{Sans-Regular,Sans-Bold,Serif-Italic}.ttf "$work/fonts/"
 fill "$work/protected" 8
 shot 5 light-editor-restricted -document "Board Minutes" -screenshot edit -tap YES
+shot 5 light-mark-restricted -document "Board Minutes" -screenshot mark
 look() { # prefix of the names, a document to unlock
   shot 4 "$1-locked-typing" -document "$2" -screenshot locked -typing YES
   shot 5 "$1-wrong-password" -document "$2" -screenshot locked -password "simple"
@@ -276,3 +317,26 @@ xcrun simctl ui "$device" appearance light
 
 test "$before" = "$(cat "$work"/samples/*/* | shasum -a 256)" || { echo "An opened file was changed"; exit 1; }
 xcrun simctl shutdown "$device"
+
+# Marks on the narrowest phone, 375 points wide.
+runtime="$(xcrun simctl list devices --json | python3 -c '
+import json, sys
+print(next(r for r, phones in json.load(sys.stdin)["devices"].items() if any(d["udid"] == sys.argv[1] for d in phones)))' "$device")"
+device="$(xcrun simctl create "Narrow" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$runtime" ||
+  xcrun simctl create "Narrow" com.apple.CoreSimulator.SimDeviceType.iPhone-13-mini "$runtime")"
+xcrun simctl bootstatus "$device" -b >/dev/null
+xcrun simctl spawn "$device" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+xcrun simctl install "$device" "$app"
+xcrun simctl launch "$device" "$bundle" >/dev/null
+sleep 20
+xcrun simctl ui "$device" appearance light
+fill "$work/editing" 15
+for scenario in mark mark-shapes mark-stamps mark-look mark-shape mark-line mark-typing mark-all; do
+  marker 6 "narrow-$scenario" "$scenario"
+done
+marker 6 narrow-mark-night mark -night YES
+marker 6 narrow-mark-look-night mark-look -night YES
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+marker 6 narrow-large-mark mark
+marker 6 narrow-large-mark-look mark-look
+xcrun simctl delete "$device"

@@ -48,6 +48,7 @@ let package = Package(
             sources: [
                 "Core/Support",
                 "Core/Documents",
+                "Core/Marks",
                 "Core/Update/AppVersion.swift",
                 "Core/Update/AssetDownloader.swift",
                 "Core/Update/BundleInstaller.swift",

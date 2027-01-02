@@ -134,7 +134,10 @@ final class LibraryModel {
             await gate.wait(for: id)
             guard request == opening else { return }
             let copy = try store.copy(of: record)
-            try await gate.run(id) { await PageSaver.finish(copy, avoiding: record.lostBookmarks) }
+            let note = try await gate.run(id) { [self] in
+                await PageSaver.finish(copy, avoiding: record.lostBookmarks)
+                return await finishMarks(of: id, in: copy)
+            }
             guard request == opening else { return }
             var mark = Self.mark(copy.working)
             var document = try await engine.open(copy.working)
@@ -171,16 +174,23 @@ final class LibraryModel {
                 UserDefaults.standard.removeObject(forKey: Self.openingKey)
                 Task { await self.covers.trust(session.id) }
             }
+            // Of marks that were left over. Once they are on their pages, the dock says more about them.
+            session.marking.problem = note
             session.onClose = { [weak self] in self?.closeReader() }
             session.editing.reopen = { [weak self] change in
                 guard let self else { return }
                 try await self.changeHistory(of: id, change)
-                guard self.reader?.id == id else { return }
+                guard let old = self.reader, old.id == id else { return }
                 await self.open(id, inPlace: true)
-                self.reader?.mode = .edit
+                guard let new = self.reader, new !== old, new.id == id else { return }
+                new.mode = old.mode
+                // Undo may have been tapped again in the meantime.
+                new.marking.travel(old.marking.queue.take())
+                new.editing.travel(old.editing.queue.take())
             }
             UserDefaults.standard.set(id.uuidString, forKey: Self.lastDocumentKey)
             if inPlace {
+                reader?.marking.close()
                 reader?.editing.close()
                 reader?.pages.ended()
                 reader = session
@@ -235,6 +245,7 @@ final class LibraryModel {
         guard reader != nil || blocked != nil else { return }
         UserDefaults.standard.removeObject(forKey: Self.lastDocumentKey)
         UserDefaults.standard.removeObject(forKey: Self.openingKey)
+        reader?.marking.close()
         reader?.editing.close()
         reader?.pages.ended()
         withAppAnimation {
@@ -280,7 +291,10 @@ final class LibraryModel {
         guard let record = record(id) else { return }
         do {
             let store = store
-            let copy = try await Task.detached(priority: .userInitiated) { try store.duplicate(record) }.value
+            let (copy, note) = try await withAllMarks(of: record) { _ in
+                try await Task.detached(priority: .userInitiated) { try store.duplicate(record) }.value
+            }
+            if let note { notice = note }
             withAppAnimation { records.append(copy) }
             measureStorage()
         } catch {
@@ -325,14 +339,15 @@ final class LibraryModel {
         }
     }
 
-    func exportCopy(of id: UUID, named name: String) async -> URL? {
+    func exportCopy(of id: UUID, named name: String) async -> SharedFile? {
         await gate.wait(for: id)
         guard let record = record(id) else { return nil }
         do {
             let store = store
-            return try await Task.detached(priority: .userInitiated) {
-                try store.exportCopy(of: record, named: name, in: LibraryStore.exports)
-            }.value
+            let (url, note) = try await withAllMarks(of: record) { _ in
+                try await Task.detached(priority: .userInitiated) { try store.exportCopy(of: record, named: name, in: LibraryStore.exports) }.value
+            }
+            return SharedFile(url: url, note: note)
         } catch {
             message = error.localizedDescription
             return nil

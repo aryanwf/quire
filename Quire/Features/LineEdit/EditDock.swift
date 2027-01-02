@@ -40,12 +40,13 @@ struct EditDock: View {
             if editing.steps.canUndo {
                 Button("Undo") { editing.undo() }
                     .buttonStyle(.word(size: 15))
-                    .disabled(editing.isStoring)
+                    // Further taps are further steps.
+                    .disabled(editing.isStoring && !editing.isTravelling)
             }
             if editing.steps.canRedo {
                 Button("Redo") { editing.redo() }
                     .buttonStyle(.word(size: 15))
-                    .disabled(editing.isStoring)
+                    .disabled(editing.isStoring && !editing.isTravelling)
             }
             if editing.hasHistory {
                 Menu("More") {
@@ -93,7 +94,7 @@ struct CalloutView: View {
 }
 
 /// Above a point, or below it where there is no room, and always inside the screen.
-private struct NextToPoint: Layout {
+struct NextToPoint: Layout {
     let point: CGPoint
     let insets: EdgeInsets
 

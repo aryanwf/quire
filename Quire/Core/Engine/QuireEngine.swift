@@ -37,9 +37,9 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
     private let canEdit: Bool
 
     private let id = UUID()
-    private let handle: DocumentHandle
+    let handle: DocumentHandle
     private let fonts: FontLibrary
-    private var document: OpaquePointer { handle.pointer }
+    var document: OpaquePointer { handle.pointer }
 
     // Used only on the engine's thread.
     private var openPages: [(index: Int, page: PageHandle)] = []
@@ -165,7 +165,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         }
     }
 
-    private func currentState() throws -> EditingState {
+    func currentState() throws -> EditingState {
         var info = qc_doc_info()
         try check(qc_doc_get_info(document, &info))
         return EditingState(
@@ -173,6 +173,9 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
             isSigned: info.is_signed != 0, isEditingAllowed: info.can_edit != 0
         )
     }
+
+    /// After a change. Lines and plans from before are out of date.
+    func closePages() { openPages = [] }
 
     /// The last few pages stay open until the next change.
     private func openPage(_ index: Int) throws -> PageHandle {
@@ -453,7 +456,7 @@ final class QuireDocument: OpenDocument, LineEditor, @unchecked Sendable {
         return try currentState()
     }
 
-    private func check(_ status: qc_status) throws {
+    func check(_ status: qc_status) throws {
         switch status {
         case QC_OK: return
         case QC_ERR_STALE: throw EngineError.outOfDate

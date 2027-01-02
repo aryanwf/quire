@@ -20,6 +20,13 @@ enum AtomicFile {
         }
     }
 
+    /// Within one folder.
+    static func move(_ source: URL, to target: URL) throws {
+        guard rename(source.path, target.path) == 0 else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
+        }
+    }
+
     private static func replace(_ target: URL, writing write: (URL) throws -> Void) throws {
         // Same folder, because a rename is only atomic within one volume.
         let draft = target.deletingLastPathComponent().appendingPathComponent(draftPrefix + UUID().uuidString)
@@ -28,9 +35,7 @@ enum AtomicFile {
             let handle = try FileHandle(forUpdating: draft)
             try handle.synchronize()
             try handle.close()
-            guard rename(draft.path, target.path) == 0 else {
-                throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
-            }
+            try move(draft, to: target)
         } catch {
             try? FileManager.default.removeItem(at: draft)
             throw error

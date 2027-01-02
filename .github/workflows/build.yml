@@ -131,7 +131,7 @@ jobs:
     needs: [checks, engine]
     if: ${{ !cancelled() && !failure() && needs.checks.outputs.app == 'true' }}
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.checks.outputs.version }}
       BUILD: ${{ github.run_number }}
@@ -225,7 +225,8 @@ jobs:
 
       - name: Test the engine in the simulator
         if: github.event_name != 'push'
-        timeout-minutes: 12
+        # Starting the simulator alone has taken 6 of them.
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/python"

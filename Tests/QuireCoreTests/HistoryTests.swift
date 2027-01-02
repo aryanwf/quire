@@ -330,7 +330,7 @@ final class HistoryTests: TemporaryFolderTestCase {
             try edit("two")
             try forgetJournal(damaged)
             XCTAssertEqual(store.steps(), HistorySteps(canUndo: true, canRedo: false))
-            XCTAssertEqual(text(store.undoFile()), "one")
+            XCTAssertEqual(try text(store.undoTarget()?.file), "one")
             try edit("three")
             XCTAssertEqual(try walk(store).back, ["two", "one"])
             try store.restoreOriginal(now: now())

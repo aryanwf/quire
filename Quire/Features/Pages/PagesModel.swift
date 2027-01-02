@@ -59,6 +59,8 @@ final class PagesModel {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var preparing: Task<Void, Never>?
     @ObservationIgnored private var hasEnded = false
+    /// Stores marks that are waiting. Returns why the pages can't be taken from the file yet, as a sentence, or nil.
+    @ObservationIgnored var beforeChange: (() async -> String?)?
     /// The app was left while something else was being done.
     @ObservationIgnored private var storeLater: LibraryModel?
     private var stepCount = 0
@@ -247,12 +249,13 @@ final class PagesModel {
         change("Blank page added", reveal: true) { $0.insertBlank(size: fits, at: index) }
     }
 
-    /// The file is copied, so it can change afterwards. One that only this app knows is removed then.
-    func insert(_ file: URL, at index: Int, removingFile: Bool = false, waiting: @escaping @MainActor () async -> Void = {}) {
+    /// The file is copied, so it can change afterwards. One that only this app knows is removed then. `preparing` runs first, and
+    /// returns what there is to tell about the file.
+    func insert(_ file: URL, at index: Int, removingFile: Bool = false, preparing: @escaping @MainActor () async -> String? = { nil }) {
         guard !isBusy else { return }
         run("Adding pages") { [self] in
             defer { if removingFile { try? FileManager.default.removeItem(at: file) } }
-            await waiting()
+            let warning = await preparing()
             let used = sources.prefix(arrangement.insertedSources + 1).reduce(0) { $0 + $1.file.fileSize }
             guard used + file.fileSize <= PageWriter.largestTotal else { throw PagesError.failed("Together these documents would be too large for an iPhone.") }
             let draft = try drafts.newFile()
@@ -270,6 +273,7 @@ final class PagesModel {
                 sources.removeSubrange((arrangement.insertedSources + 1)...)
                 sources.append(Source(file: draft, document: opened, pictures: PagePictures(document: opened)))
                 change(opened.pageSizes.count == 1 ? "1 page added" : "\(opened.pageSizes.count) pages added", reveal: true) { $0.insertDocument(pages: Array(opened.pageSizes.indices), at: index) }
+                if let warning { note = Note(text: warning) }
             } catch {
                 try? FileManager.default.removeItem(at: draft)
                 throw error
@@ -296,20 +300,25 @@ final class PagesModel {
             selection.formIntersection(last.items.map(\.id))
             UIAccessibility.post(notification: .announcement, argument: "Undone")
         } else {
-            travel("Undoing", "Undone", in: library) { [versions] in try versions.undo() }
+            travel("Undoing", "Undone", in: library) { [versions] in _ = try await EditSaver.undo(closed: versions.copy) }
         }
     }
 
     func redoStep(in library: LibraryModel) {
-        travel("Redoing", "Redone", in: library) { [versions] in try versions.redo() }
+        travel("Redoing", "Redone", in: library) { [versions] in _ = try await EditSaver.redo(closed: versions.copy) }
     }
 
-    private func travel(_ title: String, _ done: String, in library: LibraryModel, _ step: @escaping @Sendable () throws -> Bool) {
+    private func travel(_ title: String, _ done: String, in library: LibraryModel, _ step: @escaping @Sendable () async throws -> Void) {
         run(title, canCancel: false) { [self] in
-            try await library.changeHistory(of: document) { _ = try step() }
+            try await storeMarks()
+            try await library.changeHistory(of: document, step)
             await reopen(in: library, note: nil)
             UIAccessibility.post(notification: .announcement, argument: done)
         }
+    }
+
+    private func storeMarks() async throws {
+        if let reason = await beforeChange?() { throw PagesError.failed(reason) }
     }
 
     /// Back to how the pages are stored.
@@ -340,6 +349,7 @@ final class PagesModel {
         let arrangement = arrangement, inserted = sources.dropFirst().prefix(arrangement.insertedSources).map(\.file)
         run("Checking page") { [self] in
             do {
+                try await storeMarks()
                 let receipt = try await library.storePages(
                     arrangement, startingFrom: order, of: document, inserted: Array(inserted), options: breakingSignature ? .breakSignature : [],
                     progress: { [weak self] in self?.progressed($0, $1) }, onStoring: { work = Work(title: "Saving", canCancel: false) }
@@ -372,6 +382,7 @@ final class PagesModel {
         let files = sources.map(\.file)
         run(parts.count == 1 ? "Checking page" : "Making document") { [self] in
             var made: [DocumentRecord] = [], warnings: [String] = []
+            try await storeMarks()
             await library.gate.wait(for: document)
             do {
                 for (index, part) in parts.enumerated() {
@@ -465,7 +476,7 @@ final class PagesModel {
 
 /// Time to finish when the app is left. When there is no more, the app is suspended and goes on later.
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     private var id = UIBackgroundTaskIdentifier.invalid
 
     init(_ name: String) {

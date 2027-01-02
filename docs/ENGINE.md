@@ -80,6 +80,40 @@ Limits:
 - Tags keep their order when pages are reordered, and a merged file can lose conformance to PDF/A or PDF/UA.
 - A file whose pages PDFium and qpdf count differently is refused.
 
+## Marks
+
+`core/include/quire_marks.h` reads, adds, changes and removes standard PDF annotations: highlight, underline, strikethrough, squiggly, pen, line, arrow, rectangle, ellipse, note and stamp (a shape or a picture). Page contents are never rewritten.
+
+1. Every mark gets its own appearance, drawn with paths and without a font, so that other programs show the same. Highlights multiply with the page, so the text under them stays readable. The preview in the app and the file use the same lines (`qc_mark_get_path`).
+2. Marks of other programs can be moved and removed, and those of a known kind also resized and recoloured. Moving keeps their appearance. Everything that isn't changed stays as it is: answers, pop-ups, unknown kinds and unknown entries. Removing a mark takes its pop-up and its answers along.
+3. Write to memory, reopen, and check:
+   - every other object is identical;
+   - each mark is where it was put, with its colour and text, in this engine's reader and in PDFium's;
+   - inside its shape every pixel is the expected mix of the page and the colour, and nothing outside it changed. A removed mark leaves the page as if it had never been there.
+
+### Signed files
+
+Other changes rewrite the file, which breaks every signature. Marks are written behind the old bytes (`core/src/append.h`) if the file is signed and its signatures allow them:
+
+| Signature | Marks |
+|---|---|
+| Without restrictions, or certified with annotations allowed (`/P 3`) | stays valid |
+| Certified for filling in forms (`/P 2`), or for no changes (`/P 1`) | breaks, needs consent |
+| Any, in a file that is encrypted, damaged or can't be continued for another reason | breaks, needs consent |
+| Broken already | nothing to ask |
+
+What is removed from a signed file this way is still in its earlier part. Whether a signature is intact is judged by its byte ranges, not by its cryptography.
+
+### Limits
+
+- Poppler shows the sign of a note sideways on a rotated page, as the standard describes it for notes. Others may do the same.
+- Marks with a fill, dashes or other line ends than those made here can be moved and stretched, but not recoloured. Stamps can't be recoloured either.
+- A mark that is shown on several pages can only be removed, one page at a time.
+- Files whose author forbids annotations are refused.
+- On a dark page a highlight only colours the letters, because it can darken but not brighten.
+- The check can miss a picture that is off by half a point.
+- New marks aren't in the tags of an accessible file, and transparency can end conformance to PDF/A-1.
+
 ## Why not FPDFPage_GenerateContent
 
 Measured with PDFium chromium/8244 on 160 pages of 77 public PDFs, by setting one text object to its own, unchanged text:
@@ -156,6 +190,8 @@ The licences of all libraries are collected in `ThirdPartyLicences.txt` in the a
 - `EditSaver` applies an edit and stores it as the new working copy, with the state before it as a version. `WriteGate` keeps readers of the file waiting until that is done.
 - `PageSaver` prepares a new arrangement of the pages, and `VersionStore` keeps it in the same history as edited lines. Every stored state knows which page is which (`PageOrder`), so that bookmarks and the place in the book follow their pages on every way through the history.
 - Changes on the light table are kept as a `PageDraft` from the first one on. If the app ends before they are stored, that happens when the document is opened again.
+- Marks go to `Marks/` in the document's folder with every touch, and into the file in quiet moments and before anything else changes it. `MarkSaver` stores several at once. One that is refused stays on the page with its reason.
+- Each mark is a step of its own for undo, without a file of its own: a version can have a list of the marks made after it (`VersionStore`), and the states in between are made again from the version and the first marks of its list.
 - Undo and redo lead through the stored versions, so they work after the document was closed. `Versions/History.json` holds the order. Before the working copy is replaced, it gets an entry with the digest of the coming file; if the app ends in between, the file itself shows whether the change was made.
 - Undo, redo and restoring replace the state of the open document with `replace(with:)`. When the pages differ, `EngineError.needsReopening` asks the caller to use `VersionStore` and open the file again.
 - The engine's own undo history is in memory and only takes back what couldn't be stored. `save(to:)` writes a new file, flushes it and renames it over the old one.

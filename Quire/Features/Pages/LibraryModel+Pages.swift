@@ -27,12 +27,12 @@ extension LibraryModel {
     }
 
     /// Stores a change, undoes one or goes back to a version. Bookmarks and the place in the book follow their pages.
-    func changeHistory(of id: UUID, _ change: @escaping @Sendable () throws -> Void) async throws {
+    func changeHistory(of id: UUID, _ change: @escaping @Sendable () async throws -> Void) async throws {
         try await gate.run(id) { [self] in
             guard let record = record(id) else { throw DocumentError.unreadable("its file is missing") }
             let versions = VersionStore(copy: try store.copy(of: record))
             let order = try await Task.detached(priority: .userInitiated) {
-                try change()
+                try await change()
                 return versions.pageOrder()
             }.value
             // The reader still shows the old pages, so what it reports from now on would be on the wrong ones.

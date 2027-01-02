@@ -49,9 +49,9 @@ def rc4(key, data):
 class Lock:
     """The oldest standard encryption: enough to test a password, and short."""
 
-    def __init__(self, user, owner, scheme="Standard"):
+    def __init__(self, user, owner, scheme="Standard", permissions=-44):  # no changes
         user, owner = ((word.encode() + PADDING)[:32] for word in (user, owner))
-        self.id, permissions = hashlib.md5(b"sample").digest(), -44  # no changes
+        self.id = hashlib.md5(b"sample").digest()
         self.owner = rc4(hashlib.md5(owner).digest()[:5], user)
         self.key = hashlib.md5(user + self.owner + permissions.to_bytes(4, "little", signed=True) + self.id).digest()[:5]
         self.trailer = b" /ID [<%s> <%s>] /Encrypt << /Filter /%s /V 1 /R 2 /O <%s> /U <%s> /P %d >>" % (
@@ -93,9 +93,10 @@ class Pdf:
         tree = len(self.objects) + 2 * len(pages) + 1
         resources = "<< /Font << %s >> >>" % " ".join(f"/{name} {number} 0 R" for name, number in fonts.items())
         kids = []
-        for page in pages:
+        for index, page in enumerate(pages):
             content = self.stream(page.encode("latin-1"))
-            kids.append(self.add(f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {size}] {extra} /Resources {resources} /Contents {content} 0 R >>"))
+            more = extra if isinstance(extra, str) else extra[index]
+            kids.append(self.add(f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {size}] {more} /Resources {resources} /Contents {content} 0 R >>"))
         self.add(f"<< /Type /Pages /Count {len(kids)} /Kids [{' '.join(f'{kid} 0 R' for kid in kids)}] >>")
         root = self.add(f"<< /Type /Catalog /Pages {tree} 0 R {catalog} >>")
         out, offsets = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"), []
@@ -155,6 +156,40 @@ for name, size in {"tall": "1 1" + "0" * 20 + ".0", "wide": "1" + "0" * 20 + ".0
 # Signed, and its index is in the wrong place.
 SIGNED = "/AcroForm << /SigFlags 3 /Fields [<< /FT /Sig /V << /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00> >> >>] >>"
 (out / "restricted-signed.pdf").write_bytes(letter(lock=Lock("", "owner"), catalog=SIGNED).replace(b"startxref\n", b"startxref\n9"))
+# Comments are all that the author allows.
+(out / "comments-only.pdf").write_bytes(letter(lock=Lock("", "owner", permissions=-12)))
+
+
+def signed(extra=""):
+    """The signature covers the whole file, but nobody has really signed it."""
+    blank = b"/ByteRange [0 1111111111 2222222222 3333333333]"
+    data = letter(catalog=f"/AcroForm << /SigFlags 3 /Fields [<< /FT /Sig /T (Signature) /V << /Type /Sig /Filter /Adobe.PPKLite "
+                          f"{blank.decode()} /Contents <{'00' * 64}> {extra} >> >>] >>")
+    start = data.index(b"<" + b"00" * 64)
+    end = start + 130
+    return data.replace(blank, b"/ByteRange [0 %010d %010d %010d]" % (start, end, len(data) - end))
+
+
+(out / "signed.pdf").write_bytes(signed())
+# Certified: nothing but filling in its form is allowed.
+(out / "certified.pdf").write_bytes(signed("/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P 2 /V /1.2 >> >>]"))
+
+
+def commented():
+    """Three pages. The second has a comment by another program, with its window and an answer."""
+    pdf = Pdf()
+    fonts = {"F1": pdf.font("InstrumentSans-Regular.ttf", "InstrumentSans-Regular", "Page 0123456789")}
+    first = len(pdf.objects) + 1
+    page = first + 2 + 4  # after these three, and the first page and its content
+    pdf.add(f"<< /Type /Annot /Subtype /Square /Rect [100 500 200 560] /C [1 0 0] /BS << /W 2 >> /F 4 /P {page} 0 R /NM (theirs) /T (Kim) "
+            f"/Contents (A secret remark) /Popup {first + 1} 0 R >>")
+    pdf.add(f"<< /Type /Annot /Subtype /Popup /Rect [300 500 500 600] /Parent {first} 0 R /P {page} 0 R >>")
+    pdf.add(f"<< /Type /Annot /Subtype /Text /Rect [100 560 120 580] /F 4 /P {page} 0 R /NM (answer) /T (Lee) /Contents (A secret answer) /IRT {first} 0 R >>")
+    annotations = " ".join(f"{first + i} 0 R" for i in range(3))
+    return pdf.finish([text("F1", 18, 72, 730, f"Page {i + 1}") for i in range(3)], fonts, ["", f"/Annots [{annotations}]", ""])
+
+
+(out / "commented.pdf").write_bytes(commented())
 (out / "certificate.pdf").write_bytes(letter(lock=Lock("", "owner", "Adobe.PubSec")))
 (out / "locked-long.pdf").write_bytes(long(40, Lock("open sesame", "owner")))
 (out / "hundred-pages.pdf").write_bytes(long(100))

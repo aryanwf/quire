@@ -35,7 +35,9 @@ struct LibraryPagesView: View {
 
     private func add(_ record: DocumentRecord) {
         do {
-            model.insert(try library.store.copy(of: record).working, at: model.insertionPlace) { [gate = library.gate] in await gate.wait(for: record.id) }
+            model.insert(try library.store.copy(of: record).working, at: model.insertionPlace) { [library] in
+                try? await library.withAllMarks(of: record) { _ in }.note
+            }
         } catch {
             library.message = error.localizedDescription
         }

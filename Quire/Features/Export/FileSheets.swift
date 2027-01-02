@@ -3,6 +3,8 @@ import UIKit
 
 struct SharedFile: Identifiable {
     let url: URL
+    /// What is missing in it, as a sentence.
+    var note: String?
     var id: URL { url }
 }
 

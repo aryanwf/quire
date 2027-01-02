@@ -10,6 +10,8 @@ struct LibraryView: View {
     @State private var newTitle = ""
     @State private var deleting: DocumentRecord?
     @State private var shared: SharedFile?
+    /// A file that lacks some marks, before it is shared.
+    @State private var incomplete: SharedFile?
     @State private var joining: DocumentRecord?
     @FocusState private var isSearchFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -61,6 +63,12 @@ struct LibraryView: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("It stays in Recently deleted for 30 days.")
+        }
+        .alert("Some marks are missing", isPresented: isPresent($incomplete), presenting: incomplete) { file in
+            Button("Share anyway") { shared = file }
+            Button("Cancel", role: .cancel) {}
+        } message: { file in
+            Text(file.note ?? "")
         }
         .sheet(item: $shared) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
         .sheet(item: $joining) { JoinView(library: library, first: $0.id) }
@@ -133,7 +141,10 @@ struct LibraryView: View {
             BookAction(title: "Duplicate") { Task { await library.duplicate(record.id) } },
         ] + (canJoin ? [BookAction(title: "Join with others") { joining = record }] : []) + [
             BookAction(title: "Share") {
-                Task { shared = await library.exportCopy(of: record.id, named: record.title).map(SharedFile.init) }
+                Task {
+                    let file = await library.exportCopy(of: record.id, named: record.title)
+                    if file?.note == nil { shared = file } else { incomplete = file }
+                }
             },
             BookAction(title: "Delete", isDestructive: true) { deleting = record }
         ]
@@ -201,7 +212,7 @@ struct LibraryView: View {
             .appTransition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    private func isPresent(_ record: Binding<DocumentRecord?>) -> Binding<Bool> {
+    private func isPresent<Item>(_ record: Binding<Item?>) -> Binding<Bool> {
         Binding(get: { record.wrappedValue != nil }, set: { if !$0 { record.wrappedValue = nil } })
     }
 }
