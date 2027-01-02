@@ -256,6 +256,7 @@ for mode in light dark large; do
   marker 5 "$mode-mark-stamps" mark-stamps
   marker 5 "$mode-mark-look" mark-look
   marker 5 "$mode-mark-all" mark-all
+  marker 6 "$mode-mark-unsaved" mark-unsaved
   marker 9 "$mode-mark-stored" mark-stored
   marker 5 "$mode-mark-shape-selected" mark-shape
   marker 5 "$mode-mark-line-selected" mark-line
@@ -271,7 +272,9 @@ done
 marker 5 light-mark-reading mark-reading
 shot 6 light-mark-question-reading -document "Agreement" -page 1 -screenshot mark-reading
 marker 5 light-mark-night mark-all -night YES
+marker 6 light-mark-night-unsaved mark-unsaved -night YES
 marker 9 light-mark-night-stored mark-stored -night YES
+marker 6 light-mark-live-marker mark-live-marker
 marker 5 light-mark-night-tools mark -night YES
 marker 6 light-mark-night-typing mark-typing -night YES
 marker 5 light-landscape-mark mark -landscape YES

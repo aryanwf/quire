@@ -66,9 +66,16 @@ final class MarkingTests: TouchTestCase {
         let sheet = page(1, of: 1), width = sheet.frame.width
         app.pinch(withScale: 2, velocity: 2)
         wait("the page is larger") { sheet.frame.width > width * 1.3 }
+        // How large depends on the speed of the fingers. The next pinch begins once the page rests.
+        var large = sheet.frame.width, last: CGFloat = 0
+        wait("the page rests") {
+            last = large
+            large = sheet.frame.width
+            return large == last
+        }
         app.pinch(withScale: 0.2, velocity: -2)
-        wait("the page has its size back") { abs(sheet.frame.width - width) < 2 }
-        XCTAssertEqual(marks("ink").count, 1, "Two fingers draw nothing")
+        wait("the page is much smaller again") { sheet.frame.width < large / 2 }
+        XCTAssertEqual(strokes, 1, "Two fingers draw nothing")
         tap(app.buttons["Undo"], "Undo")
         wait("the stroke is gone") { self.marks("ink").count == 0 }
     }
@@ -252,6 +259,12 @@ final class MarkingTests: TouchTestCase {
     private func checkRow(_ name: String, _ size: CGFloat, has words: [String], file: StaticString = #filePath, line: UInt = #line) {
         let first = app.buttons["Read"].frame, last = app.buttons["Pages"].frame
         let dock = first.union(last)
+        // A row gives way to the next one within a moment, in which both are there.
+        var looks: [[CGRect]] = [[], []]
+        wait("\(name) lie still", file: file, line: line) {
+            looks = [looks[1], app.buttons.allElementsBoundByIndex.map(\.frame)]
+            return looks[0] == looks[1]
+        }
         let row = app.buttons.allElementsBoundByIndex.map { (label: $0.label, word: $0.value as? String, frame: $0.frame) }
             .filter { $0.frame.midY < first.minY && $0.frame.midY > first.minY - 70 && $0.frame.height < 100 }.sorted { $0.frame.minX < $1.frame.minX }
         for word in words { XCTAssertTrue(row.contains { $0.label == word }, "\(word) is in \(name)", file: file, line: line) }
@@ -455,30 +468,67 @@ final class MarkingTests: TouchTestCase {
 
     // MARK: Looks
 
-    /// The words below a highlight that isn't in the file yet show through it. That is up to a property of layers that Apple
-    /// doesn't promise, so this looks at the pixels.
+    /// The words below a highlight that isn't in the file yet show through it, by day and at night.
     func testWordsStayReadableBelowAnUnsavedHighlight() throws {
         try start(with: [Sample.letter], opening: Sample.letter, arguments: ["-page", "1", "-screenshot", "mark-blend"])
-        let colors = try colorsOfHighlight()
+        try checkWordsByDay(try colorsOfHighlight())
+    }
+
+    func testWordsStayReadableBelowAnUnsavedHighlightAtNight() throws {
+        try start(with: [Sample.letter], opening: Sample.letter, arguments: ["-page", "1", "-screenshot", "mark-blend", "-night", "YES"])
+        try checkWordsAtNight(try colorsOfHighlight())
+    }
+
+    /// The same while the finger is still on the page, which a test can't keep there.
+    func testWordsStayReadableBelowTheFinger() throws {
+        for scenario in ["mark-live", "mark-live-marker"] { try checkWordsByDay(try colorsOfLine(scenario, [])) }
+    }
+
+    func testWordsStayReadableBelowTheFingerAtNight() throws {
+        for scenario in ["mark-live", "mark-live-marker"] { try checkWordsAtNight(try colorsOfLine(scenario, ["-night", "YES"])) }
+    }
+
+    private typealias Colors = (darkest: Int, lightest: Int, ground: (red: Int, blue: Int))
+
+    private func checkWordsByDay(_ colors: Colors) throws {
         XCTAssertLessThan(colors.darkest, 90, "The letters are still dark")
         XCTAssertGreaterThan(colors.ground.red, 220, "The paper is yellow")
         XCTAssertLessThan(colors.ground.blue, 190, "The paper is yellow")
     }
 
-    func testWordsStayReadableBelowAnUnsavedHighlightAtNight() throws {
-        try start(with: [Sample.letter], opening: Sample.letter, arguments: ["-page", "1", "-screenshot", "mark-blend", "-night", "YES"])
-        let colors = try colorsOfHighlight()
+    private func checkWordsAtNight(_ colors: Colors) throws {
         XCTAssertGreaterThan(colors.lightest, 150, "The letters are still light")
         XCTAssertLessThan(colors.ground.red, 110, "The paper is still dark")
+        XCTAssertGreaterThan(colors.ground.red, colors.ground.blue + 25, "The paper is a dark yellow")
     }
 
-    private func colorsOfHighlight(file: StaticString = #filePath, line: UInt = #line) throws -> (darkest: Int, lightest: Int, ground: (red: Int, blue: Int)) {
+    private func colorsOfHighlight(file: StaticString = #filePath, line: UInt = #line) throws -> Colors {
         let mark = marks("highlight").firstMatch
         see(mark, "the highlight", file: file, line: line)
         wait("the page is drawn", file: file, line: line) { self.darkness() > 0.003 }
         // Until the page rests and its picture is there.
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 2))
-        let screen = XCUIScreen.main.screenshot().image, scale = screen.scale, area = mark.frame.insetBy(dx: 2, dy: 1)
+        return try colors(in: mark.frame.insetBy(dx: 2, dy: 1))
+    }
+
+    /// Of a line that isn't a mark yet, so nothing says where it is. The words lie where sample_library.py puts them.
+    private func colorsOfLine(_ scenario: String, _ arguments: [String], file: StaticString = #filePath, line: UInt = #line) throws -> Colors {
+        try start(with: [Sample.letter], opening: Sample.letter, arguments: ["-page", "1", "-screenshot", scenario] + arguments)
+        // Chosen right after the line was drawn.
+        wait("the highlighter is in the hand", file: file, line: line) { self.app.buttons["Highlight"].exists && self.app.buttons["Highlight"].isSelected }
+        wait("the page is drawn", file: file, line: line) { self.darkness() > 0.003 }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 2))
+        let sheet = page(1, of: 3).frame
+        // Well inside "autumn meeting" and "your letters".
+        let part = scenario == "mark-live" ? CGRect(x: 100, y: 221, width: 60, height: 10) : CGRect(x: 135, y: 252, width: 44, height: 8)
+        return try colors(in: CGRect(
+            x: sheet.minX + part.minX / 595 * sheet.width, y: sheet.minY + part.minY / 842 * sheet.height, width: part.width / 595 * sheet.width, height: part.height / 842 * sheet.height
+        ))
+    }
+
+    /// Of a part of the screen: its darkest and its lightest place, and the colour that it has most of.
+    private func colors(in area: CGRect) throws -> Colors {
+        let screen = XCUIScreen.main.screenshot().image, scale = screen.scale
         let image = try XCTUnwrap(screen.cgImage?.cropping(to: CGRect(x: area.minX * scale, y: area.minY * scale, width: area.width * scale, height: area.height * scale)))
         var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
