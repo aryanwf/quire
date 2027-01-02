@@ -106,7 +106,7 @@ final class Signing {
     }
 
     /// The title's place belongs to Undo and Redo, or is too small for large type.
-    func hintBelongsInDock(_ typeSize: DynamicTypeSize) -> Bool { marking.steps != HistorySteps() || typeSize.isAccessibilitySize }
+    func hintBelongsInDock(_ typeSize: DynamicTypeSize) -> Bool { marking.steps != HistorySteps() || filling.hasFilled || typeSize.isAccessibilitySize }
 
     /// With the first signature on a document, as long as it is selected.
     var noticeText: String? { marking.question != nil ? nil : notice.flatMap { $0.mark == marking.selected?.id ? $0.text : nil } }

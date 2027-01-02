@@ -33,7 +33,8 @@ enum PlacementGrip: Equatable, Sendable {
     /// `corners` are on the screen: four of a frame, or the two ends of a line. nil if the touch is for what lies below: also
     /// when it is on an object that can't be moved.
     static func at(_ place: CGPoint, corners: [CGPoint], canMove: Bool, canResize: Bool) -> PlacementGrip? {
-        let distances = corners.map { MarkGeometry.distance($0, place) }
+        // A frame is held where it is drawn.
+        let corners = frame(around: corners), distances = corners.map { MarkGeometry.distance($0, place) }
         guard let nearest = distances.indices.min(by: { distances[$0] < distances[$1] }) else { return nil }
         if corners.count == 2 {
             let isOn = canMove && MarkGeometry.distance(place, toLine: corners) <= 22

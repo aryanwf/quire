@@ -93,8 +93,13 @@ final class MarkFlowTests: TemporaryFolderTestCase {
         let tiny = [CGPoint(x: 100, y: 100), CGPoint(x: 140, y: 100), CGPoint(x: 140, y: 108), CGPoint(x: 100, y: 108)], around = PlacementGrip.frame(around: tiny)
         XCTAssertEqual(around, [CGPoint(x: 100, y: 90), CGPoint(x: 140, y: 90), CGPoint(x: 140, y: 118), CGPoint(x: 100, y: 118)], "handles beside a small thing")
         for (index, corner) in around.enumerated() {
-            XCTAssertEqual(PlacementGrip.at(corner, corners: tiny, canMove: true, canResize: true), .corner(Placement.Handle.corners[index]))
+            // As far outwards as with a large one.
+            let out = CGPoint(x: corner.x + (index % 3 == 0 ? -18 : 18), y: corner.y + (index < 2 ? -18 : 18))
+            for touch in [corner, out] {
+                XCTAssertEqual(PlacementGrip.at(touch, corners: tiny, canMove: true, canResize: true), .corner(Placement.Handle.corners[index]))
+            }
         }
+        XCTAssertEqual(PlacementGrip.at(CGPoint(x: 120, y: 94), corners: tiny, canMove: true, canResize: true), .whole, "between the object and its frame")
         let turned = PlacementGrip.frame(around: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 40), CGPoint(x: -8, y: 40), CGPoint(x: -8, y: 0)])
         XCTAssertEqual(turned, [CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 40), CGPoint(x: -18, y: 40), CGPoint(x: -18, y: 0)])
         XCTAssertEqual(PlacementGrip.at(CGPoint(x: 305, y: 205), corners: frame, canMove: true, canResize: true), .corner(.bottomRight))

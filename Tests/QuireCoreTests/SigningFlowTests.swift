@@ -207,7 +207,7 @@ final class TurningTests: XCTestCase {
                 let corners = Turning.set(Placement(CGRect(x: 190 - width / 2, y: 350 - height / 2, width: width, height: height)), to: degrees * .pi / 180,
                                           rules: Placement.Rules(pageSize: CGSize(width: 393, height: 700))).corners
                 for side in Turning.Side.allCases {
-                    let handle = try XCTUnwrap(Turning.handle(beside: corners, in: screen, side: side))
+                    let handle = try XCTUnwrap(Turning.handle(beside: PlacementGrip.frame(around: corners), in: screen, side: side))
                     XCTAssertEqual(handle.side, side)
                     for way in 0..<24 {
                         let touch = CGPoint(x: handle.place.x + Turning.reach * cos(Double(way) / 24 * 2 * .pi), y: handle.place.y + Turning.reach * sin(Double(way) / 24 * 2 * .pi))
