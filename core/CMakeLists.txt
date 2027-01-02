@@ -14,6 +14,7 @@ option(QUIRE_BUILD_TESTS "Build the tests" ON)
 
 add_library(quire_core STATIC
   src/append.cpp src/capi.cpp src/content.cpp src/edit.cpp src/files.cpp src/fonts.cpp src/lexer.cpp src/lines.cpp
+  src/ink.cpp src/ink_curves.cpp src/ink_photo.cpp src/ink_rules.cpp src/ink_strokes.cpp src/ink_text.cpp src/ink_trace.cpp
   src/marks.cpp src/marks_check.cpp src/marks_paint.cpp src/marks_picture.cpp src/marks_read.cpp src/marks_shape.cpp src/marks_write.cpp
   src/pages.cpp src/pages_book.cpp src/pages_check.cpp src/pages_join.cpp src/pages_tree.cpp
   src/password.cpp src/pdffont.cpp src/preview.cpp src/smooth.cpp src/unlock.cpp src/util.cpp src/verify.cpp src/view.cpp)
@@ -34,7 +35,7 @@ foreach(lib qpdf harfbuzz-subset harfbuzz freetype jpeg z)
 endforeach()
 
 if(QUIRE_BUILD_TOOLS)
-  add_executable(quire tools/quire.cpp tools/marks.cpp tools/pages.cpp tools/unlock.cpp)
+  add_executable(quire tools/quire.cpp tools/ink.cpp tools/marks.cpp tools/pages.cpp tools/unlock.cpp)
   target_link_libraries(quire PRIVATE quire_core)
 endif()
 if(QUIRE_BUILD_TESTS)

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "marks.h"
+#include "ink.h"
 #include "pages.h"
 #include "quire_core.h"
 #include "unlock.h"
@@ -48,6 +49,7 @@ static int usage() {
           "           box=LEFT,TOP,RIGHT,BOTTOM instead of corners, / between strokes of ink, text= comes last,\n"
           "           for stamps jpeg=FILE, rgba=WxH:FILE or shape=WxH:m,X,Y,l,X,Y,c,X,Y,X,Y,X,Y,h)\n"
           "       quire mark FILE PAGE ID SCALE OUT.pam\n"
+          "       quire ink photo IN.pgm OUT.svg | text FONT TEXT OUT.svg | strokes IN.txt OUT.svg\n"
           "options: --password P  --font FILE[:INDEX] (repeatable)  --match FONT_ID\n"
           "         --anchor auto|left|center|right  --allow collision|signature (repeatable)\n"
           "         --size POINTS  --color RRGGBB\n"
@@ -95,6 +97,10 @@ int main(int argc, char **argv) {
   if (a[0] == "protection" && a.size() == 2) return protectionCommand(a[1].c_str());
   if (a[0] == "unlock" && a.size() == 3) return unlockCommand(a[1].c_str(), a[2].c_str());
   if (a[0] == "examine" && a.size() == 2) return examineCommand(a[1].c_str());
+  if (a[0] == "ink") {
+    const int code = inkCommand({a.begin() + 1, a.end()});
+    return code == 2 ? usage() : code;
+  }
   if (a[0] == "pages") {
     const int code = pagesCommand({a.begin() + 1, a.end()}, extract, consent & QC_ALLOW_BREAK_SIGNATURE);
     return code == 2 ? usage() : code;

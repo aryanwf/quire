@@ -1,0 +1,5 @@
+add_executable(ink_test ink_test.cpp)
+target_link_libraries(ink_test PRIVATE quire_core)
+target_compile_options(ink_test PRIVATE -Wall -Wextra)
+add_test(NAME ink COMMAND ink_test)
+set_tests_properties(ink PROPERTIES TIMEOUT 600)
