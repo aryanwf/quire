@@ -31,7 +31,8 @@ SECTIONS = [
     ("perf", "Performance"),
     ("other", "Other"),
 ]
-SKIPPED_TYPES = {"ci", "chore", "docs"}
+# What nobody using the app would notice. Breaking changes are told whatever their type.
+SKIPPED_TYPES = {"build", "chore", "ci", "docs", "refactor", "style", "test"}
 
 
 def git(*args):
@@ -94,7 +95,7 @@ def notes_markdown(entries):
         if line not in groups[key]:
             groups[key].append(line)
     blocks = [f"### {title}\n" + "\n".join(groups[key]) for key, title in SECTIONS if groups[key]]
-    return "\n\n".join(blocks) if blocks else "- Maintenance release (build, CI and documentation changes)."
+    return "\n\n".join(blocks) if blocks else "- Small improvements behind the scenes."
 
 
 def main():
