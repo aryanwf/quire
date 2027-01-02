@@ -90,7 +90,7 @@ enum InkMaker {
         }
     }
 
-    private static func shape(of ink: OpaquePointer) throws -> SignatureShape {
+    static func shape(of ink: OpaquePointer) throws -> SignatureShape {
         let count = Int(qc_ink_step_count(ink))
         guard count > 0 else { throw InkError.internalError }
         guard count <= SignatureShape.maxSteps else { throw InkError.tooDetailed }

@@ -57,7 +57,7 @@ final class SignatureShapeTests: XCTestCase {
 }
 
 final class SignatureVaultTests: TemporaryFolderTestCase {
-    private let keys = FakeKeys()
+    private let keys = FakePhone()
     private var store: URL { folder.appendingPathComponent("Signatures") }
     private func vault(_ place: URL? = nil) -> SignatureVault { SignatureVault(folder: place ?? store, keys: keys) }
     private func files(_ place: URL? = nil) -> [String] {
@@ -73,7 +73,7 @@ final class SignatureVaultTests: TemporaryFolderTestCase {
         XCTAssertEqual(keys.questions, [])
 
         let contents = try await self.vault().readAll(reason: "Sign")
-        XCTAssertEqual(contents, VaultContents(signatures: [first, second]))
+        XCTAssertEqual(contents, readable([first, second]))
         XCTAssertEqual(keys.questions, ["Sign"])
         XCTAssertEqual(keys.stored.values.map(\.count), [32, 32])
         XCTAssertEqual(Set(keys.stored.values).count, 2)
@@ -112,7 +112,7 @@ final class SignatureVaultTests: TemporaryFolderTestCase {
             XCTAssertEqual(contents.signatures, [], "byte \(index)")
             XCTAssertEqual(contents.unreadable.map(\.id), [signature.id])
         }
-        for bad in [Data(), good.prefix(4), good.prefix(5), good.prefix(20), good.dropLast(), good + [0], Data(count: 6 << 20)] {
+        for bad in [Data(), good.prefix(4), good.prefix(5), good.prefix(21), good.prefix(40), good.dropLast(), good + [0], Data(count: 6 << 20)] {
             try bad.write(to: file)
             let contents = try await vault.readAll(reason: "Sign")
             XCTAssertEqual(contents, VaultContents(unreadable: [UnreadableSignature(id: signature.id, reason: .damaged)]), "\(bad.count)")
@@ -151,7 +151,7 @@ final class SignatureVaultTests: TemporaryFolderTestCase {
         XCTAssertEqual(vault.count, 2, "Nothing is removed without being asked")
         try await vault.remove(lost.id)
         contents = try await vault.readAll(reason: "Sign")
-        XCTAssertEqual(contents, VaultContents(signatures: [kept]))
+        XCTAssertEqual(contents, readable([kept]))
     }
 
     func testFileOfANewerVersionIsKept() async throws {
@@ -159,7 +159,7 @@ final class SignatureVaultTests: TemporaryFolderTestCase {
         _ = try await vault.add(makeShape(1), kind: .signature)
         let file = store.appendingPathComponent(files()[0])
         var data = try Data(contentsOf: file)
-        data[4] = 2
+        data[4] = 3
         try data.write(to: file)
         let contents = try await vault.readAll(reason: "Sign")
         XCTAssertEqual(contents.unreadable.map(\.reason), [.tooNew])
@@ -179,7 +179,7 @@ final class SignatureVaultTests: TemporaryFolderTestCase {
     func testCancellingLeavesEverything() async throws {
         let vault = vault()
         let signature = try await vault.add(makeShape(1), kind: .signature)
-        for failure in [SignatureKeysError.cancelled, .notConfirmed, .noPasscode, .notPossibleHere, .refused(-25291)] {
+        for failure in [SignatureKeysError.cancelled, .notConfirmed] {
             keys.readFailure = failure
             await assertFails(failure) { _ = try await vault.readAll(reason: "Sign") }
         }
@@ -190,14 +190,15 @@ final class SignatureVaultTests: TemporaryFolderTestCase {
 
     func testNothingIsLeftWhenSavingIsNotPossible() async throws {
         let vault = vault(), shape = try makeShape(1)
-        keys.currentProblem = .noPasscode
-        let problem = await vault.savingProblem()
-        XCTAssertEqual(problem, .noPasscode)
-        await assertFails(.noPasscode) { _ = try await vault.add(shape, kind: .signature) }
-        keys.currentProblem = nil
+        keys.now.keychain = .unusable(-34018)
+        let problem = await vault.savingProblem(), lock = await vault.lockForSaving()
+        XCTAssertEqual(problem, .refused(-34018))
+        XCTAssertNil(lock)
+        await assertFails(.refused(-34018)) { _ = try await vault.add(shape, kind: .signature) }
+        keys.now.keychain = .locks
         for half in [false, true] {
-            keys.storeFailure = (.refused(-34018), half)
-            await assertFails(.refused(-34018)) { _ = try await vault.add(shape, kind: .signature) }
+            keys.storeFailure = (.refused(-25308), half)
+            await assertFails(.refused(-25308)) { _ = try await vault.add(shape, kind: .signature) }
             XCTAssertEqual(files(), [])
             XCTAssertEqual(keys.stored, [:])
         }
@@ -303,6 +304,243 @@ final class SignatureVaultTests: TemporaryFolderTestCase {
         )
     }
 
+    // MARK: Locks
+
+    func testEverySignatureKeepsTheLockItWasSavedWith() async throws {
+        let vault = vault()
+        let face = try await vault.add(makeShape(1), kind: .signature, date: Date(timeIntervalSince1970: 1))
+        keys.now.faceID = .unknown
+        let passcode = try await vault.add(makeShape(2), kind: .signature, date: Date(timeIntervalSince1970: 2))
+        keys.now.hasPasscode = false
+        let plain = try await vault.add(makeShape(3), kind: .signature, date: Date(timeIntervalSince1970: 3))
+        XCTAssertEqual([face, passcode, plain].map { vault.lock(of: $0.id) }, [.faceOrPasscode, .passcode, .confirmationOnly])
+        XCTAssertEqual([face, passcode, plain].map { keys.lock(of: $0.id) }, [.faceOrPasscode, .passcode, .confirmationOnly])
+
+        // The passcode opens all of them with one question.
+        keys.now = LockCircumstances()
+        let question = await vault.question()
+        XCTAssertEqual(question, .passcode)
+        let contents = try await vault.readAll(reason: "Sign")
+        XCTAssertEqual(contents.signatures, [face, passcode, plain])
+        XCTAssertEqual(contents.locks, [face.id: .faceOrPasscode, passcode.id: .passcode, plain.id: .confirmationOnly])
+        XCTAssertEqual(keys.asked, [.passcode])
+    }
+
+    func testPlainOnesWaitForTheConfirmation() async throws {
+        keys.now.hasPasscode = false
+        let vault = vault(), signature = try await vault.add(makeShape(1), kind: .signature)
+        let question = await vault.question()
+        XCTAssertEqual(question, .confirmation)
+        var contents = try await vault.readAll(reason: "Sign")
+        XCTAssertEqual(contents, VaultContents(unreadable: [UnreadableSignature(id: signature.id, reason: .needsConfirmation)]))
+        XCTAssertFalse(contents.unreadable[0].isLost)
+        contents = try await vault.readConfirmed()
+        XCTAssertEqual(contents, readable([signature], .confirmationOnly))
+        XCTAssertEqual(keys.asked, [])
+    }
+
+    func testALockIsNeverOpenedByTheConfirmation() async throws {
+        let vault = vault(), signature = try await vault.add(makeShape(1), kind: .signature)
+        var contents = try await vault.readConfirmed()
+        XCTAssertEqual(contents, VaultContents(unreadable: [UnreadableSignature(id: signature.id, reason: .unavailable)]))
+        // Not even if something rewrites the file to say that it has none.
+        let file = store.appendingPathComponent(files()[0])
+        var data = try Data(contentsOf: file)
+        data[5] = SignatureLock.confirmationOnly.rawValue
+        try data.write(to: file)
+        contents = try await vault.readConfirmed()
+        XCTAssertEqual(contents.signatures, [])
+        keys.ignoresLocks = true
+        contents = try await vault.readConfirmed()
+        XCTAssertEqual(contents.unreadable.map(\.reason), [.damaged])
+    }
+
+    func testPasscodeTurnedOffAndOnAgain() async throws {
+        let vault = vault(), signature = try await vault.add(makeShape(1), kind: .signature)
+        let before = try snapshot("Signatures")
+        keys.now.hasPasscode = false
+        let plain = try await vault.add(makeShape(2), kind: .signature)
+        for _ in 0..<2 {
+            let all = try await vault.readAll(reason: "Sign"), confirmed = try await vault.readConfirmed()
+            XCTAssertEqual(all.unreadable.first { $0.id == signature.id }?.reason, .needsPasscode)
+            XCTAssertEqual(confirmed.unreadable, [UnreadableSignature(id: signature.id, reason: .needsPasscode)])
+            XCTAssertEqual(confirmed.unreadable[0].message, "Set a passcode on this iPhone again to open it.")
+            XCTAssertFalse(confirmed.unreadable[0].isLost)
+            XCTAssertEqual(confirmed.signatures, [plain])
+        }
+        XCTAssertEqual(keys.touchedWithoutPasscode, [], "iOS removes items that it can't decrypt")
+        try await vault.remove(plain.id)
+        XCTAssertEqual(try snapshot("Signatures"), before)
+        keys.now.hasPasscode = true
+        let contents = try await vault.readAll(reason: "Sign")
+        XCTAssertEqual(contents, readable([signature]))
+    }
+
+    func testSystemFailuresDontKeepThePlainOnesAway() async throws {
+        let vault = vault(), locked = try await vault.add(makeShape(1), kind: .signature)
+        keys.now.keychain = .keepsOnly
+        let plain = try await vault.add(makeShape(2), kind: .signature)
+        for (failure, reason) in [(SignatureKeysError.refused(-1004), UnreadableSignature.Reason.unavailable), (.noPasscode, .needsPasscode)] {
+            keys.readFailure = failure
+            let contents = try await vault.readAll(reason: "Sign")
+            XCTAssertEqual(contents.signatures, [])
+            XCTAssertEqual(contents.unreadable.first { $0.id == locked.id }?.reason, reason)
+            XCTAssertEqual(contents.unreadable.first { $0.id == plain.id }?.reason, .needsConfirmation)
+            let confirmed = try await vault.readConfirmed()
+            XCTAssertEqual(confirmed.signatures, [plain])
+        }
+        keys.readFailure = nil
+        keys.change { $0[locked.id] = nil }
+        let contents = try await vault.readAll(reason: "Sign")
+        XCTAssertEqual(contents.signatures, [], "Nobody was asked, so nobody has confirmed")
+        XCTAssertEqual(Set(contents.unreadable.map(\.reason)), [.keyGone, .needsConfirmation])
+    }
+
+    func testTwoRequestsShareOneQuestion() async throws {
+        let vault = vault(), signature = try await vault.add(makeShape(1), kind: .signature)
+        keys.pause = 50_000_000
+        let answers = try await withThrowingTaskGroup(of: VaultContents.self) { group in
+            for _ in 0..<5 { group.addTask { try await vault.readAll(reason: "Sign") } }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        XCTAssertEqual(answers, Array(repeating: readable([signature]), count: 5))
+        XCTAssertEqual(keys.asked.count, 1)
+        keys.readFailure = .cancelled
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<3 { group.addTask { await self.assertFails(.cancelled) { _ = try await vault.readAll(reason: "Sign") } } }
+        }
+        XCTAssertEqual(keys.asked.count, 2)
+        keys.readFailure = nil
+        _ = try await vault.readAll(reason: "Sign")
+        XCTAssertEqual(keys.asked.count, 3, "The next try asks again")
+    }
+
+    // MARK: Raising
+
+    func testRaisesPlainOnesToARealLock() async throws {
+        keys.now.hasPasscode = false
+        let vault = vault()
+        let first = try await vault.add(makeShape(1), kind: .signature, date: Date(timeIntervalSince1970: 1))
+        let second = try await vault.add(makeShape(2), kind: .initials, date: Date(timeIntervalSince1970: 2))
+        var canRaise = await vault.canRaise(), count = try await vault.raise(reason: "Lock")
+        XCTAssertFalse(canRaise)
+        XCTAssertEqual(count, 0)
+
+        keys.now.hasPasscode = true
+        canRaise = await vault.canRaise()
+        XCTAssertTrue(canRaise)
+        count = try await vault.raise(reason: "Lock")
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(keys.asked, [.faceOrPasscode])
+        XCTAssertEqual(files(), [first, second].map { "\($0.id.uuidString).signature" }.sorted())
+        XCTAssertEqual(keys.stored.count, 2)
+        canRaise = await vault.canRaise()
+        XCTAssertFalse(canRaise)
+        let contents = try await vault.readAll(reason: "Sign")
+        XCTAssertEqual(contents, readable([first, second]))
+        try await vault.removeAll()
+        XCTAssertEqual(files(), [])
+        XCTAssertEqual(keys.stored, [:])
+    }
+
+    func testFailedRaisingChangesNothing() async throws {
+        keys.now.hasPasscode = false
+        let vault = vault(), signature = try await vault.add(makeShape(1), kind: .signature)
+        keys.now.hasPasscode = true
+        let before = try snapshot("Signatures"), key = keys.stored
+        func assertUnchanged(line: UInt = #line) throws {
+            XCTAssertEqual(try snapshot("Signatures"), before, line: line)
+            XCTAssertEqual(keys.stored, key, line: line)
+        }
+        keys.readFailure = .cancelled
+        await assertFails(.cancelled) { _ = try await vault.raise(reason: "Lock") }
+        try assertUnchanged()
+        keys.readFailure = nil
+        keys.storeFailure = (.refused(-1), true)
+        await assertFails(.refused(-1)) { _ = try await vault.raise(reason: "Lock") }
+        try assertUnchanged()
+        keys.storeFailure = nil
+        // A lock that swallows its key must not replace anything.
+        keys.refusesLocked = true
+        let count = try await vault.raise(reason: "Lock")
+        XCTAssertEqual(count, 0)
+        try assertUnchanged()
+        let contents = try await vault.readConfirmed()
+        XCTAssertEqual(contents, readable([signature], .confirmationOnly))
+    }
+
+    /// Every state that the disk and the Keychain go through while a signature gets its lock.
+    func testCrashWhileRaisingLosesNothing() async throws {
+        keys.now.hasPasscode = false
+        let vault = vault(), signature = try await vault.add(makeShape(1), kind: .signature)
+        keys.now.hasPasscode = true
+        let crashes = Crashes(of: store, in: folder), keys = keys
+        var states: [FakePhone.Items] = []
+        let record = {
+            crashes.copyDisk()
+            states.append(keys.items)
+        }
+        keys.onStore = record
+        keys.onAsk = record
+        keys.onRemove = record
+        let count = try await vault.raise(reason: "Lock")
+        (keys.onStore, keys.onAsk, keys.onRemove) = (nil, nil, nil)
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(states.count, 5)
+        // Between the note about the old key and the new file, nothing calls out, so that state is made by hand.
+        let between = folder.appendingPathComponent("crash-between")
+        try FileManager.default.copyItem(at: crashes.copies[2], to: between)
+        try Data().write(to: between.appendingPathComponent(".retired-\(signature.id.uuidString)"))
+
+        var locks: [SignatureLock] = []
+        for (copy, items) in zip(crashes.copies + [between], states + [states[2]]) {
+            keys.items = items
+            let after = self.vault(copy)
+            await after.removeLeftovers()
+            XCTAssertEqual(files(copy), ["\(signature.id.uuidString).signature"])
+            XCTAssertEqual(keys.stored.count, 1)
+            let lock = try XCTUnwrap(after.lock(of: signature.id))
+            locks.append(lock)
+            let contents = try await lock == .confirmationOnly ? after.readConfirmed() : after.readAll(reason: "Sign")
+            XCTAssertEqual(contents, readable([signature], lock))
+        }
+        XCTAssertEqual(locks, [.confirmationOnly, .confirmationOnly, .confirmationOnly, .faceOrPasscode, .faceOrPasscode, .confirmationOnly])
+    }
+
+    func testRemovedWhileRaising() async throws {
+        keys.now.hasPasscode = false
+        let vault = vault(), signature = try await vault.add(makeShape(1), kind: .signature)
+        keys.now.hasPasscode = true
+        keys.pause = 50_000_000
+        let raising = Task { try await vault.raise(reason: "Lock") }
+        while keys.asked.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
+        try await vault.remove(signature.id)
+        let count = try await raising.value
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(files(), [])
+        XCTAssertEqual(keys.stored, [:])
+    }
+
+    func testReadingWhileRaising() async throws {
+        keys.now.hasPasscode = false
+        let vault = vault(), signature = try await vault.add(makeShape(1), kind: .signature)
+        keys.now.hasPasscode = true
+        keys.pause = 5_000_000
+        for _ in 0..<5 {
+            async let count = vault.raise(reason: "Lock")
+            async let all = vault.readAll(reason: "Sign")
+            async let confirmed = vault.readConfirmed()
+            let (_, contents, others) = try await (count, all, confirmed)
+            XCTAssertFalse((contents.unreadable + others.unreadable).contains(where: \.isLost))
+        }
+        let contents = try await vault.readAll(reason: "Sign")
+        XCTAssertEqual(contents, readable([signature]))
+    }
+
+    private func readable(_ signatures: [SavedSignature], _ lock: SignatureLock = .faceOrPasscode) -> VaultContents {
+        VaultContents(signatures: signatures, locks: Dictionary(uniqueKeysWithValues: signatures.map { ($0.id, lock) }))
+    }
+
     private func assertFails(_ expected: SignatureKeysError, _ work: () async throws -> Void, line: UInt = #line) async {
         do {
             try await work()
@@ -340,49 +578,85 @@ private final class Crashes: @unchecked Sendable {
     }
 }
 
-private final class FakeKeys: SignatureKeys, @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [UUID: Data] = [:]
-    private var asked: [String] = []
+/// A Keychain that keeps its locks: keys with one come out only after a question, and only if the phone can ask it.
+private final class FakePhone: SignatureKeys, @unchecked Sendable {
+    typealias Items = [UUID: (key: Data, lock: SignatureLock)]
 
-    var currentProblem, readFailure, removeFailure: SignatureKeysError?
+    private let guardian = NSLock()
+    private var contents: Items = [:]
+    private var questionsAsked: [(SignatureQuestion, String)] = []
+    private var touched: [UUID] = []
+
+    var now = LockCircumstances()
+    var readFailure, removeFailure: SignatureKeysError?
     /// Whether the key was stored all the same.
     var storeFailure: (SignatureKeysError, stored: Bool)?
     var unreadable: Set<UUID> = []
+    var ignoresLocks = false, refusesLocked = false
     /// Called before and after the change.
-    var onStore, onRemove: (() -> Void)?
+    var onStore, onRemove, onAsk: (() -> Void)?
     var pause: UInt64 = 0
 
-    var stored: [UUID: Data] { lock.withLock { items } }
-    var questions: [String] { lock.withLock { asked } }
-    func change(_ edit: (inout [UUID: Data]) -> Void) { lock.withLock { edit(&items) } }
+    var items: Items {
+        get { guardian.withLock { contents } }
+        set { guardian.withLock { contents = newValue } }
+    }
+    var stored: [UUID: Data] { items.mapValues(\.key) }
+    var asked: [SignatureQuestion] { guardian.withLock { questionsAsked.map(\.0) } }
+    var questions: [String] { guardian.withLock { questionsAsked.map(\.1) } }
+    var touchedWithoutPasscode: [UUID] { guardian.withLock { touched } }
 
-    func problem() async -> SignatureKeysError? { currentProblem }
+    func lock(of id: UUID) -> SignatureLock? { items[id]?.lock }
 
-    func store(_ key: Data, for id: UUID) async throws {
+    func change(_ edit: (inout [UUID: Data]) -> Void) {
+        guardian.withLock {
+            var keys = contents.mapValues(\.key)
+            edit(&keys)
+            let before = contents
+            contents = Dictionary(uniqueKeysWithValues: keys.map { ($0, ($1, before[$0]?.lock ?? .faceOrPasscode)) })
+        }
+    }
+
+    func circumstances() async -> LockCircumstances { now }
+
+    func store(_ key: Data, for id: UUID, lock: SignatureLock) async throws {
         if pause > 0 { try await Task.sleep(nanoseconds: pause) }
         onStore?()
         if let storeFailure {
-            if storeFailure.stored { change { $0[id] = key } }
+            if storeFailure.stored { items[id] = (key, lock) }
             throw storeFailure.0
         }
-        change { $0[id] = key }
+        guardian.withLock { contents[id] = (key, lock) }
         onStore?()
     }
 
-    func keys(for ids: [UUID], reason: String) async throws -> [UUID: SignatureKey] {
-        let items = stored
-        if ids.contains(where: { items[$0] != nil }) { lock.withLock { asked.append(reason) } }
-        if let readFailure { throw readFailure }
-        return Dictionary(uniqueKeysWithValues: ids.map { id in
-            (id, unreadable.contains(id) ? .refused : items[id].map(SignatureKey.key) ?? .gone)
+    func keys(for locks: [UUID: SignatureLock], asking question: SignatureQuestion, reason: String) async throws -> [UUID: SignatureKey] {
+        let items = items
+        let locked = locks.filter { $0.value != .confirmationOnly }.keys
+        if !now.hasPasscode { guardian.withLock { touched += locked } }
+        let isAsked = question != .confirmation && locked.contains { items[$0] != nil }
+        if isAsked {
+            guardian.withLock { questionsAsked.append((question, reason)) }
+            onAsk?()
+            if pause > 0 { try await Task.sleep(nanoseconds: pause) }
+            if let readFailure { throw readFailure }
+        }
+        return Dictionary(uniqueKeysWithValues: locks.keys.map { id -> (UUID, SignatureKey) in
+            guard let item = items[id] else { return (id, .gone) }
+            let opens: Bool
+            switch item.lock {
+            case .confirmationOnly: opens = true
+            case .faceOrPasscode: opens = isAsked && !refusesLocked
+            case .passcode: opens = isAsked && question == .passcode && !refusesLocked
+            }
+            return (id, !unreadable.contains(id) && (opens || ignoresLocks) ? .key(item.key) : .refused)
         })
     }
 
     func remove(_ id: UUID) async throws {
         onRemove?()
         if let removeFailure { throw removeFailure }
-        change { $0[id] = nil }
+        guardian.withLock { contents[id] = nil }
         onRemove?()
     }
 }
