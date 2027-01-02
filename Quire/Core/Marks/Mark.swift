@@ -43,6 +43,9 @@ struct Mark: Identifiable, Equatable, Sendable {
     var shape: MarkShape?
     var picture: MarkPicture?
 
+    /// Lets the words below show through.
+    var isMarker: Bool { multiplies || kind == .highlight }
+
     static func newID() -> String { "quire-" + UUID().uuidString.lowercased() }
 }
 
