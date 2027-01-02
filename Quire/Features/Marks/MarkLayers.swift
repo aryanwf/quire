@@ -78,7 +78,7 @@ enum MarkLayers {
         "sublayers": NSNull(), "hidden": NSNull(), "opacity": NSNull(), "transform": NSNull(), "affineTransform": NSNull(), "onOrderIn": NSNull(), "onOrderOut": NSNull()
     ]
 
-    /// In the page's points. nil if there is nothing to draw it with.
+    /// In the page's points. nil if there is nothing to draw it with. Felt markers are in `MarkerLayer`.
     static func layer(for mark: PageMark, image: MarkImage?, isNight: Bool) -> CALayer? {
         if let image, mark.mark.shape == nil {
             guard let transform = image.transform(for: mark) else { return nil }
@@ -109,16 +109,6 @@ enum MarkLayers {
         layer.lineCap = .round
         layer.lineJoin = .round
         layer.opacity = Float(mark.opacity)
-        blend(layer, withPage: mark.multiplies || mark.kind == .highlight, isNight: isNight)
-    }
-
-    /// Lets the words below show through. On dark pages they are light, so there the lighter of both stays.
-    ///
-    /// Apple's documentation says that iOS doesn't support this property, but it has worked since iOS 9 or so. Nothing else
-    /// relies on it: should it stop, unsaved highlights cover their words until they are stored. `testWordsStayReadable…` in
-    /// MarkingTests looks at the pixels.
-    private static func blend(_ layer: CALayer, withPage isBlended: Bool, isNight: Bool) {
-        layer.compositingFilter = isBlended ? (isNight ? "lightenBlendMode" : "multiplyBlendMode") : nil
     }
 
     /// The sheet is the first closed part of the lines.

@@ -63,6 +63,9 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     var onScroll: (() -> Void)?
     var onSettle: ((ReadingPosition) -> Void)?
     var onSwipeBack: (() -> Void)?
+    /// See `PageTile`. The number is that of the page.
+    var beforeLook: ((Int, CGImage, _ isDetail: Bool, _ isNight: Bool) async -> Void)?
+    var onLook: ((Int) -> Void)?
     /// A finger rests on a page, moves and leaves again. The point is in fractions of the page.
     var onHold: ((UIGestureRecognizer.State, Int, CGPoint) -> Void)?
     var overlays: [any PageOverlay] = [] {
@@ -356,6 +359,11 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     /// On the screen or next to it.
     var shownPages: [Int] { tiles.keys.sorted() }
 
+    var pagesInSight: [Int] { laidOut == nil ? [] : Array(layout.pages(from: visibleRect.minY, to: visibleRect.maxY)) }
+
+    /// nil while a page has no picture yet.
+    func look(ofPage page: Int) -> PageLook? { tiles[page]?.look }
+
     /// The one that takes up the middle of what isn't covered.
     var pageInSight: Int? { layout.pageCount == 0 || laidOut == nil ? nil : page(at: CGPoint(x: freeArea.midX, y: freeArea.midY)) }
 
@@ -454,6 +462,8 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         let middle = layout.page(at: visible.midY)
         for page in near.sorted(by: { abs($0 - middle) < abs($1 - middle) }) where tiles[page] == nil {
             let tile = PageTile(page: page, pageCount: document.pageSizes.count)
+            tile.beforeLook = { [weak self] image, isDetail, isNight in await self?.beforeLook?(page, image, isDetail, isNight) }
+            tile.onLook = { [weak self] in self?.onLook?(page) }
             UIView.performWithoutAnimation {
                 tile.frame = layout.frame(of: page)
                 tile.decorate(isBookmarked: bookmarks.contains(page), highlights: highlights)

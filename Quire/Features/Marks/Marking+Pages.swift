@@ -54,7 +54,7 @@ extension Marking {
             var found = found
             if let moving, moving.id == found.id, selected?.page == page { found = moving }
             // A light mark over its own picture would look twice as dark for a moment.
-            let isNew = !known.contains(found.id), isOpaque = !found.mark.multiplies && found.mark.kind != .highlight
+            let isNew = !known.contains(found.id), isOpaque = !found.mark.isMarker
             guard gone.contains(found.id) || (lifted.contains(found.id) && (isNew || (changed.contains(found.id) && isOpaque))) else { return nil }
             if let eraser, eraser.page == page {
                 guard let rest = eraser.work.remaining(of: found.mark) else { return nil }
@@ -62,6 +62,14 @@ extension Marking {
             }
             return found
         }
+    }
+
+    /// The colours of felt markers that are on a page without being in its picture, or may be next.
+    func tintColors(onPage page: Int) -> Set<UInt32> {
+        let lifted = lifted(onPage: page), gone = absent[page] ?? []
+        var colors = Set(marks(onPage: page).filter { $0.mark.isMarker && (lifted.contains($0.id) || gone.contains($0.id)) }.map(\.mark.color))
+        if (scope == .all && tool == .highlight) || isTextSelected { colors.insert(settings[.highlight].color) }
+        return colors
     }
 
     /// Brings a page up to date after a change, at once with the overlay and then with its picture.
@@ -120,6 +128,8 @@ extension Marking {
         let mark = found.mark
         if mark.shape != nil { return false }
         if mark.picture != nil || mark.path == nil { return true }
+        // A picture of a felt marker alone would hide the words.
+        if mark.isMarker { return false }
         guard !mark.id.hasPrefix("quire-"), !mark.kind.isOnText, mark.kind != .note, tool != .erase || scope != .all,
               let old = stored[page]?.first(where: { $0.id == mark.id })?.mark else { return false }
         return old.color == mark.color && old.width == mark.width && old.strokes.count == mark.strokes.count
@@ -178,7 +188,8 @@ extension Marking {
             let x = (quad[0].x + quad[3].x) / 2 + (quad[1].x - quad[0].x) * along, y = (quad[0].y + quad[3].y) / 2 + (quad[1].y - quad[0].y) * along
             return CGPoint(x: x / size.width, y: y / size.height)
         }
-        let text = await navigator.selection(from: inside(first, 0), to: inside(last, 1), onPage: page)?.text
+        let reading = readings, text = await navigator.selection(from: inside(first, 0), to: inside(last, 1), onPage: page)?.text
+        guard reading == readings else { return nil }
         words[found.id] = text
         return text
     }

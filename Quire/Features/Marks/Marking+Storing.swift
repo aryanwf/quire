@@ -104,7 +104,7 @@ extension Marking {
     /// Two seconds after the last touch, unless a finger is on the page or a note is being written.
     func storeSoon() {
         timer?.cancel()
-        guard hasNews, question == nil, !isClosed else { return }
+        guard hasNews, question == nil, !isClosed, storesByItself else { return }
         timer = Task {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, !isHandDown, note == nil, question == nil, hasNews, !editing.isTyping else { return }

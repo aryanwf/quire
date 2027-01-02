@@ -72,7 +72,15 @@ final class Marking {
     var isNight = false { didSet { if isNight != oldValue { overlay?.drawAll() } } }
     @ObservationIgnored weak var canvas: PageCanvasView?
     @ObservationIgnored weak var overlay: MarkOverlay?
-    @ObservationIgnored var navigator: (any DocumentNavigator)?
+    /// Marks on text are announced with their words, which can be read from now on, or are others than before.
+    @ObservationIgnored var navigator: (any DocumentNavigator)? {
+        didSet {
+            readings += 1
+            words = [:]
+            overlay?.textWasRead()
+        }
+    }
+    @ObservationIgnored private(set) var readings = 0
     /// Whether the navigator was looked for. A document without one has no text to highlight.
     @ObservationIgnored var hasReadText = false
     /// Marks are in the file now. Its text and pages are the same.
@@ -96,6 +104,10 @@ final class Marking {
     @ObservationIgnored private var arrivals = 0
     @ObservationIgnored var timer: Task<Void, Never>?
     @ObservationIgnored var typing: Task<Void, Never>?
+    /// false keeps marks out of the file until something asks for them, for pictures of marks that aren't stored.
+    @ObservationIgnored var storesByItself = true
+    /// There is text selected while reading, and a highlight may be next.
+    @ObservationIgnored var isTextSelected = false { didSet { if isTextSelected, !oldValue { overlay?.prepareTints() } } }
     /// There are changes that nobody has tried to store yet.
     @ObservationIgnored var hasNews = false
     @ObservationIgnored var isBreakingAllowed = false
@@ -211,6 +223,7 @@ final class Marking {
     func toolChanged() {
         canvas?.isDrawing = draws
         overlay?.drawing.capture.isEnabled = draws
+        overlay?.prepareTints()
         showAll()
     }
 
@@ -225,6 +238,7 @@ final class Marking {
             restyle(selection, onPage: selected.page, to: style)
         } else {
             settings[kind] = style
+            overlay?.prepareTints()
         }
         Haptics.selection()
     }

@@ -7,7 +7,12 @@ final class SelectionOverlay: UIView, PageOverlay, UIEditMenuInteractionDelegate
     private let marks = CAShapeLayer()
     private let first = SelectionHandle(isStart: true), last = SelectionHandle(isStart: false)
     private lazy var menu = UIEditMenuInteraction(delegate: self)
-    private var selected: PageSelection? { didSet { draw() } }
+    private var selected: PageSelection? {
+        didSet {
+            draw()
+            session?.marking.isTextSelected = selected != nil
+        }
+    }
     /// The end of the selection that stays while the other one is dragged.
     private var anchor: CGPoint?
     /// What the finger first rested on.

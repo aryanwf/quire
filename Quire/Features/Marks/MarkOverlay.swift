@@ -12,6 +12,9 @@ final class MarkOverlay: UIView, PageOverlay {
     private var sheets: [Int: Sheet] = [:]
     private var lastShown: Set<Int> = []
     private let live = CAShapeLayer()
+    /// The same for a felt marker.
+    private var liveMarker: (marker: MarkerLayer, page: Int, color: UInt32)?
+    private let tints = PageTints()
     private let ring = CAShapeLayer()
 
     /// The marks of one page, in the page's points. Only its transform changes when the pages move.
@@ -25,6 +28,7 @@ final class MarkOverlay: UIView, PageOverlay {
         let isNight: Bool
         let hasImage: Bool
         let layer: CALayer
+        var marker: MarkerLayer?
     }
 
     init(marking: Marking, canvas: PageCanvasView) {
@@ -44,6 +48,10 @@ final class MarkOverlay: UIView, PageOverlay {
         canvas.addGestureRecognizer(drawing.capture)
         canvas.addInteraction(menu.interaction)
         canvas.givesWay(to: placement.pan)
+        canvas.beforeLook = { [weak self] page, image, isDetail, isNight in await self?.prepare(image, isDetail: isDetail, isNight: isNight, onPage: page) }
+        canvas.onLook = { [weak self] page in self?.updateTints(onPage: page) }
+        tints.onReady = { [weak self] page in self?.updateTints(onPage: page) }
+        NotificationCenter.default.addObserver(self, selector: #selector(memoryIsLow), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         marking.overlay = self
         marking.toolChanged()
     }
@@ -89,6 +97,7 @@ final class MarkOverlay: UIView, PageOverlay {
             }
         }
         for page in shown.subtracting(lastShown) where marking.hasPending { draw(page: page) }
+        if shown != lastShown { tints.keepPages(shown) }
         lastShown = shown
         placement.follow()
         menu.pagesMoved()
@@ -102,7 +111,8 @@ final class MarkOverlay: UIView, PageOverlay {
         let pages = canvas.shownPages
         for page in pages where sheets[page] == nil { draw(page: page) }
         marking.look(at: pages)
-        for sheet in sheets.values { sharpen(sheet.layer) }
+        for sheet in sheets.values { sharpen(sheet) }
+        prepareTints()
         elements.update()
     }
 
@@ -124,20 +134,69 @@ final class MarkOverlay: UIView, PageOverlay {
         layer.setAffineTransform(CGAffineTransform(scaleX: (last.x - first.x) / max(size.width, 0.01), y: (last.y - first.y) / max(size.height, 0.01)))
     }
 
-    /// Lines that are blended with the page are drawn before they are enlarged, so they need enough pixels for that.
-    private func sharpen(_ sheet: CALayer) {
-        let wanted = max(traitCollection.displayScale, 1) * max(sheet.affineTransform().a, 1)
+    /// Lines get as many pixels as the screen shows of them.
+    private func sharpen(_ sheet: Sheet) {
+        let scale = max(traitCollection.displayScale, 1) * max(sheet.layer.affineTransform().a, 1)
         func set(_ layer: CALayer) {
-            if let shape = layer as? CAShapeLayer {
-                let box = shape.path?.boundingBoxOfPath ?? .zero, area = max((box.width + shape.lineWidth) * (box.height + shape.lineWidth), 1)
-                // A highlighted page at the largest zoom would take more memory than there is.
-                let scale = shape.compositingFilter == nil || box.isNull ? wanted : min(wanted, max((4_000_000 / area).squareRoot(), 1))
-                if shape.contentsScale != scale { shape.contentsScale = scale }
-            }
+            if layer is CAShapeLayer, layer.contentsScale != scale { layer.contentsScale = scale }
             layer.sublayers?.forEach(set)
         }
-        set(sheet)
+        set(sheet.layer)
+        for drawn in sheet.drawn { drawn.marker?.sharpen(to: scale) }
+        if let liveMarker, sheets[liveMarker.page] === sheet { liveMarker.marker.sharpen(to: scale) }
     }
+
+    // MARK: Felt markers
+
+    /// The page below a marker of this colour. nil until it is made.
+    private func ground(_ color: UInt32, onPage page: Int) -> PageGround? {
+        guard let look = canvas?.look(ofPage: page), let picture = tints.image(for: look.picture, isDetail: false, isNight: look.isNight, color: color, onPage: page) else { return nil }
+        var ground = PageGround(picture: picture)
+        if let detail = look.detail, let image = tints.image(for: detail.image, isDetail: true, isNight: look.isNight, color: color, onPage: page) { ground.detail = (image, detail.area) }
+        return ground
+    }
+
+    private func colors(onPage page: Int) -> Set<UInt32> {
+        var colors = marking.tintColors(onPage: page)
+        if let liveMarker, liveMarker.page == page { colors.insert(liveMarker.color) }
+        for drawn in sheets[page]?.drawn ?? [] where drawn.marker != nil { colors.insert(drawn.mark.mark.color) }
+        return colors
+    }
+
+    /// Before a page shows a new picture, so that the markers on it change in the same moment.
+    private func prepare(_ image: CGImage, isDetail: Bool, isNight: Bool, onPage page: Int) async {
+        for color in colors(onPage: page) { await tints.prepare(image, isDetail: isDetail, isNight: isNight, color: color, onPage: page) }
+    }
+
+    /// Ahead of the first touch of the highlighter.
+    func prepareTints() {
+        for page in canvas?.pagesInSight ?? [] { for color in marking.tintColors(onPage: page) { _ = ground(color, onPage: page) } }
+        for page in canvas?.shownPages ?? [] { keepTints(onPage: page) }
+    }
+
+    private func keepTints(onPage page: Int) {
+        let look = canvas?.look(ofPage: page)
+        tints.keep([look?.picture, look?.detail?.image].compactMap { $0 }, colors: colors(onPage: page), onPage: page)
+    }
+
+    /// The page shows another picture, or one in the colour of a marker is ready.
+    private func updateTints(onPage page: Int) {
+        for drawn in sheets[page]?.drawn ?? [] { drawn.marker?.show(ground(drawn.mark.mark.color, onPage: page)) }
+        if let liveMarker, liveMarker.page == page { liveMarker.marker.show(ground(liveMarker.color, onPage: page)) }
+        keepTints(onPage: page)
+    }
+
+    @objc private func memoryIsLow() {
+        for page in canvas?.shownPages ?? [] {
+            let look = canvas?.look(ofPage: page)
+            var used = Set((sheets[page]?.drawn ?? []).filter { $0.marker != nil }.map(\.mark.mark.color))
+            if let liveMarker, liveMarker.page == page { used.insert(liveMarker.color) }
+            tints.keep([look?.picture, look?.detail?.image].compactMap { $0 }, colors: used, onPage: page)
+        }
+    }
+
+    /// The words on the pages can be read now.
+    func textWasRead() { elements.updateSoon() }
 
     // MARK: Marks
 
@@ -152,9 +211,12 @@ final class MarkOverlay: UIView, PageOverlay {
         elements.updateSoon()
         guard !marks.isEmpty || sheets[page] != nil else { return }
         let sheet = sheet(ofPage: page), before = sheet.drawn
-        sheet.drawn = marks.compactMap { mark -> Drawn? in
+        // A marker shows the page without anything that lies on it, so strokes and stamps go on top.
+        sheet.drawn = (marks.filter(\.mark.isMarker) + marks.filter { !$0.mark.isMarker }).compactMap { mark -> Drawn? in
+            let same = before.first { $0.mark.id == mark.id }
+            if mark.mark.isMarker { return drawnMarker(mark, onPage: page, as: same) }
             let image = marking.image(of: mark, onPage: page)
-            if let same = before.first(where: { $0.mark.id == mark.id }), same.mark == mark, same.isNight == isNight, same.hasImage == (image != nil) { return same }
+            if let same, same.marker == nil, same.mark == mark, same.isNight == isNight, same.hasImage == (image != nil) { return same }
             return MarkLayers.layer(for: mark, image: image, isNight: isNight).map { Drawn(mark: mark, isNight: isNight, hasImage: image != nil, layer: $0) }
         }
         let kept = Set(sheet.drawn.map { ObjectIdentifier($0.layer) })
@@ -162,7 +224,17 @@ final class MarkOverlay: UIView, PageOverlay {
         for (place, new) in sheet.drawn.enumerated() where new.layer.superlayer == nil || place >= before.count || before[place].layer !== new.layer {
             sheet.layer.insertSublayer(new.layer, at: UInt32(place))
         }
-        sharpen(sheet.layer)
+        sharpen(sheet)
+        keepTints(onPage: page)
+    }
+
+    private func drawnMarker(_ mark: PageMark, onPage page: Int, as same: Drawn?) -> Drawn? {
+        let isNight = marking.isNight, marker = same?.marker ?? MarkerLayer(pageSize: canvas?.pageSize(page) ?? .zero)
+        if let same, same.marker != nil, same.mark == mark, same.isNight == isNight { return same }
+        guard let path = mark.mark.path else { return nil }
+        marker.draw(MarkLayers.outline(path.steps), width: path.width, as: mark.mark, isNight: isNight)
+        marker.show(ground(mark.mark.color, onPage: page))
+        return Drawn(mark: mark, isNight: isNight, hasImage: false, layer: marker.layer, marker: marker)
     }
 
     private func sheet(ofPage page: Int) -> Sheet {
@@ -183,17 +255,30 @@ final class MarkOverlay: UIView, PageOverlay {
         guard let path, let mark else {
             live.path = nil
             live.removeFromSuperlayer()
+            liveMarker?.marker.layer.removeFromSuperlayer()
+            liveMarker = nil
             return
         }
         let sheet = sheet(ofPage: page)
+        if mark.isMarker { return showLiveMarker(path, as: mark, width: width, on: sheet, page: page) }
         if live.superlayer !== sheet.layer {
             sheet.layer.addSublayer(live)
             MarkLayers.style(live, as: mark, width: width, isNight: marking.isNight)
-            sharpen(sheet.layer)
-        } else if live.lineWidth != CGFloat(width) {
-            MarkLayers.style(live, as: mark, width: width, isNight: marking.isNight)
+            sharpen(sheet)
         }
         live.path = path
+    }
+
+    private func showLiveMarker(_ path: CGPath, as mark: Mark, width: Double, on sheet: Sheet, page: Int) {
+        if liveMarker?.page != page || liveMarker?.color != mark.color {
+            liveMarker?.marker.layer.removeFromSuperlayer()
+            let marker = MarkerLayer(pageSize: canvas?.pageSize(page) ?? .zero)
+            liveMarker = (marker, page, mark.color)
+            marker.show(ground(mark.color, onPage: page))
+            sheet.layer.insertSublayer(marker.layer, at: UInt32(sheet.drawn.filter { $0.marker != nil }.count))
+            sharpen(sheet)
+        }
+        liveMarker?.marker.draw(path, width: width, as: mark, isNight: marking.isNight)
     }
 
     /// Around the finger while it erases.
