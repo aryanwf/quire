@@ -65,6 +65,8 @@
 		<string>InstrumentSans-Medium.ttf</string>
 		<string>InstrumentSans-SemiBold.ttf</string>
 		<string>InstrumentSans-Bold.ttf</string>
+		<string>Whisper-Regular.ttf</string>
+		<string>Allison-Regular.ttf</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>

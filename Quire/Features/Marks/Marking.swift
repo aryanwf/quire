@@ -64,7 +64,8 @@ final class Marking {
     var problem: String?
     /// Asked before the first mark on a signed document is stored.
     var asked: MarkQuestion?
-    var question: String? { asked == nil ? nil : "This mark makes the digital signature invalid." }
+    var question: String? { asked == nil ? nil : scope == .stamps ? "Signing here makes the digital signature invalid." : "This mark makes the digital signature invalid." }
+    var consent: String { scope == .stamps ? "Sign anyway" : "Mark anyway" }
     /// Something else has to wait until the marks are stored, and that takes a moment.
     var isWaiting = false
     private let readOnlyReason: String?
@@ -290,7 +291,7 @@ final class Marking {
         asked = now
         guard isNew, let question, !isClosed else { return }
         Haptics.warning()
-        announce("\(question) Mark anyway?")
+        announce("\(question) \(consent)?")
     }
 
     func answer(_ isAccepted: Bool) {

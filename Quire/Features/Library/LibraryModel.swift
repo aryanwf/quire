@@ -190,6 +190,9 @@ final class LibraryModel {
             }
             UserDefaults.standard.set(id.uuidString, forKey: Self.lastDocumentKey)
             if inPlace {
+                // It is still the same document, so its signatures stay at hand.
+                if let old = reader?.signing, reader?.id == id { session.signing.takeOver(from: old) }
+                reader?.signing.close()
                 reader?.marking.close()
                 reader?.editing.close()
                 reader?.pages.ended()
@@ -245,6 +248,7 @@ final class LibraryModel {
         guard reader != nil || blocked != nil else { return }
         UserDefaults.standard.removeObject(forKey: Self.lastDocumentKey)
         UserDefaults.standard.removeObject(forKey: Self.openingKey)
+        reader?.signing.close()
         reader?.marking.close()
         reader?.editing.close()
         reader?.pages.ended()

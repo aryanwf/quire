@@ -5,6 +5,9 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var path: [Page] = []
     @State private var isUpdatePresented = false
+    @State private var signatureCount = 0
+    @State private var isRemovingSignatures = false
+    @State private var signatureProblem: String?
 
     private var fonts: FontImporter { .shared }
 
@@ -20,6 +23,23 @@ struct SettingsView: View {
                     SettingsHead("Privacy")
                 }
                 .plainRow()
+
+                if signatureCount > 0 {
+                    Section {
+                        ValueRow("Saved signatures", "\(signatureCount)")
+                        Button("Remove all") { isRemovingSignatures = true }
+                            .foregroundStyle(AppColor.accent)
+                        if let signatureProblem { Text(signatureProblem).foregroundStyle(AppColor.inkSoft) }
+                    } header: {
+                        SettingsHead("Signatures")
+                    } footer: {
+                        Text("Only the saved copies are encrypted: a signed document contains the signature, and so can its earlier versions.")
+                            .font(AppFont.footnote)
+                            .foregroundStyle(AppColor.inkSoft)
+                            .listRowInsets(EdgeInsets(top: Spacing.xs, leading: Spacing.screen, bottom: Spacing.xs, trailing: Spacing.screen))
+                    }
+                    .plainRow()
+                }
 
                 Section {
                     ValueRow("Documents", library.storageUsed.formatted(.byteCount(style: .file)))
@@ -78,7 +98,16 @@ struct SettingsView: View {
         .tint(AppColor.accent)
         // Out here and not in the list: there, every row would present a sheet of its own, and they close each other.
         .sheet(isPresented: $isUpdatePresented, onDismiss: { UpdateManager.shared.sheetDidDismiss() }) { UpdateSheet() }
-        .task { await fonts.load() }
+        .confirmationDialog("Remove all saved signatures?", isPresented: $isRemovingSignatures, titleVisibility: .visible) {
+            Button("Remove all", role: .destructive) { removeSignatures() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Documents that you signed with them stay as they are.")
+        }
+        .task {
+            signatureCount = SavedSignatures.shared.count
+            await fonts.load()
+        }
         #if targetEnvironment(simulator)
         .onAppear {
             switch ScreenshotScenario.current {
@@ -89,6 +118,14 @@ struct SettingsView: View {
             }
         }
         #endif
+    }
+
+    private func removeSignatures() {
+        Task {
+            signatureProblem = nil
+            do { try await SavedSignatures.shared.removeAll() } catch { signatureProblem = error.localizedDescription }
+            signatureCount = SavedSignatures.shared.count
+        }
     }
 
     private var updateState: String {

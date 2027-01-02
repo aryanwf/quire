@@ -14,7 +14,7 @@ import SwiftUI
 /// -line <words>        with "edit": the line to change. Then -text <words> types, -size <points> and -color <RRGGBB>
 ///                      restyle, -match YES picks the closest font, -done YES touches Done. "edited" also agrees.
 /// -styling YES         opens what is behind the label. "select" holds a finger on the -line words while reading.
-/// "mark" and everything that begins with it is described in MarkScenario.
+/// "mark" and everything that begins with it is described in MarkScenario, "sign" in SignScenario.
 /// -night YES           turns on night reading
 /// -password <word>     unlocks the document
 /// -fresh YES           first forgets every document, font and setting, like a new installation
@@ -23,7 +23,7 @@ enum ScreenshotScenario {
 
     static func clearIfAsked() {
         guard UserDefaults.standard.bool(forKey: "fresh") else { return }
-        for folder in [LibraryStore.standard.root, FontLibrary.standard.imported.folder, URL.documentsDirectory.appendingPathComponent("Inbox"), URL.cachesDirectory.appendingPathComponent("Covers")] {
+        for folder in [LibraryStore.standard.root, FontLibrary.standard.imported.folder, URL.documentsDirectory.appendingPathComponent("Inbox"), URL.cachesDirectory.appendingPathComponent("Covers"), SignatureVault.standardFolder] {
             try? FileManager.default.removeItem(at: folder)
         }
         if let domain = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: domain) }
@@ -44,7 +44,7 @@ enum ScreenshotScenario {
                 MarkDraftStore(copy: copy).forget()
                 LineDraftStore(copy: copy).clear()
                 // And every picture of marks begins with a clean page.
-                if current?.hasPrefix("mark") == true, record.title == defaults.string(forKey: "document"), VersionStore(copy: copy).pageOrder() == nil {
+                if current?.hasPrefix("mark") == true || current?.hasPrefix("sign") == true, record.title == defaults.string(forKey: "document"), VersionStore(copy: copy).pageOrder() == nil {
                     try? VersionStore(copy: copy).restoreOriginal()
                 }
             }
@@ -112,6 +112,7 @@ enum ScreenshotScenario {
         await reader.prepare()
         try? await Task.sleep(for: .milliseconds(300))
         if let current, current.hasPrefix("mark") { return await MarkScenario.show(current, in: reader) }
+        if let current, current.hasPrefix("sign") { return await SignScenario.show(current, in: reader) }
         switch current {
         case "bare", "night":
             reader.setControls(visible: false)

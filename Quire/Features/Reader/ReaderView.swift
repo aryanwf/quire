@@ -15,6 +15,7 @@ struct ReaderView: View {
     /// Where the bar above the keyboard begins, from the top of the screen.
     @State private var lineBarTop: CGFloat?
     @State private var dockHeight: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -76,7 +77,7 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $isUnlockPresented) {
             // The document is opened again. Whoever unlocks it wants to go on editing.
-            OwnerPasswordView(library: library, id: session.id) { [library, mode = session.mode] in library.reader?.mode = mode == .mark ? .mark : .edit }
+            OwnerPasswordView(library: library, id: session.id) { [library, mode = session.mode] in library.reader?.mode = mode == .mark || mode == .sign ? mode : .edit }
         }
         .sheet(isPresented: $isFontPickerPresented, onDismiss: { editing.wantsKeyboard = true }) {
             FilePicker(types: FilePicker.fonts) { url in
@@ -87,6 +88,7 @@ struct ReaderView: View {
             .ignoresSafeArea()
         }
         .modifier(PicturePicker(marking: session.marking))
+        .modifier(SigningHost(signing: session.signing))
         .onChange(of: scenePhase) { _, phase in
             // The app may not come back.
             if phase == .background { session.pages.store(in: library) }
@@ -134,7 +136,7 @@ struct ReaderView: View {
         }
         return insets
     }
-    private var isPageTabVisible: Bool { session.pageCount > 1 && (session.areControlsVisible || session.isScrolling) && session.search.phase == .closed }
+    private var isPageTabVisible: Bool { session.pageCount > 1 && (session.areControlsVisible || session.isScrolling) && session.search.phase == .closed && !holdsKeyboard }
 
     private func controls(width: CGFloat) -> some View {
         VStack(spacing: 0) {
@@ -168,7 +170,10 @@ struct ReaderView: View {
             } else if areControlsVisible, !marking.isWriting {
                 // On the narrowest phones the words need the room beside it.
                 dock(margin: width < 390 ? Spacing.xs : Spacing.md)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                        dockHeight = $0
+                        session.signing.dockHeight = $0
+                    }
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -190,7 +195,7 @@ struct ReaderView: View {
         .overlay(alignment: .bottom) { Hairline() }
     }
 
-    private var hasSteps: Bool { session.mode == .mark && marking.steps != HistorySteps() }
+    private var hasSteps: Bool { (session.mode == .mark || session.mode == .sign) && marking.steps != HistorySteps() }
 
     private var topWords: some View {
         HStack(spacing: Spacing.sm) {
@@ -206,6 +211,14 @@ struct ReaderView: View {
                 .buttonStyle(.word)
                 .fixedSize()
                 .frame(maxWidth: .infinity)
+            } else if let hint = session.signing.hint, !session.signing.hintBelongsInDock(typeSize) {
+                Text(hint)
+                    .font(AppFont.ui(15, relativeTo: .subheadline))
+                    .foregroundStyle(AppColor.inkSoft)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity)
             } else {
                 Text(title)
                     .font(AppFont.display(20, relativeTo: .headline))
@@ -226,7 +239,10 @@ struct ReaderView: View {
         let isShort = verticalSizeClass == .compact
         let layout = isShort ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         return layout {
-            if session.mode == .mark || marking.hasSentence {
+            if session.mode == .sign {
+                SignDock(signing: session.signing, unlock: showUnlock)
+                if !isShort { Hairline().padding(.horizontal, Spacing.md) }
+            } else if session.mode == .mark || marking.hasSentence {
                 MarkDock(marking: marking, unlock: showUnlock)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             } else if session.mode == .read {
@@ -256,6 +272,8 @@ struct ReaderView: View {
                     }
                 }
             }
+            // Five words have to fit beside each other on the narrowest phone.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Modes")
             .frame(maxWidth: isShort ? CGFloat(session.modes.count) * 78 : .infinity)
@@ -277,6 +295,8 @@ private struct ModeButton: View {
             Text(mode.title)
                 .font(AppFont.display(21, relativeTo: .body))
                 .foregroundStyle(isSelected ? AppColor.ink : AppColor.inkSoft)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .padding(.bottom, 2)
                 .overlay(alignment: .bottom) {
                     if isSelected { AppColor.accent.frame(height: 1.5) }

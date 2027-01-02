@@ -27,6 +27,7 @@ struct PageCanvas: UIViewRepresentable {
             selection?.held(phase, page: page, at: point)
         }
         canvas.overlays = [MarkOverlay(marking: session.marking, canvas: canvas), selection, LineOverlay(editing: session.editing, canvas: canvas)]
+        canvas.overlays.append(SigningOverlay(signing: session.signing, canvas: canvas))
         return canvas
     }
 
@@ -36,7 +37,7 @@ struct PageCanvas: UIViewRepresentable {
             top: insets.top + Spacing.xs, left: insets.leading, bottom: bottom + Spacing.md, right: insets.trailing
         )
         canvas.isNight = isNight
-        canvas.isChoosing = session.mode == .edit || session.mode == .mark
+        canvas.isChoosing = [.edit, .mark, .sign].contains(session.mode)
         canvas.bookmarks = Set(bookmarks)
         canvas.highlights = highlights
     }
@@ -93,6 +94,10 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
             scroll.panGestureRecognizer.isEnabled = !isHeld
             scroll.pinchGestureRecognizer?.isEnabled = !isHeld
         }
+    }
+    /// For VoiceOver, what can be done with a page.
+    var pageActions: ((Int) -> [UIAccessibilityCustomAction])? {
+        didSet { for tile in tiles.values { tile.accessibilityCustomActions = pageActions?(tile.page) } }
     }
     /// Someone moved the pages by hand since this was last set to false.
     var wasMoved = false
@@ -471,6 +476,7 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
                 tile.layoutIfNeeded()
             }
             tiles[page] = tile
+            tile.accessibilityCustomActions = pageActions?(page)
             draw(tile)
             if UIAccessibility.isVoiceOverRunning, let text { tile.readText(text) }
             changed = true

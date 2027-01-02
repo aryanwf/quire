@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import UIKit
 
-/// What can be done with an open document. Only modes that work are offered; the others join `ReaderSession.modes` when they do.
+/// What can be done with an open document. `ReaderSession.modes` says which of them are offered.
 enum ReaderMode: String, CaseIterable, Identifiable {
     case read, edit, mark, sign, pages
 
@@ -21,13 +21,15 @@ final class ReaderSession: Identifiable {
     let editing: LineEditing
     let pages: PagesModel
     let marking: Marking
-    let modes: [ReaderMode]
+    let signing: Signing
+    var modes: [ReaderMode] { ReaderMode.allCases.filter { $0 != .sign || signing.isOffered } }
 
     var mode = ReaderMode.read {
         didSet {
             // First the marks are on their way to the file, then lines are read from it.
             marking.scope = mode == .read ? .reading : mode == .mark ? .all : mode == .sign ? .stamps : .none
             editing.isOn = mode == .edit
+            signing.isOn = mode == .sign
             selection?.clear()
         }
     }
@@ -86,7 +88,7 @@ final class ReaderSession: Identifiable {
         editing = LineEditing(document: document, copy: copy, gate: gate, onStored: onEdit)
         pages = PagesModel(document: record.id, copy: copy, open: document)
         marking = Marking(document: document, copy: copy, gate: gate, editing: editing, onStored: onEdit)
-        modes = [.read, .edit, .mark, .pages]
+        signing = Signing(marking: marking)
         marking.isNight = isNight
         marking.scope = .reading
         marking.onChange = { [weak self] in self?.pages.documentChanged() }
@@ -223,9 +225,9 @@ final class ReaderSession: Identifiable {
             return editing.tapped(page: page, at: point, place: canvas.place(point, onPage: page), reach: reach(onPage: page))
         }
         let size = document.pageSizes[page], own = CGPoint(x: point.x * size.width, y: point.y * size.height)
-        // A signature field comes here first, once there are any.
+        if mode == .sign, marking.note == nil, marking.selected == nil, signing.tapped(page: page, at: own) { return }
         if marking.note != nil || marking.selected != nil || marking.scope != .reading, marking.tapped(page: page, at: own) { return }
-        guard mode != .mark else { return }
+        guard mode != .mark, mode != .sign else { return }
         guard let navigator else { return marking.tapped(page: page, at: own) ? () : toggleControls() }
         Task {
             // While reading, a link below a highlight is a link.

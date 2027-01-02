@@ -35,7 +35,7 @@ struct MarkDock: View {
         VStack(spacing: 0) {
             if let question = marking.question {
                 sentence(question) {
-                    word("Mark anyway", isMain: true) { marking.answer(true) }
+                    word(marking.consent, isMain: true) { marking.answer(true) }
                     word("Cancel") { marking.answer(false) }
                 }
             } else if marking.isWaiting {
@@ -223,7 +223,7 @@ struct MarkDock: View {
 
 // MARK: Parts of the row
 
-private struct MarkRowStyle {
+struct MarkRowStyle {
     var size: CGFloat = 15
     /// Beside a word.
     var margin: CGFloat = 6
@@ -231,7 +231,7 @@ private struct MarkRowStyle {
 
 /// Gives every part the width it needs and shares out what is left. A stack gives all the same width first, and then long
 /// words run into the next ones.
-private struct SpreadRow: Layout {
+struct SpreadRow: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let sizes: [CGSize] = subviews.map { $0.sizeThatFits(.unspecified) }
         let needed: CGFloat = sizes.reduce(0) { $0 + $1.width }
@@ -253,14 +253,14 @@ private struct MarkRowKey: EnvironmentKey {
     static let defaultValue = MarkRowStyle()
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     var markRow: MarkRowStyle {
         get { self[MarkRowKey.self] }
         set { self[MarkRowKey.self] = newValue }
     }
 }
 
-private struct MarkWord: View {
+struct MarkWord: View {
     let title: String
     let isOn: Bool
     let isSoft: Bool
@@ -298,7 +298,7 @@ private struct MarkWord: View {
     }
 }
 
-private struct MarkDot: View {
+struct MarkDot: View {
     let color: UInt32
     let isOn: Bool
     let action: () -> Void
