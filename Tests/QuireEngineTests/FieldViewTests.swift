@@ -61,9 +61,7 @@ final class FieldViewTests: EngineTestCase {
         let picture = UIGraphicsImageRenderer(bounds: CGRect(origin: corner, size: size), format: format).image { _ in
             host.drawHierarchy(in: host.bounds, afterScreenUpdates: true)
         }
-        let found = ink(in: try XCTUnwrap(picture.cgImage))
-        if found.isNull { print("The field has “\(view.text)”, and looks like this:\n\(view.perform(Selector(("recursiveDescription")))?.takeUnretainedValue() ?? "")") }
-        return found
+        return ink(in: try XCTUnwrap(picture.cgImage))
     }
 
     /// The box of everything dark, in pixels.
