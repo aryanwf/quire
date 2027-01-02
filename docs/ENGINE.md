@@ -110,6 +110,8 @@ What is removed from a signed file this way is still in its earlier part. Whethe
 - Marks with a fill, dashes or other line ends than those made here can be moved and stretched, but not recoloured. Stamps can't be recoloured either.
 - A mark that is shown on several pages can only be removed, one page at a time.
 - Files whose author forbids annotations are refused.
+- On a dark page a highlight only colours the letters, because it can darken but not brighten.
+- The check can miss a picture that is off by half a point.
 - New marks aren't in the tags of an accessible file, and transparency can end conformance to PDF/A-1.
 
 ## Why not FPDFPage_GenerateContent

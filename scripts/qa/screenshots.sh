@@ -314,3 +314,26 @@ xcrun simctl ui "$device" appearance light
 
 test "$before" = "$(cat "$work"/samples/*/* | shasum -a 256)" || { echo "An opened file was changed"; exit 1; }
 xcrun simctl shutdown "$device"
+
+# Marks on the narrowest phone, 375 points wide.
+runtime="$(xcrun simctl list devices --json | python3 -c '
+import json, sys
+print(next(r for r, phones in json.load(sys.stdin)["devices"].items() if any(d["udid"] == sys.argv[1] for d in phones)))' "$device")"
+device="$(xcrun simctl create "Narrow" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$runtime" ||
+  xcrun simctl create "Narrow" com.apple.CoreSimulator.SimDeviceType.iPhone-13-mini "$runtime")"
+xcrun simctl bootstatus "$device" -b >/dev/null
+xcrun simctl spawn "$device" defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+xcrun simctl install "$device" "$app"
+xcrun simctl launch "$device" "$bundle" >/dev/null
+sleep 20
+xcrun simctl ui "$device" appearance light
+fill "$work/editing" 15
+for scenario in mark mark-shapes mark-stamps mark-look mark-shape mark-line mark-typing mark-all; do
+  marker 6 "narrow-$scenario" "$scenario"
+done
+marker 6 narrow-mark-night mark -night YES
+marker 6 narrow-mark-look-night mark-look -night YES
+xcrun simctl ui "$device" content_size accessibility-extra-extra-extra-large
+marker 6 narrow-large-mark mark
+marker 6 narrow-large-mark-look mark-look
+xcrun simctl delete "$device"
