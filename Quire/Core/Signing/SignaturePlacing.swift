@@ -30,6 +30,20 @@ enum SignaturePlacing {
         return Placement(CGRect(x: x - own.width / 2, y: y - own.height / 2, width: own.width, height: own.height))
     }
 
+    /// Into a signature field: as large as it fits, standing on the same side as the field's own text would. `turn` is clockwise.
+    static func frame(of shape: CGSize, as item: SignatureHand.Item, in field: CGRect, turn: Int, pageSize: CGSize) -> Placement {
+        let isSideways = turn % 180 != 0, width = max(Double(shape.width), 1e-6), height = max(Double(shape.height), 1e-6)
+        let box = isSideways ? CGSize(width: field.height, height: field.width) : field.size
+        let edge = min(2, Double(min(box.width, box.height)) * 0.08)
+        var scale = min((Double(box.width) - 2 * edge) / width, (Double(box.height) - 2 * edge) / height)
+        // A date isn't blown up to the height of a signature.
+        if item == .date { scale = min(scale, room(for: .date).height * max(min(pageSize.width, pageSize.height) / 612, 0.75) * 1.3 / height) }
+        let own = CGSize(width: width * scale, height: height * scale)
+        return Placement(
+            CGRect(x: field.midX - own.width / 2, y: field.midY - own.height / 2, width: own.width, height: own.height), angle: Double(turn) * .pi / 180
+        )
+    }
+
     static func mark(_ shape: SignatureShape, text: String, color: UInt32, at place: Placement, date: Date) -> Mark {
         Mark(id: Mark.newID(), kind: .stamp, points: place.corners, color: color, text: text, modified: date, shape: MarkShape(shape))
     }

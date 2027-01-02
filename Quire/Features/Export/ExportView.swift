@@ -68,6 +68,8 @@ struct ExportView: View {
             // Said before the file goes anywhere.
             if let copy = try? library.store.copy(of: record), await Task.detached(operation: { MarkDraftStore(copy: copy).hasLeftover }).value {
                 problem = "Some marks couldn't be stored, so they are missing in this file."
+            } else if let copy = try? library.store.copy(of: record), await Task.detached(operation: { FormDraftStore(copy: copy).hasLeftover }).value {
+                problem = FillWords.incomplete
             }
         }
         .sheet(item: $saving) { file in

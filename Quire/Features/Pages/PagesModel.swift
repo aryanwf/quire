@@ -357,10 +357,16 @@ final class PagesModel {
                 let telling: PagesReceipt.Warnings = [.signatureBroken, .damaged, .linksCut, .tagsLost]
                 // The person is leaving, and would miss it in the dock. Links to deleted pages aren't worth a question.
                 if then != nil, !receipt.warnings.isDisjoint(with: [.damaged, .tagsLost]) { library.notice = receipt.message }
-                await reopen(in: library, note: receipt.warnings.isDisjoint(with: telling) ? nil : Note(text: receipt.message))
+                // Said once for every document, by whoever can be seen saying it.
+                let isHere = then == nil && library.reader?.id == document
+                let formNotice = isHere ? FormNotices(copy: versions.copy).take(receipt.notices) : []
+                let sentences = (receipt.warnings.isDisjoint(with: telling) ? [] : [receipt.message]) + formNotice
+                await reopen(in: library, note: sentences.isEmpty ? nil : Note(text: sentences.joined(separator: " ")))
                 afterConsent = nil
                 // Someone who has gone elsewhere in the meantime stays there.
                 if library.reader?.id == document { then?() }
+                // In another mode of the same document the dock says it. Nobody would see it in the library.
+                if then != nil, library.reader?.id == document { library.reader?.filling.tell(receipt.notices) }
             } catch PagesError.needsConsent(let question) {
                 consent = question
             } catch {

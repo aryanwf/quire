@@ -599,4 +599,50 @@ final class FormTests: EngineTestCase {
         let turned = try await rearrange(pages) { $0.move([1], before: 0) }
         XCTAssertEqual(turned.notices, [])
     }
+
+    // MARK: Left over when the app ended
+
+    /// Somebody exports a document from the library whose fields were still on their way to the file.
+    func testLeftoversAreStoredWithoutOpeningTheDocument() async throws {
+        let copy = try stored("form.pdf"), document = try await openFile(copy.working), drafts = FormDraftStore(copy: copy)
+        let isChangedBefore = await FormSaver.finish(copy)
+        XCTAssertFalse(isChangedBefore)
+        try drafts.keep(.text("Anna"), for: try await field("person.first", in: document))
+        try drafts.keep(.isOn(true), for: try await field("c1_1[0]", in: document))
+        try drafts.keep(.text("no letter \u{5D0}"), for: try await field("reference", in: document))
+        try drafts.keep(.text("half a sen"), for: try await field("notes", in: document), isTyping: true)
+        XCTAssertTrue(drafts.hasLeftover)
+        let isChanged = await FormSaver.finish(copy)
+        XCTAssertTrue(isChanged)
+        let first = try await value("person.first", of: copy), notes = try await value("notes", of: copy), box = try await field("c1_1[0]", in: openFile(copy.working))
+        XCTAssertEqual(first, "Anna")
+        XCTAssertEqual(notes, "half a sen")
+        XCTAssertTrue(box.isOn)
+        XCTAssertEqual(try drafts.list().map(\.name), ["reference"], "what the font lacks waits for an answer")
+        XCTAssertTrue(drafts.hasLeftover)
+        XCTAssertEqual(VersionStore(copy: copy).list().filter(\.isBeforeFilling).count, 3, "one step each")
+    }
+
+    // MARK: While typing
+
+    /// What lies on the page while a field is typed in has to be as large as what the engine draws afterwards.
+    func testAutomaticSizesAreTheSameWhileTyping() async throws {
+        let file = try fixture("form.pdf"), old = Data("2f48656c76203132".utf8), new = Data("2f48656c76203020".utf8)
+        var data = try Data(contentsOf: file)
+        while let place = data.range(of: old) { data.replaceSubrange(place, with: new) }
+        try data.write(to: file)
+        let document = try await openFile(file)
+        // Of Helvetica, in thousandths.
+        let widths: [Character: Double] = ["M": 833, "a": 556, "r": 333, "e": 556, "n": 556, " ": 278, "1": 556, "2": 556, "\n": 0]
+        let texts = [
+            ("person.first", "Maren"), ("person.first", String(repeating: "Maren ", count: 12) + "Maren"), ("f1_3[0]", "1212"), ("f1_3[0]", "MMMMMMMMM"),
+            ("notes", "Maren"), ("notes", String(repeating: "Maren ", count: 60) + "Maren"), ("notes", "Maren\nMaren\nMaren\nMaren\nMaren")
+        ]
+        for (name, text) in texts {
+            _ = try await document.apply(plan(name, .text(text), in: document))
+            let now = try await field(name, in: document), layout = FieldLayout(now, text: text) { (widths[$0] ?? 0) / 1000 }
+            XCTAssertTrue(now.traits.contains(.autoSize))
+            XCTAssertEqual(layout.size, now.fontSize, accuracy: 0.1, "\(name): \(text.prefix(20))")
+        }
+    }
 }

@@ -87,6 +87,10 @@ final class Marking {
     /// Marks are in the file now. Its text and pages are the same.
     @ObservationIgnored var onChange: (() -> Void)?
 
+    /// Fields that were filled in before the marks that wait go into the file first. Set by the reader.
+    @ObservationIgnored var fieldsFirst: (() async -> Void)?
+    @ObservationIgnored var hasFieldsWaiting: (() -> Bool)?
+
     @ObservationIgnored let gate: WriteGate
     @ObservationIgnored let onStored: () -> Void
     @ObservationIgnored let writer: MarkDraftWriter

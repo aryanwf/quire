@@ -15,6 +15,45 @@ struct VersionHistory: Sendable {
         var spokenChange: String? { change.map(TextChange.spoken) }
     }
 
+    /// What one line of the list stands for. A form leaves a state for every field, and those of one go would fill the screen.
+    enum Row: Identifiable, Equatable, Sendable {
+        case item(Item)
+        /// At least three in a row, newest first.
+        case filling([Item])
+
+        var id: String {
+            switch self {
+            case .item(let item): return item.id
+            // The oldest stays the same while more are added.
+            case .filling(let items): return "filling " + (items.last?.id ?? "")
+            }
+        }
+    }
+
+    static func rows(_ items: [Item]) -> [Row] {
+        var rows: [Row] = [], run: [Item] = []
+        func close() {
+            rows += run.count < 3 ? run.map(Row.item) : [.filling(run)]
+            run = []
+        }
+        for item in items {
+            if item.version?.isBeforeFilling == true {
+                run.append(item)
+            } else {
+                close()
+                rows.append(.item(item))
+            }
+        }
+        close()
+        return rows
+    }
+
+    /// "Before filling in pages 1, 3", for several states at once. They can come from before pages were moved, so this is what
+    /// was said then.
+    static func title(of items: [Item]) -> String {
+        DocumentVersion.fillingLabel(pages: Set(items.compactMap { $0.version?.page }).sorted())
+    }
+
     static let originalTitle = "The original, as you opened it"
 
     let items: [Item]

@@ -11,6 +11,8 @@ struct VersionHistoryView: View {
     let onRestore: (DocumentVersion?) -> Void
     @State private var history: VersionHistory?
     @State private var chosen: VersionHistory.Item?
+    /// Runs of filled-in fields that show each of their states.
+    @State private var unfolded: Set<String> = []
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -48,6 +50,22 @@ struct VersionHistoryView: View {
         }
     }
 
+    private func unfold(_ id: String) {
+        withAppAnimation { if unfolded.remove(id) == nil { unfolded.insert(id) } }
+    }
+
+    private func state(_ item: VersionHistory.Item) -> some View {
+        Button { chosen = item } label: { VersionRow(item: item) }
+            .buttonStyle(.plain)
+            .disabled(isBusy)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.title)
+            .accessibilityValue([item.spokenChange, item.version?.createdAt.inHistory].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityHint("Shows its pages")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { if !isBusy { chosen = item } }
+    }
+
     @ViewBuilder
     private func states(_ history: VersionHistory) -> some View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
@@ -62,21 +80,51 @@ struct VersionHistoryView: View {
         .padding(.vertical, 10)
         .accessibilityElement(children: .combine)
         Hairline()
-        ForEach(history.items) { item in
-            Button { chosen = item } label: { VersionRow(item: item) }
-                .buttonStyle(.plain)
-                .disabled(isBusy)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(item.title)
-                .accessibilityValue([item.spokenChange, item.version?.createdAt.inHistory].compactMap { $0 }.joined(separator: ", "))
-                .accessibilityHint("Shows its pages")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { if !isBusy { chosen = item } }
+        ForEach(VersionHistory.rows(history.items)) { row in
+            switch row {
+            case .item(let item): state(item)
+            case .filling(let items):
+                let isOpen = unfolded.contains(row.id)
+                Button { unfold(row.id) } label: { FillingRow(items: items, isOpen: isOpen) }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(isOpen ? "Open" : "Closed")
+                    .accessibilityHint(isOpen ? "Hides the single fields" : "Shows the state before each field")
+                if isOpen { ForEach(items) { state($0).padding(.leading, Spacing.md) } }
+            }
         }
-        Text("The last \(VersionLimits().count) states are kept. They take up \(history.size.formatted(.byteCount(style: .file))) on this iPhone.")
+        Text("Up to \(VersionLimits().count) states are kept. They take up \(history.size.formatted(.byteCount(style: .file))) on this iPhone.")
             .font(AppFont.footnote)
             .foregroundStyle(AppColor.inkSoft)
             .padding(.top, Spacing.md)
+    }
+}
+
+/// Many fields, filled in one after the other.
+private struct FillingRow: View {
+    let items: [VersionHistory.Item]
+    let isOpen: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                Text(VersionHistory.title(of: items))
+                    .font(AppFont.display(21, relativeTo: .body))
+                    .foregroundStyle(AppColor.ink)
+                Text(isOpen ? "Hide the \(items.count) fields" : "Show all \(items.count) fields")
+                    .font(AppFont.subheadline)
+                    .foregroundStyle(AppColor.accent)
+                if let last = items.first?.version {
+                    Text(last.createdAt.inHistory)
+                        .font(AppFont.footnote)
+                        .foregroundStyle(AppColor.inkSoft)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: minimumTarget, alignment: .leading)
+            .padding(.vertical, 10)
+            Hairline()
+        }
+        .contentShape(Rectangle())
     }
 }
 

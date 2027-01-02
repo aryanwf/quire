@@ -27,11 +27,12 @@ enum SignScenario {
         // Every picture is the first one of its document.
         try? FileManager.default.removeItem(at: reader.copy.folder.appendingPathComponent("SigningNotice"))
         func keep(_ kinds: [SavedSignature.Kind]) async {
-            try? await SavedSignatures.shared.removeAll()
             for kind in kinds {
                 if let shape = try? drawing(isShort: kind == .initials).shape() { _ = try? await SavedSignatures.shared.keep(shape, kind: kind) }
             }
         }
+        // And nothing is saved yet: what an earlier one kept would be offered in the row, or be locked with other keys.
+        try? await SavedSignatures.shared.removeAll()
         reader.mode = .sign
         switch name {
         case "sign-pad", "sign-drawn", "sign-keep", "sign-type", "sign-missing", "sign-photo", "sign-found", "sign-unclear":
@@ -67,7 +68,7 @@ enum SignScenario {
         }
     }
 
-    private static func drawing(isShort: Bool = false) -> InkDrawing {
+    static func drawing(isShort: Bool = false) -> InkDrawing {
         var drawing = InkDrawing(nib: PadSpace.nib)
         let strokes: [(x: Double, y: Double, count: Int, height: Double)] = isShort ? [(-40, -10, 30, 45), (0, -4, 30, 40)] : [(-120, -8, 60, 52), (-10, -2, 62, 22), (-95, 16, 90, 3)]
         for stroke in strokes {

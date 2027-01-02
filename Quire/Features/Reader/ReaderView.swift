@@ -22,14 +22,15 @@ struct ReaderView: View {
     private var title: String { library.record(session.id)?.title ?? "" }
     private var editing: LineEditing { session.editing }
     private var marking: Marking { session.marking }
+    private var filling: Filling { session.filling }
     /// The keyboard is up, and takes the place of the controls.
-    private var holdsKeyboard: Bool { editing.holdsKeyboard || marking.isWriting }
+    private var holdsKeyboard: Bool { editing.holdsKeyboard || marking.isWriting || filling.holdsKeyboard }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 PageCanvas(
-                    session: session, insets: insets(proxy), coveredFrom: editing.holdsKeyboard ? lineBarTop : nil, isNight: session.isNight,
+                    session: session, insets: insets(proxy), coveredFrom: editing.holdsKeyboard || filling.holdsKeyboard ? lineBarTop : nil, isNight: session.isNight,
                     bookmarks: session.bookmarks, highlights: session.search.highlights
                 )
                     .ignoresSafeArea()
@@ -49,6 +50,11 @@ struct ReaderView: View {
                         .ignoresSafeArea()
                         .transition(.opacity)
                 }
+                if let callout = filling.callout {
+                    CalloutView(callout: callout, insets: insets(proxy), isRestricted: filling.isRestricted, unlock: showUnlock) { filling.dismissCallout() }
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                }
                 if let note = marking.note {
                     NoteView(marking: marking, note: note, insets: insets(proxy))
                         .id(note.mark.id)
@@ -65,7 +71,7 @@ struct ReaderView: View {
         .paperBackground()
         .statusBarHidden(!areControlsVisible || holdsKeyboard || editing.isComparing)
         .persistentSystemOverlays(areControlsVisible ? .automatic : .hidden)
-        .accessibilityAction(.escape) { if editing.holdsKeyboard { editing.finish() } else if marking.note != nil { marking.closeNote() } else { leave { session.close() } } }
+        .accessibilityAction(.escape) { if editing.holdsKeyboard { editing.finish() } else if filling.holdsKeyboard { filling.finish() } else if marking.note != nil { marking.closeNote() } else { leave { session.close() } } }
         .task { await session.prepare() }
         .sheet(isPresented: $isContentsPresented) { ContentsView(session: session) }
         .sheet(isPresented: Binding(get: { session.isExportPresented }, set: { session.isExportPresented = $0 })) { ExportView(library: library, id: session.id) }
@@ -77,11 +83,14 @@ struct ReaderView: View {
         }
         .sheet(isPresented: $isUnlockPresented) {
             // The document is opened again. Whoever unlocks it wants to go on editing.
-            OwnerPasswordView(library: library, id: session.id) { [library, mode = session.mode] in library.reader?.mode = mode == .mark || mode == .sign ? mode : .edit }
+            OwnerPasswordView(library: library, id: session.id) { [library, mode = session.mode] in library.reader?.mode = mode == .pages ? .edit : mode }
         }
-        .sheet(isPresented: $isFontPickerPresented, onDismiss: { editing.wantsKeyboard = true }) {
+        .sheet(isPresented: $isFontPickerPresented, onDismiss: {
+            editing.wantsKeyboard = true
+            filling.wantsKeyboard = filling.holdsKeyboard
+        }) {
             FilePicker(types: FilePicker.fonts) { url in
-                editing.importFont(copyAt: url)
+                if editing.holdsKeyboard { editing.importFont(copyAt: url) } else { filling.importFont(copyAt: url) }
             } onFinish: {
                 isFontPickerPresented = false
             }
@@ -117,15 +126,17 @@ struct ReaderView: View {
 
     /// The same for what needs all marks in the file.
     private func leaveWithMarks(_ go: @escaping () -> Void) {
-        marking.storeFirst { leave(go) }
+        filling.storeFirst { marking.storeFirst { leave(go) } }
     }
 
     /// A question brings them back.
-    private var areControlsVisible: Bool { session.areControlsVisible || session.mode != .read || marking.needsAttention }
+    private var areControlsVisible: Bool { session.areControlsVisible || session.mode != .read || marking.needsAttention || filling.needsAttention }
 
     private func showUnlock() {
         editing.dismissCallout()
-        isUnlockPresented = true
+        filling.dismissCallout()
+        // Unlocking replaces the file.
+        filling.storeFirst { isUnlockPresented = true }
     }
 
     private func insets(_ proxy: GeometryProxy) -> EdgeInsets {
@@ -150,6 +161,10 @@ struct ReaderView: View {
                 LineBar(editing: editing, session: line) { isFontPickerPresented = true }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { lineBarTop = $0 }
                     .appTransition(.opacity)
+            } else if let open = filling.open {
+                FieldBar(filling: filling, open: open) { isFontPickerPresented = true }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { lineBarTop = $0 }
+                    .appTransition(.opacity)
             } else if editing.isComparing {
                 HStack {
                     Text("Before your edits").foregroundStyle(AppColor.ink)
@@ -164,7 +179,7 @@ struct ReaderView: View {
                 .padding(.horizontal, Spacing.md)
                 .padding(.bottom, Spacing.xxs)
                 .appTransition(.opacity)
-            } else if session.search.phase == .page, !marking.needsAttention {
+            } else if session.search.phase == .page, !marking.needsAttention, !filling.needsAttention {
                 SearchHitBar(session: session)
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))
             } else if areControlsVisible, !marking.isWriting {
@@ -195,7 +210,9 @@ struct ReaderView: View {
         .overlay(alignment: .bottom) { Hairline() }
     }
 
-    private var hasSteps: Bool { (session.mode == .mark || session.mode == .sign) && marking.steps != HistorySteps() }
+    private var hasSteps: Bool {
+        (session.mode == .read && filling.hasFilled) || ((session.mode == .mark || session.mode == .sign) && (marking.steps != HistorySteps() || filling.hasFilled))
+    }
 
     private var topWords: some View {
         HStack(spacing: Spacing.sm) {
@@ -205,7 +222,7 @@ struct ReaderView: View {
                 .disabled(session.pages.isBusy || editing.isStoring)
             if hasSteps {
                 HStack(spacing: Spacing.sm) {
-                    Button("Undo") { marking.undo() }.disabled(!marking.steps.canUndo)
+                    Button("Undo") { marking.undo() }.disabled(!marking.steps.canUndo && !filling.hasWaiting)
                     Button("Redo") { marking.redo() }.disabled(!marking.steps.canRedo)
                 }
                 .buttonStyle(.word)
@@ -239,7 +256,11 @@ struct ReaderView: View {
         let isShort = verticalSizeClass == .compact
         let layout = isShort ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
         return layout {
-            if session.mode == .sign {
+            // Fields wait for the marks, so a question about those comes first.
+            if filling.needsAttention, marking.question == nil {
+                FieldDock(filling: filling) { isFontPickerPresented = true }
+                if !isShort { Hairline().padding(.horizontal, Spacing.md) }
+            } else if session.mode == .sign {
                 SignDock(signing: session.signing, unlock: showUnlock)
                 if !isShort { Hairline().padding(.horizontal, Spacing.md) }
             } else if session.mode == .mark || marking.hasSentence {
@@ -261,13 +282,19 @@ struct ReaderView: View {
                         guard mode != session.mode else { return }
                         // A selected page is the one to go on with.
                         let page = session.mode == .pages ? session.pages.selectedPlace : nil
-                        // The light table takes the pages from the file. The other modes go on while marks are stored.
-                        (mode == .pages ? leaveWithMarks : leave) { [library] in
+                        let go: () -> Void = { [library] in
                             guard let reader = library.reader else { return }
                             withAppAnimation {
                                 if let page { reader.go(to: page) }
                                 reader.mode = mode
                             }
+                        }
+                        // The light table takes the pages from the file. The other modes go on while marks are stored, but lines
+                        // and marks are made on a page that has its fields.
+                        switch mode {
+                        case .pages: leaveWithMarks(go)
+                        case .read, .sign: leave(go)
+                        case .edit, .mark: filling.storeFirst { leave(go) }
                         }
                     }
                 }

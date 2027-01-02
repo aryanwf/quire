@@ -237,8 +237,8 @@ final class FieldTests: TemporaryFolderTestCase {
             notices.take([.adobeCopyLeftOut]), ["This form had a second copy for Adobe's programs. It was left out, because it no longer matched the document."]
         )
         XCTAssertEqual(FormNotices(copy: copy).take([.adobeCopyLeftOut, .scriptsDontRun]), [FormNotice.scriptsDontRun.sentence], "also after opening it again")
-        XCTAssertEqual(FormNotices(copy: copy).take(Set(FormNotice.allCases)), [])
+        XCTAssertEqual(FormNotices(copy: copy).take([.scriptsDontRun, .adobeCopyLeftOut]), [])
         let other = try library.importDocument(at: folder.appendingPathComponent("A.pdf"))
-        XCTAssertEqual(FormNotices(copy: other).take(Set(FormNotice.allCases)).count, 2, "every document for itself")
+        XCTAssertEqual(FormNotices(copy: other).take(Set(FormNotice.allCases)).count, FormNotice.allCases.count, "every document for itself")
     }
 }

@@ -26,7 +26,15 @@ struct SignDock: View {
             } else if let hint = signing.hint, signing.hintBelongsInDock(typeSize) {
                 line(hint) {}
             }
-            if isMarking { MarkDock(marking: marking, unlock: unlock) } else { row }
+            if signing.hasFields, marking.obstacle != nil, !marking.hasSentence {
+                line("Tap a field to fill it in. The author doesn't allow signatures.") {
+                    if marking.isRestricted { Button("Unlock", action: unlock).buttonStyle(.word(size: 15, weight: .semibold, color: AppColor.accent)) }
+                }
+            } else if isMarking {
+                MarkDock(marking: marking, unlock: unlock)
+            } else {
+                row
+            }
         }
     }
 

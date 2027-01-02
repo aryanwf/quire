@@ -192,7 +192,7 @@ struct LineBar: View {
 }
 
 /// As high as its content needs, up to a limit.
-private struct AtMost: Layout {
+struct AtMost: Layout {
     let height: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

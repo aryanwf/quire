@@ -23,9 +23,12 @@ final class Signing {
     private struct Target {
         let page: Int
         let point: CGPoint
+        /// The signature field it goes into.
+        var field: FormField?
     }
 
     let marking: Marking
+    let filling: Filling
     private let saved = SavedSignatures.shared
 
     var isOn = false { didSet { if isOn != oldValue { modeChanged() } } }
@@ -69,8 +72,9 @@ final class Signing {
     private static let inkKey = "signing.ink"
     private static var storedInk: UInt32 { inks.first { Int($0) == UserDefaults.standard.integer(forKey: inkKey) } ?? inks[0] }
 
-    init(marking: Marking) {
+    init(marking: Marking, filling: Filling) {
         self.marking = marking
+        self.filling = filling
         let center = NotificationCenter.default
         func listen(_ name: Notification.Name, _ work: @escaping @MainActor (Signing) -> Void) {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -86,8 +90,8 @@ final class Signing {
 
     /// A document that forbids marks can still have fields to fill in.
     var isOffered: Bool { hasFields || (marking.marker != nil && marking.permissions?.canMark != false) }
-    /// The place for forms: whether there are fields that can be filled in. They are part of this mode.
-    private var hasFields: Bool { false }
+    /// That can be filled in. They are part of this mode.
+    var hasFields: Bool { filling.hasFields }
 
     var canChange: Bool { savedCount > 0 || !hand.held.isEmpty }
 
@@ -126,19 +130,38 @@ final class Signing {
 
     /// From `ReaderSession.tapped`, when nothing is selected. false if the tap isn't for a signature.
     func tapped(page: Int, at point: CGPoint) -> Bool {
-        // Fields of a form come first here, once there are any.
-        if marking.mark(at: point, onPage: page)?.mark.kind == .stamp { return false }
+        guard filling.isReady else {
+            // Right after opening. A signature on a field would be hard to tell from one in it.
+            Task {
+                await filling.begin()
+                if isOn, filling.isReady, !tapped(page: page, at: point) { marking.tapped(page: page, at: point) }
+            }
+            return true
+        }
+        let isOnStamp = marking.mark(at: point, onPage: page)?.mark.kind == .stamp
+        // A signature field with a signature in it is a signature. All others can be filled in below a stamp, too.
+        if !isOnStamp || filling.field(onPage: page, at: point)?.canFill == true, filling.tapped(page: page, at: point, sign: sign(into:)) { return true }
+        if isOnStamp { return false }
         let slack = 12 / Double(max(marking.canvas?.pointSize(onPage: page) ?? 1, 0.0001))
         if SignaturePlacing.isOnPage(point, pageSize: marking.pageSizes[page], slack: slack) { sign(page: page, at: point) }
         return true
     }
 
-    func sign(page: Int, at point: CGPoint) {
+    func sign(page: Int, at point: CGPoint, field: FormField? = nil) {
         guard isOn, marking.canMark else { return }
-        target = Target(page: page, point: point)
+        target = Target(page: page, point: point, field: field)
         problem = nil
         savedCount = saved.count
         goOn()
+    }
+
+    /// An empty signature field takes the signature, as large as it fits.
+    func sign(into field: FormField) {
+        guard marking.canMark else {
+            if let obstacle = marking.obstacle { say(Problem(text: obstacle)) }
+            return
+        }
+        sign(page: field.page, at: CGPoint(x: field.area.midX, y: field.area.midY), field: field)
     }
 
     /// Without a finger on the page: in the middle of what is seen of it.
@@ -172,9 +195,9 @@ final class Signing {
     private func place(_ shape: SignatureShape, as item: SignatureHand.Item, text: String, at target: Target) {
         let size = marking.pageSizes[target.page]
         let seen = marking.canvas.map { Double($0.freeArea.width / max($0.pointSize(onPage: target.page), 0.0001)) } ?? size.width
-        let frame = SignaturePlacing.frame(
-            of: CGSize(width: shape.width, height: shape.height), as: item, at: target.point, pageSize: size, seenWidth: min(seen, size.width)
-        )
+        let own = CGSize(width: shape.width, height: shape.height)
+        let frame = target.field.map { SignaturePlacing.frame(of: own, as: item, in: $0.area, turn: $0.rotation, pageSize: size) }
+            ?? SignaturePlacing.frame(of: own, as: item, at: target.point, pageSize: size, seenWidth: min(seen, size.width))
         let mark = SignaturePlacing.mark(shape, text: text, color: ink, at: frame, date: .wholeSecond)
         marking.place(mark, onPage: target.page)
         guard marking.selected?.id == mark.id else { return }

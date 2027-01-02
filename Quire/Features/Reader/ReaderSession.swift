@@ -22,6 +22,7 @@ final class ReaderSession: Identifiable {
     let pages: PagesModel
     let marking: Marking
     let signing: Signing
+    let filling: Filling
     var modes: [ReaderMode] { ReaderMode.allCases.filter { $0 != .sign || signing.isOffered } }
 
     var mode = ReaderMode.read {
@@ -30,6 +31,7 @@ final class ReaderSession: Identifiable {
             marking.scope = mode == .read ? .reading : mode == .mark ? .all : mode == .sign ? .stamps : .none
             editing.isOn = mode == .edit
             signing.isOn = mode == .sign
+            filling.mode = mode
             selection?.clear()
         }
     }
@@ -40,7 +42,7 @@ final class ReaderSession: Identifiable {
     private(set) var bookmarks: [Int]
     private(set) var outline: [OutlineItem] = []
     private(set) var navigator: (any DocumentNavigator)?
-    private(set) var areControlsVisible = true
+    private(set) var areControlsVisible = true { didSet { filling.areControlsVisible = areControlsVisible } }
     private(set) var isScrolling = false
     var pendingLink: URL?
     var isNight: Bool {
@@ -48,6 +50,7 @@ final class ReaderSession: Identifiable {
             UserDefaults.standard.set(isNight, forKey: Self.nightKey)
             editing.isNight = isNight
             marking.isNight = isNight
+            filling.isNight = isNight
         }
     }
 
@@ -56,6 +59,7 @@ final class ReaderSession: Identifiable {
         didSet {
             editing.canvas = canvas
             marking.canvas = canvas
+            filling.canvas = canvas
         }
     }
     @ObservationIgnored weak var selection: SelectionOverlay?
@@ -88,15 +92,26 @@ final class ReaderSession: Identifiable {
         editing = LineEditing(document: document, copy: copy, gate: gate, onStored: onEdit)
         pages = PagesModel(document: record.id, copy: copy, open: document)
         marking = Marking(document: document, copy: copy, gate: gate, editing: editing, onStored: onEdit)
-        signing = Signing(marking: marking)
+        filling = Filling(document: document, copy: copy, gate: gate, marking: marking, onStored: onEdit)
+        signing = Signing(marking: marking, filling: filling)
+        filling.isNight = isNight
+        filling.onChange = { [weak self] in self?.pages.documentChanged() }
+        marking.fieldsFirst = { [weak filling] in await filling?.settle() }
+        marking.hasFieldsWaiting = { [weak filling] in filling?.hasWaiting ?? false }
         marking.isNight = isNight
         marking.scope = .reading
         marking.onChange = { [weak self] in self?.pages.documentChanged() }
         editing.page = currentPage
         editing.isNight = isNight
         editing.onChange = { [weak self] in self?.documentChanged() }
-        editing.beforeReading = { [weak self] in await self?.marking.storeAll() }
-        pages.beforeChange = { [weak self] in await self?.marking.storeAll() }
+        editing.beforeReading = { [weak self] in await self?.storeAll() }
+        pages.beforeChange = { [weak self] in await self?.storeAll() }
+    }
+
+    /// Fields and marks, before the file is read or changed in another way. Returns why that can't be yet, as a sentence, or nil.
+    private func storeAll() async -> String? {
+        if let reason = await filling.storeAll() { return reason }
+        return await marking.storeAll()
     }
 
     /// Search, outline and links come after the first page, so they never delay it.
@@ -107,12 +122,14 @@ final class ReaderSession: Identifiable {
             mode = .edit
         } else if let waiting {
             waiting()
-        } else if pages.hasDraft, await marking.storeAll() == nil {
+        } else if pages.hasDraft, await storeAll() == nil {
             mode = .pages
         }
         waiting = nil
         await loadNavigator()
         marking.hasReadText = true
+        // A line that is open again was made on the page as it is. Then the fields follow with the next thing that is stored.
+        if mode != .edit { await filling.resume() }
         isPrepared = true
         reportReady()
         await pages.prepareEarly()
@@ -141,6 +158,7 @@ final class ReaderSession: Identifiable {
         canvas?.reload()
         selection?.clear()
         marking.documentChanged()
+        filling.documentChanged()
         pages.documentChanged()
         // Hits from before the edit could point to the wrong place.
         search.close()
@@ -150,6 +168,7 @@ final class ReaderSession: Identifiable {
     func firstPageDrawn() {
         isDrawn = true
         reportReady()
+        Task { await filling.begin() }
     }
 
     private func reportReady() {
@@ -225,9 +244,12 @@ final class ReaderSession: Identifiable {
             return editing.tapped(page: page, at: point, place: canvas.place(point, onPage: page), reach: reach(onPage: page))
         }
         let size = document.pageSizes[page], own = CGPoint(x: point.x * size.width, y: point.y * size.height)
+        filling.dismissCallout()
         if mode == .sign, marking.note == nil, marking.selected == nil, signing.tapped(page: page, at: own) { return }
         if marking.note != nil || marking.selected != nil || marking.scope != .reading, marking.tapped(page: page, at: own) { return }
         guard mode != .mark, mode != .sign else { return }
+        // The sign of a note can lie on a field.
+        if marking.mark(at: own, onPage: page)?.mark.kind != .note, filling.tapped(page: page, at: own) { return }
         guard let navigator else { return marking.tapped(page: page, at: own) ? () : toggleControls() }
         Task {
             // While reading, a link below a highlight is a link.
@@ -238,6 +260,13 @@ final class ReaderSession: Identifiable {
             case nil: if !marking.tapped(page: page, at: own) { toggleControls() }
             }
         }
+    }
+
+    /// `point` is in fractions of the page.
+    func isField(at point: CGPoint, onPage page: Int) -> Bool {
+        guard mode == .read, document.pageSizes.indices.contains(page) else { return false }
+        let size = document.pageSizes[page]
+        return filling.takes(page: page, at: CGPoint(x: point.x * size.width, y: point.y * size.height))
     }
 
     func pageChanged(_ page: Int) {
@@ -260,6 +289,7 @@ final class ReaderSession: Identifiable {
 
     func scrolled() {
         editing.dismissCallout()
+        filling.dismissCallout()
         if !isScrolling { withAppAnimation { isScrolling = true } }
         hidePageTab?.cancel()
     }

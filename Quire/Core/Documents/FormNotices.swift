@@ -4,11 +4,13 @@ import Foundation
 enum FormNotice: String, Codable, CaseIterable, Sendable {
     case scriptsDontRun
     case adobeCopyLeftOut
+    case onlyForAdobe
 
     var sentence: String {
         switch self {
         case .scriptsDontRun: return "This form calculates or formats some values by itself. That doesn't happen here, so check them."
         case .adobeCopyLeftOut: return "This form had a second copy for Adobe's programs. It was left out, because it no longer matched the document."
+        case .onlyForAdobe: return "Only Adobe's programs can show and fill in this form."
         }
     }
 }

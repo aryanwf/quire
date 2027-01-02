@@ -23,11 +23,13 @@ struct PageCanvas: UIViewRepresentable {
         session.canvas = canvas
         let selection = SelectionOverlay(session: session, canvas: canvas)
         canvas.onHold = { [weak session, weak selection] phase, page, point in
-            guard let session, session.mode != .mark, !session.editing.isTyping, !session.editing.isComparing else { return }
+            guard let session, session.mode != .mark, !session.editing.isTyping, !session.filling.holdsKeyboard, !session.editing.isComparing else { return }
             selection?.held(phase, page: page, at: point)
         }
         canvas.overlays = [MarkOverlay(marking: session.marking, canvas: canvas), selection, LineOverlay(editing: session.editing, canvas: canvas)]
+        canvas.overlays.append(FieldOverlay(filling: session.filling, signing: session.signing, canvas: canvas))
         canvas.overlays.append(SigningOverlay(signing: session.signing, canvas: canvas))
+        canvas.isTarget = { [weak session] page, point in session?.isField(at: point, onPage: page) ?? false }
         return canvas
     }
 
@@ -69,6 +71,8 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     var onLook: ((Int) -> Void)?
     /// A finger rests on a page, moves and leaves again. The point is in fractions of the page.
     var onHold: ((UIGestureRecognizer.State, Int, CGPoint) -> Void)?
+    /// Whether a single touch there does something, so that it shouldn't wait for a second one. In fractions of the page.
+    var isTarget: ((Int, CGPoint) -> Bool)?
     var overlays: [any PageOverlay] = [] {
         didSet { overlays.forEach { addSubview($0) } }
     }
@@ -355,10 +359,32 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     func redraw(page: Int, done: @escaping () -> Void) {
         ownPictures.forget(page)
         guard let tile = tiles[page] else { return done() }
-        tile.onCurrent = done
+        // Several can wait for the same page.
+        let before = tile.onCurrent
+        tile.onCurrent = {
+            before?()
+            done()
+        }
         draw(tile, keepsDetail: true)
         sharpen(page)
         tile.tellIfCurrent()
+    }
+
+    /// A few colours from a part of a page as it is shown, 0xRRGGBB. The part is in fractions of the page. nil before it was drawn.
+    func pixels(of part: CGRect, onPage page: Int) -> [UInt32]? {
+        guard let picture = tiles[page]?.look?.picture else { return nil }
+        let area = CGRect(
+            x: part.minX * CGFloat(picture.width), y: part.minY * CGFloat(picture.height), width: part.width * CGFloat(picture.width), height: part.height * CGFloat(picture.height)
+        ).integral
+        let width = 48, height = 16
+        guard let cut = picture.cropping(to: area), let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ), let data = context.data else { return nil }
+        // Mixed colours would be ones that aren't there.
+        context.interpolationQuality = .none
+        context.draw(cut, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bytes = UnsafeRawBufferPointer(start: data, count: width * height * 4)
+        return stride(from: 0, to: bytes.count, by: 4).map { UInt32(bytes[$0]) << 16 | UInt32(bytes[$0 + 1]) << 8 | UInt32(bytes[$0 + 2]) }
     }
 
     /// On the screen or next to it.
@@ -605,7 +631,10 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
 
     /// What lies on the pages, such as the handles of a selection, has gestures of its own.
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touch.view === self || touch.view?.isDescendant(of: scroll) == true
+        guard touch.view === self || touch.view?.isDescendant(of: scroll) == true else { return false }
+        guard gesture === doubleTap, let isTarget, layout.pageCount > 0 else { return true }
+        let (page, point) = place(touch.location(in: content))
+        return !isTarget(page, point)
     }
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
@@ -617,7 +646,11 @@ final class PageCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     /// The page under a finger, and where on it, in fractions of the page.
     func place(of gesture: UIGestureRecognizer) -> (page: Int, point: CGPoint) {
         guard layout.pageCount > 0 else { return (0, .zero) }
-        let point = gesture.location(in: content), page = layout.page(at: point.y), frame = layout.frame(of: page)
+        return place(gesture.location(in: content))
+    }
+
+    private func place(_ point: CGPoint) -> (page: Int, point: CGPoint) {
+        let page = layout.page(at: point.y), frame = layout.frame(of: page)
         return (page, CGPoint(x: point.x / frame.width, y: (point.y - frame.minY) / frame.height))
     }
 
