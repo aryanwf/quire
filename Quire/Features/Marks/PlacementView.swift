@@ -195,7 +195,8 @@ final class PlacementView: UIView, UIGestureRecognizerDelegate {
         }
         frameLine.strokeColor = ink.withAlphaComponent(0.7).cgColor
         dots.strokeColor = ink.cgColor
-        dots.fillColor = UIColor.white.cgColor
+        // The head of an arrow lies under its handle.
+        dots.fillColor = corners.count == 2 ? nil : UIColor.white.cgColor
         let line = CGMutablePath()
         if corners.count == 4 {
             line.addLines(between: corners)

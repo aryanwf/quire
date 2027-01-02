@@ -54,7 +54,7 @@ struct ReaderView: View {
                         .ignoresSafeArea()
                         .transition(.opacity)
                 }
-                controls
+                controls(width: proxy.size.width)
                 if session.search.phase == .list {
                     ReaderSearchList(session: session)
                         .transition(.opacity)
@@ -136,7 +136,7 @@ struct ReaderView: View {
     }
     private var isPageTabVisible: Bool { session.pageCount > 1 && (session.areControlsVisible || session.isScrolling) && session.search.phase == .closed }
 
-    private var controls: some View {
+    private func controls(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             if holdsKeyboard {
                 EmptyView()
@@ -166,7 +166,8 @@ struct ReaderView: View {
                 SearchHitBar(session: session)
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))
             } else if areControlsVisible, !marking.isWriting {
-                dock
+                // On the narrowest phones the words need the room beside it.
+                dock(margin: width < 390 ? Spacing.xs : Spacing.md)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
                     .appTransition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -220,7 +221,7 @@ struct ReaderView: View {
         .padding(.horizontal, Spacing.screen)
     }
 
-    private var dock: some View {
+    private func dock(margin: CGFloat) -> some View {
         // On its side the phone is short, so everything goes in one row.
         let isShort = verticalSizeClass == .compact
         let layout = isShort ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
@@ -261,7 +262,7 @@ struct ReaderView: View {
         }
         .frame(maxWidth: isShort ? 720 : 480)
         .floatingSurface()
-        .padding(.horizontal, Spacing.md)
+        .padding(.horizontal, margin)
         .padding(.bottom, Spacing.xxs)
     }
 }
