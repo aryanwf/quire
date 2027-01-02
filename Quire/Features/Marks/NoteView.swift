@@ -53,6 +53,9 @@ struct NoteView: View {
                 .padding(.vertical, Spacing.sm)
                 .accessibilityLabel("Note")
                 .accessibilityIdentifier("note words")
+                .contentShape(Rectangle())
+                // All of the paper above the buttons can be written on, not just the lines that have words.
+                .simultaneousGesture(TapGesture().onEnded { isFocused = true })
         } else {
             ViewThatFits(in: .vertical) {
                 text
