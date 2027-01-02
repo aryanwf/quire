@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Marking by hand. The marks are found again as the elements that VoiceOver reads, which come from the file once it was
@@ -195,6 +196,79 @@ final class MarkingTests: TouchTestCase {
         tap(cancel, "Cancel")
         wait("the picker is closed") { !cancel.exists }
         see(drawing, "the stroke")
+    }
+
+    // MARK: The dock
+
+    func testWordsInTheDockKeepApart() throws { try checkDock(size: 14, arguments: []) }
+
+    /// Set for the whole app, as if it was chosen in the system's settings.
+    func testWordsInTheDockKeepApartInTheLargestType() throws {
+        // The dock grows no further than that.
+        let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityLarge)
+        try checkDock(
+            size: UIFontMetrics(forTextStyle: .subheadline).scaledValue(for: 14, compatibleWith: traits),
+            arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        )
+    }
+
+    private func checkDock(size: CGFloat, arguments: [String]) throws {
+        try start(with: [Sample.invoice], opening: Sample.invoice, arguments: arguments)
+        seeReader(Sample.invoice, pages: 1)
+        tap(app.buttons["Mark"], "Mark")
+        see(app.buttons["Pen"], "the tools")
+        checkRow("the tools", size, has: ["Pen", "Highlight", "Shapes"])
+        app.buttons["Shapes"].tap()
+        see(app.buttons["Arrow"], "the shapes")
+        checkRow("the shapes", size, has: ["Tools", "Line", "Arrow", "Box", "Oval"])
+
+        draw(from: CGVector(dx: 0.3, dy: 0.5), to: CGVector(dx: 0.6, dy: 0.6))
+        let line = marks("line").firstMatch
+        see(line, "the line")
+        tap(line, "the line")
+        see(app.buttons["Delete"], "what can be done with the line")
+        checkRow("a selected line", size, has: ["Delete"])
+        app.buttons["Delete"].tap()
+        wait("the line is gone") { !line.exists }
+
+        let color = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Colour, '")).firstMatch
+        see(color, "the colour")
+        // In the largest type it lies behind the edge, and a tap by name brings it in first.
+        color.tap()
+        see(app.buttons["Width"], "the colours")
+        checkRow("the colours", size, has: ["Width"])
+        app.buttons["Blue"].firstMatch.tap()
+
+        see(app.buttons["Tools"], "Tools")
+        app.buttons["Tools"].tap()
+        see(app.buttons["Stamp"], "Stamp")
+        app.buttons["Stamp"].tap()
+        see(app.buttons["Approved"], "the stamps")
+        checkRow("the stamps", size, has: ["Tools", "Approved", "Draft", "Paid", "Confidential", "Picture"])
+    }
+
+    /// Everything in the row above the modes has room for its word, beside the next one and inside the dock. What moves sideways
+    /// may go on behind the edge.
+    private func checkRow(_ name: String, _ size: CGFloat, has words: [String], file: StaticString = #filePath, line: UInt = #line) {
+        let first = app.buttons["Read"].frame, last = app.buttons["Pages"].frame
+        let dock = first.union(last)
+        let row = app.buttons.allElementsBoundByIndex.map { (label: $0.label, word: $0.value as? String, frame: $0.frame) }
+            .filter { $0.frame.midY < first.minY && $0.frame.midY > first.minY - 70 && $0.frame.height < 100 }.sorted { $0.frame.minX < $1.frame.minX }
+        for word in words { XCTAssertTrue(row.contains { $0.label == word }, "\(word) is in \(name)", file: file, line: line) }
+        for (part, next) in zip(row, row.dropFirst()) {
+            XCTAssertLessThanOrEqual(part.frame.maxX, next.frame.minX + 1, "\(part.label) runs into \(next.label) in \(name)", file: file, line: line)
+        }
+        for part in row {
+            XCTAssertGreaterThanOrEqual(part.frame.width, 43.5, "\(part.label) is too narrow to touch in \(name)", file: file, line: line)
+            guard words.contains(part.label) else { continue }
+            // The app's own type isn't known here. The system's is a little wider.
+            let text = part.label == "Width" ? part.word ?? "" : part.label
+            let needed = (text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: .medium)]).width * 0.9
+            XCTAssertGreaterThanOrEqual(part.frame.width, needed, "\(text) is wider than its button in \(name)", file: file, line: line)
+        }
+        guard let start = row.first, let end = row.last, !app.scrollViews.buttons[start.label].exists else { return }
+        XCTAssertGreaterThanOrEqual(start.frame.minX, dock.minX - 1, "\(start.label) leaves the dock in \(name)", file: file, line: line)
+        XCTAssertLessThanOrEqual(end.frame.maxX, dock.maxX + 1, "\(end.label) leaves the dock in \(name)", file: file, line: line)
     }
 
     // MARK: Notes

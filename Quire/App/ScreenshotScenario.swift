@@ -37,11 +37,12 @@ enum ScreenshotScenario {
         let defaults = UserDefaults.standard
         await library.load()
         if current != nil {
-            // Changes that an earlier picture left on the light table would be stored now.
+            // What an earlier picture left unfinished would be stored now, or opened again.
             for record in library.records {
                 guard let copy = try? library.store.copy(of: record) else { continue }
                 PageDraftStore(copy: copy).forget()
                 MarkDraftStore(copy: copy).forget()
+                LineDraftStore(copy: copy).clear()
                 // And every picture of marks begins with a clean page.
                 if current?.hasPrefix("mark") == true, record.title == defaults.string(forKey: "document"), VersionStore(copy: copy).pageOrder() == nil {
                     try? VersionStore(copy: copy).restoreOriginal()
