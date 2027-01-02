@@ -152,6 +152,16 @@ final class HistoryTests: TemporaryFolderTestCase {
         XCTAssertEqual(store.list().count, 3)
     }
 
+    func testALongFormDoesntPushOutWhatWasBefore() throws {
+        try edit("one")
+        for index in 0..<60 {
+            try store.commit(fileAt: newFile("field \(index)"), label: DocumentVersion.fillingLabel(pages: [0]), page: 0, now: now())
+        }
+        let back = try walk(store).back
+        XCTAssertEqual(back.count, 61)
+        XCTAssertEqual(back.suffix(2), ["one", "original"])
+    }
+
     func testStepsEndWhereAVersionIsMissing() throws {
         for text in ["one", "two", "three"] { try edit(text) }
         try store.remove(version("one"))

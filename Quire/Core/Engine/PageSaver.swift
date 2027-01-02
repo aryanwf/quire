@@ -18,7 +18,7 @@ enum PageSaver {
     /// Makes a prepared file the document. It is one step for undo, like an edited line.
     static func commit(_ file: URL, _ arrangement: PageArrangement, of copy: WorkingCopy, avoiding taken: [Int]) throws {
         let versions = VersionStore(copy: copy)
-        let numbers = versions.list().flatMap { $0.order ?? [] } + taken
+        let numbers = versions.list().flatMap { $0.order ?? [] } + FormDraftStore(copy: copy).pageNumbers + taken
         try versions.commit(fileAt: file, label: label, order: arrangement.order(after: versions.pageOrder(), avoiding: numbers))
         PageDraftStore(copy: copy).forget()
     }

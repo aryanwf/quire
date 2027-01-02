@@ -50,6 +50,7 @@ let package = Package(
                 "Core/Support",
                 "Core/Documents",
                 "Core/Marks",
+                "Core/Forms",
                 "Core/Signing",
                 "Core/Update/AppVersion.swift",
                 "Core/Update/AssetDownloader.swift",
