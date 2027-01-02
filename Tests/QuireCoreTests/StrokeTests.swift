@@ -81,7 +81,8 @@ final class StrokeTests: XCTestCase {
     func testThinningALongStrokeIsQuick() {
         let start = Date()
         _ = StrokeThinning.thinned(curve(20_000), width: 1)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        // Not optimised, on GitHub's Macs, this takes two seconds. Comparing every point with every other one takes far longer.
+        XCTAssertLessThan(Date().timeIntervalSince(start), 6)
     }
 
     // MARK: The eraser

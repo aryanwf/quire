@@ -5,6 +5,8 @@
 #
 # ONLY="pattern" limits the photos to names that match, for example ONLY="light-reader*".
 set -euo pipefail
+# For ONLY. The Mac's own bash needs it to be asked.
+shopt -s extglob
 
 app="$1"
 mkdir -p "$2"
@@ -152,52 +154,55 @@ walk() { # scenario, name of the picture
   footprint "$pid" | grep -E "phys_footprint|^ *[0-9]+ MB" | sort -u || true
   xcrun simctl io "$device" screenshot "$out/$2.png" >/dev/null 2>&1
 }
-walk tour light-reader-after-walk
-walk pages-tour light-pages-after-walk
+# These check what the app did for their pictures, so they need all of them.
+if [[ "${ONLY:-*}" == '*' ]]; then
+  walk tour light-reader-after-walk
+  walk pages-tour light-pages-after-walk
 
-# Files that "Open in" left behind, one of them locked and one damaged, belong to the library after a launch.
-data="$(xcrun simctl get_app_container "$device" "$bundle" data)"
-xcrun simctl terminate "$device" "$bundle"
-mkdir -p "$data/Documents/Inbox"
-for name in "Bank Statement" "Old Scan" "Invoice 2041"; do
-  { cat "$work"/samples/*/"$name.pdf"; echo "% another copy"; } > "$data/Documents/Inbox/$name, inbox.pdf"
-done
-cp "$work"/samples/*/"Floor Plan.pdf" "$data/Documents/Inbox/...And a name with dots.pdf"
-echo "% another copy" >> "$data/Documents/Inbox/...And a name with dots.pdf"
-shot 5 light-library-inbox -screenshot library
-test -z "$(ls -A "$data/Documents/Inbox")" || { echo "Still in the Inbox:"; ls -A "$data/Documents/Inbox"; exit 1; }
-for name in "Bank Statement, inbox" "Old Scan, inbox" "Invoice 2041, inbox" "...And a name with dots"; do
-  ls "$data/Library/Application Support/Documents"/*/Original/"$name.pdf" >/dev/null
-done
-echo "The Inbox was taken in"
+  # Files that "Open in" left behind, one of them locked and one damaged, belong to the library after a launch.
+  data="$(xcrun simctl get_app_container "$device" "$bundle" data)"
+  xcrun simctl terminate "$device" "$bundle"
+  mkdir -p "$data/Documents/Inbox"
+  for name in "Bank Statement" "Old Scan" "Invoice 2041"; do
+    { cat "$work"/samples/*/"$name.pdf"; echo "% another copy"; } > "$data/Documents/Inbox/$name, inbox.pdf"
+  done
+  cp "$work"/samples/*/"Floor Plan.pdf" "$data/Documents/Inbox/...And a name with dots.pdf"
+  echo "% another copy" >> "$data/Documents/Inbox/...And a name with dots.pdf"
+  shot 5 light-library-inbox -screenshot library
+  test -z "$(ls -A "$data/Documents/Inbox")" || { echo "Still in the Inbox:"; ls -A "$data/Documents/Inbox"; exit 1; }
+  for name in "Bank Statement, inbox" "Old Scan, inbox" "Invoice 2041, inbox" "...And a name with dots"; do
+    ls "$data/Library/Application Support/Documents"/*/Original/"$name.pdf" >/dev/null
+  done
+  echo "The Inbox was taken in"
 
-# These change the library, so they come last.
-shot 9 light-edited -document "Invoice 2041" -screenshot edited -line "2041" -text "1042"
-shot 5 light-edited-reopened -document "Invoice 2041"
-folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Invoice 2041.pdf")")/.."
-cmp -s "$folder/Original/Invoice 2041.pdf" "$folder/Working/Invoice 2041.pdf" && { echo "The edit wasn't stored"; exit 1; }
-cmp "$folder/Original/Invoice 2041.pdf" "$work"/samples/*/"Invoice 2041.pdf"
-cmp "$folder/Original/Invoice 2041.pdf" "$folder"/Versions/*.pdf
-echo "The edit was stored, with the state before it"
+  # These change the library, so they come last.
+  shot 9 light-edited -document "Invoice 2041" -screenshot edited -line "2041" -text "1042"
+  shot 5 light-edited-reopened -document "Invoice 2041"
+  folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Invoice 2041.pdf")")/.."
+  cmp -s "$folder/Original/Invoice 2041.pdf" "$folder/Working/Invoice 2041.pdf" && { echo "The edit wasn't stored"; exit 1; }
+  cmp "$folder/Original/Invoice 2041.pdf" "$work"/samples/*/"Invoice 2041.pdf"
+  cmp "$folder/Original/Invoice 2041.pdf" "$folder"/Versions/*.pdf
+  echo "The edit was stored, with the state before it"
 
-shot 14 light-pages-saved -document "$novel" -page 15 -screenshot pages-saved
-folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"$novel.pdf")")/.."
-cmp "$folder/Original/$novel.pdf" "$work"/samples/*/"$novel.pdf"
-cmp "$folder/Original/$novel.pdf" "$folder"/Versions/*.pdf
-cmp -s "$folder/Original/$novel.pdf" "$folder/Working/$novel.pdf" && { echo "The new order wasn't stored"; exit 1; }
-echo "The new order was stored, with the state before it"
-shot 8 light-pages-extracted -document "$novel" -page 30 -screenshot pages-extracted
-ls "$data/Library/Application Support/Documents"/*/Original/"Three pages.pdf" >/dev/null
+  shot 14 light-pages-saved -document "$novel" -page 15 -screenshot pages-saved
+  folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"$novel.pdf")")/.."
+  cmp "$folder/Original/$novel.pdf" "$work"/samples/*/"$novel.pdf"
+  cmp "$folder/Original/$novel.pdf" "$folder"/Versions/*.pdf
+  cmp -s "$folder/Original/$novel.pdf" "$folder/Working/$novel.pdf" && { echo "The new order wasn't stored"; exit 1; }
+  echo "The new order was stored, with the state before it"
+  shot 8 light-pages-extracted -document "$novel" -page 30 -screenshot pages-extracted
+  ls "$data/Library/Application Support/Documents"/*/Original/"Three pages.pdf" >/dev/null
 
-shot 5 light-unlock-wrong-password -document "Bank Statement" -password "simple"
-shot 6 light-unlocked -document "Bank Statement" -password "sample"
-folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Bank Statement.pdf")")/.."
-grep -q /Encrypt "$folder/Original/Bank Statement.pdf"
-if grep -q /Encrypt "$folder/Working/Bank Statement.pdf"; then echo "The working copy is still locked"; exit 1; fi
-echo "The locked document was unlocked"
+  shot 5 light-unlock-wrong-password -document "Bank Statement" -password "simple"
+  shot 6 light-unlocked -document "Bank Statement" -password "sample"
+  folder="$(dirname "$(ls "$data/Library/Application Support/Documents"/*/Original/"Bank Statement.pdf")")/.."
+  grep -q /Encrypt "$folder/Original/Bank Statement.pdf"
+  if grep -q /Encrypt "$folder/Working/Bank Statement.pdf"; then echo "The working copy is still locked"; exit 1; fi
+  echo "The locked document was unlocked"
 
-shot 3 light-library-deleted -screenshot deleted
-shot 3 light-recently-deleted -screenshot recently-deleted
+  shot 3 light-library-deleted -screenshot deleted
+  shot 3 light-recently-deleted -screenshot recently-deleted
+fi
 
 # The line editor. Nothing is applied before the last ones, so the documents stay as they are.
 python3 "$here/sample_library.py" "$work/editing" editing
