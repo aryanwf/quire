@@ -301,6 +301,7 @@ final class MarkingTests: TouchTestCase {
         tap(mark("note", "Note: Ask Maren"), "the note")
         see(words, "the paper")
         words.tap()
+        see(app.keyboards.firstMatch, "the keyboard")
         app.typeText(" today")
         // Beside the paper, where it is done.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
@@ -310,6 +311,31 @@ final class MarkingTests: TouchTestCase {
         tap(note, "the note")
         tap(app.buttons["Delete"], "Delete")
         wait("the note is gone") { self.marks("note").count == 0 }
+    }
+
+    /// As soon as the paper is there, and again and again.
+    func testTouchingTheWordsBringsTheKeyboardEveryTime() throws {
+        try openInvoice()
+        tap(app.buttons["Note"], "Note")
+        page(1, of: 1).coordinate(withNormalizedOffset: free).tap()
+        see(words, "the paper")
+        // Numbers, which no keyboard corrects.
+        app.typeText("1")
+        tap(app.buttons["Done"], "Done")
+        var written = "1"
+        for letter in ["2", "3", "4", "5", "6"] {
+            wait("the keyboard is gone") { !self.app.keyboards.firstMatch.exists && !self.words.exists }
+            tap(mark("note", "Note: " + written), "the note")
+            see(words, "the paper")
+            words.tap()
+            see(app.keyboards.firstMatch, "the keyboard after touching \"\(written)\"")
+            app.typeText(letter)
+            // Where the finger was, the letter goes: before or behind the others.
+            let old = written
+            wait("\(letter) is written") { (self.words.value as? String).map { $0.count == old.count + 1 && $0.contains(letter) } ?? false }
+            written = words.value as? String ?? ""
+            tap(app.buttons["Done"], "Done")
+        }
     }
 
     func testAnEmptyNoteLeavesNothing() throws {
