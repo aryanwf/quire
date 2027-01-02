@@ -493,10 +493,10 @@ std::shared_ptr<const std::string> onItsOwn(Object a, const Rect &frame, int rot
 }
 
 std::string cantReplace(qc_doc *d, State &next) {
-  if (!mayMark(*d) || !mayMark(next)) return qc_status_text(QC_ERR_PERMISSION);
+  if (!d->canFill() || !next.canFill()) return qc_status_text(QC_ERR_PERMISSION);
   int r = 0, p = 0, u = 0, q = 0;
   if (d->pdf->isEncrypted(r, p) != next.pdf->isEncrypted(u, q) || r != u || p != q) return "The other file is protected in another way.";
-  return differsBeyondMarks(*d, next).empty() ? "" : "The author of this file only allows marks, and the other file differs in more than that.";
+  return differsBeyondMarks(*d, next, true).empty() ? "" : "The author of this file only allows marks and filling in, and the other file differs in more than that.";
 }
 
 }  // namespace qc

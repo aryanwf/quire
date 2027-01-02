@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "marks.h"
+#include "forms.h"
 #include "ink.h"
 #include "pages.h"
 #include "quire_core.h"
@@ -49,11 +50,14 @@ static int usage() {
           "           box=LEFT,TOP,RIGHT,BOTTOM instead of corners, / between strokes of ink, text= comes last,\n"
           "           for stamps jpeg=FILE, rgba=WxH:FILE or shape=WxH:m,X,Y,l,X,Y,c,X,Y,X,Y,X,Y,h)\n"
           "       quire mark FILE PAGE ID SCALE OUT.pam\n"
+          "       quire fields FILE\n"
+          "       quire fill FILE OUT.pdf NAME=VALUE...   (on or off for a check box, #N for widget N, @LIST for a file of these)\n"
           "       quire ink photo IN.pgm OUT.svg | text FONT TEXT OUT.svg | strokes IN.txt OUT.svg\n"
           "options: --password P  --font FILE[:INDEX] (repeatable)  --match FONT_ID\n"
           "         --anchor auto|left|center|right  --allow collision|signature (repeatable)\n"
           "         --size POINTS  --color RRGGBB\n"
           "         --extract   (pages: the result is a document of its own)\n"
+          "         --skip   (fill: leaves out what can't be filled in)\n"
           "PAGE and LINE start at 0.\n");
   return 2;
 }
@@ -73,12 +77,13 @@ int main(int argc, char **argv) {
   qc_edit_options opt{};
   opt.match_font_id = -1;
   uint32_t consent = 0;
-  bool extract = false;
+  bool extract = false, skip = false;
   for (int i = 1; i < argc; i++) {
     std::string s = argv[i];
     auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (s == "--password") password = value();
     else if (s == "--extract") extract = true;
+    else if (s == "--skip") skip = true;
     else if (s == "--font") fonts.push_back(value());
     else if (s == "--size") opt.size = atof(value().c_str());
     else if (s == "--color") opt.has_color = 1, opt.color = uint32_t(strtoul(value().c_str(), nullptr, 16)) << 8;
@@ -149,7 +154,9 @@ int main(int argc, char **argv) {
     }
     printf("]}\n");
     qc_page_free(page);
-  } else if ((a[0] == "plan" && a.size() == 5) || (a[0] == "edit" && a.size() == 6)) {
+  } else if (a[0] == "fields" && a.size() == 2) {
+    code = fieldsCommand(doc);
+  } else if ((a[0] == "plan" && a.size() == 5) || (a[0] == "edit" && a.size() == 6) || (a[0] == "fill" && a.size() > 3)) {
     for (auto &f : fonts) {
       int index = 0;
       std::string path = f;
@@ -158,6 +165,11 @@ int main(int argc, char **argv) {
       std::string b{std::istreambuf_iterator<char>(in), {}};
       if (qc_doc_add_font(doc, reinterpret_cast<const uint8_t *>(b.data()), b.size(), index) < 0)
         fprintf(stderr, "can't read font %s\n", f.c_str());
+    }
+    if (a[0] == "fill") {
+      code = fillCommand(doc, {a.begin() + 2, a.end()}, opt.match_font_id, consent, skip);
+      qc_doc_free(doc);
+      return code == 2 ? usage() : code;
     }
     qc_page *page = nullptr;
     if (qc_page_open(doc, atoi(a[2].c_str()), &page) != QC_OK) return 1;

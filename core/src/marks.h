@@ -172,9 +172,9 @@ struct MarksCheck {
 // Throws MarksFailure.
 void checkMarks(const MarksCheck &in);
 void checkPaint(const MarksCheck &in, const PageExpected &page);
-// Empty if two states of a document differ in nothing but their marks.
-std::string differsBeyondMarks(State &a, State &b);
-// Why `next` can't take the place of a document that may only be marked. Empty if it can.
+// Empty if two states of a document differ in nothing but their marks, and what is filled in with `fields`.
+std::string differsBeyondMarks(State &a, State &b, bool fields = false);
+// Why `next` can't take the place of a document that may only be marked or filled in. Empty if it can.
 std::string cantReplace(qc_doc *d, State &next);
 
 // A document with one page that shows nothing but this annotation, seen through `frame`.

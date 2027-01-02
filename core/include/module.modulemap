@@ -4,6 +4,7 @@ module CQuireCore {
   header "quire_pages.h"
   header "quire_path.h"
   header "quire_marks.h"
+  header "quire_forms.h"
   header "quire_ink.h"
   export *
 }

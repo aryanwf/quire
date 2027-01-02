@@ -728,7 +728,7 @@ qc_status qc_doc_replace(qc_doc *d, const char *path) {
       if (!d->view->pageExtent(i, w, h) || !next.view->pageExtent(i, u, v) || w != u || h != v)
         return refuse("The pages of the other file have other sizes.");
     }
-    // Where the author only allows marks, so does this.
+    // Where the author only allows marks and filling in, so does this.
     if (!d->canEdit)
       if (const std::string why = cantReplace(d, next); !why.empty()) return refuse(why.c_str());
     advance(d, std::move(next));

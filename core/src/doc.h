@@ -31,6 +31,9 @@ struct State {
   int pages = 0;
   bool encrypted = false, canEdit = true, isSigned = false;
 
+  // Form fields can take values, even if the rest of the file can't be edited.
+  bool canFill() const { return pdf && (canEdit || pdf->allowModifyForm() || pdf->allowModifyAnnotation()); }
+
   static State open(std::shared_ptr<const std::string> bytes, const std::string &password);
 
  private:
