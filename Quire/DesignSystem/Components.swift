@@ -147,7 +147,7 @@ struct SheetHeader: View {
             Text(title)
                 .displayStyle(32)
                 .lineLimit(1)
-                .minimumScaleFactor(0.6)
+                .minimumScaleFactor(0.5)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: Spacing.md)
             Button(close, action: onClose).buttonStyle(.word)
